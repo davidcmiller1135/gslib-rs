@@ -131,8 +131,10 @@ built from the kriging weights (negative `koption`). It belongs to the
 - **K8 (D-057).** Block parity: `kt3d` fixtures with 4×4×1 and 3×3×3
   discretisation, SK and OK, agree within D-035's bound on `cbb`, weights,
   estimates and variances.
-- **K9 (D-057).** Block variance ≤ point variance at the block centre for the
-  same data and a positive nugget (an invariant, property test).
+- **K9 (D-057).** Linearity: with the same data and no datum coinciding with a
+  discretisation point, the block weights and estimate equal the mean of the
+  point-kriging weights and estimates at the discretisation points (SK, OK and
+  KT; property test, to 1e-12 relative).
 - **K10 (D-057).** A datum 1e-4 from a discretisation point: under the default
   its nugget is kept; under `BlockCoincidence::Gslib` it is removed, matching a
   fixture.
