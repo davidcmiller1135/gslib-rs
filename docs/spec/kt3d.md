@@ -99,6 +99,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-055 | Singular test | `SingularTest::Rank`: rcond < n·ε, failed factorisation, non-finite result | `SingularTest::GslibPivot`: `ktsol` on GSLIB's scaled matrix, `\|p\| < 1e-11` |
 | D-056 | Unsolvable / too few for the drift | `OnSingular::Error`; `DriftDataRule::Solve` | `OnSingular::Unestimated`; `DriftDataRule::GslibUnestimated` (`1 ≤ na ≤ mdt` → UNEST) |
 | D-057 | Block support | `Support::Block` (≥ 1 point per axis, no limit); nugget removed where a datum coincides with a point by `cova3`'s rule | `BlockCoincidence::Gslib` (squared raw distance < 1e-6) |
+| D-058 | Drift frame | translation-closed bases only, in a centred, radius-scaled frame; otherwise `Error::InvalidInput` | `DriftFrame::GslibLocal`: any basis, GSLIB's per-target lower-left frame and `resc` |
 
 ## Acceptance criteria
 
@@ -138,3 +139,12 @@ built from the kriging weights (negative `koption`). It belongs to the
 - **K10 (D-057).** A datum 1e-4 from a discretisation point: under the default
   its nugget is kept; under `BlockCoincidence::Gslib` it is removed, matching a
   fixture.
+- **K11 (D-058).** Given a basis with `xx` but not `x`, then
+  `Error::InvalidInput` names `x`; under `DriftFrame::GslibLocal` it is
+  solved and matches a `kt3d` fixture with that basis.
+- **K12 (D-058).** Translation invariance: for a closed basis, shifting every
+  coordinate (data and targets) by a constant vector of size up to 10⁶
+  leaves weights and estimates unchanged within D-035's bound (property test).
+- **K13 (D-058).** KT parity: `kt3d` fixtures with linear drift (x, y) and with
+  the full 2-D quadratic (x, y, xx, yy, xy) agree within D-035's bound; the
+  weights satisfy every drift constraint to 1e-10 relative.

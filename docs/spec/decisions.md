@@ -2343,3 +2343,32 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
   within 1e-3 of a discretisation point, A equals GSLIB exactly.
 - Consequences: a fixture with a datum 1e-4 from a discretisation point
   checks the legacy path; ordinary block fixtures check the default.
+
+## D-058: The drift's coordinate frame and translation-closed bases
+- Status: decided (owner, 2026-11-28)
+- Topic: kt3d.md
+- Question: GSLIB evaluates drift terms in coordinates relative to each
+  target block's lower-left corner (`xa = x − xloc + 0.5·xsiz`, `kt3d`
+  lines 691–693; discretisation points likewise, lines 552–554), each row
+  scaled by `resc` (lines 479–483, 816–918). For a basis that is not
+  closed under translation (e.g. `xx` without `x`), the result depends on
+  the frame. Which frame does gslib-rs use?
+- Options: (A) reject bases that are not translation-closed by default,
+  with GSLIB's per-target frame as a legacy policy; (B) GSLIB's local
+  frame for every basis, documented; (C) the global data frame.
+- Decision: **A.**
+  - A basis is translation-closed when `xx` comes with `x`, `yy` with `y`,
+    `zz` with `z`, `xy` with `x` and `y`, `xz` with `x` and `z`, `yz` with
+    `y` and `z`. Otherwise `Error::InvalidInput` naming the missing terms.
+  - Closed bases are built in a frame centred on the target and scaled by
+    the search radius (and covariances by `C(0)`), for conditioning and so
+    that D-055's rank test is unit-free. Any such frame gives the same
+    weights and estimate, so this equals GSLIB up to rounding.
+  - Legacy `DriftFrame::GslibLocal`: GSLIB's frame and `resc` exactly, for
+    any basis. `SingularTest::GslibPivot` always uses GSLIB's frame (D-055).
+- Rationale: an incomplete basis has no frame-independent meaning, so
+  accepting it silently ties results to an arbitrary convention (`AGENTS.md`,
+  *Explicit failure over silent coercion*, *Legacy behaviour*). Closed bases,
+  the common case, lose nothing.
+- Consequences: the compatibility mode (PLAN D5) selects
+  `DriftFrame::GslibLocal`, so any GSLIB parameter file still runs.
