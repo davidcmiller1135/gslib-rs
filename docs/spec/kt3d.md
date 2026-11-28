@@ -98,6 +98,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-054 | Scope | all of `kt3d` except the IK-type distribution (deferred to D3) | (n/a) |
 | D-055 | Singular test | `SingularTest::Rank`: rcond < n·ε, failed factorisation, non-finite result | `SingularTest::GslibPivot`: `ktsol` on GSLIB's scaled matrix, `\|p\| < 1e-11` |
 | D-056 | Unsolvable / too few for the drift | `OnSingular::Error`; `DriftDataRule::Solve` | `OnSingular::Unestimated`; `DriftDataRule::GslibUnestimated` (`1 ≤ na ≤ mdt` → UNEST) |
+| D-057 | Block support | `Support::Block` (≥ 1 point per axis, no limit); nugget removed where a datum coincides with a point by `cova3`'s rule | `BlockCoincidence::Gslib` (squared raw distance < 1e-6) |
 
 ## Acceptance criteria
 
@@ -124,3 +125,14 @@ built from the kriging weights (negative `koption`). It belongs to the
   exactly 3 non-collinear data, under `Solve` the weights reproduce the
   drift exactly (`Σ wᵢ = 1`, `Σ wᵢxᵢ = x₀`, `Σ wᵢyᵢ = y₀`); under
   `GslibUnestimated` the target is `None`, matching a fixture.
+- **K7 (D-057).** Given `Support::Block` with discretisation 1×1×1, the
+  estimate equals point kriging at the block centre except for the nugget
+  (`cbb = C(0)` vs `C(0) − c₀`): checked on both forms.
+- **K8 (D-057).** Block parity: `kt3d` fixtures with 4×4×1 and 3×3×3
+  discretisation, SK and OK, agree within D-035's bound on `cbb`, weights,
+  estimates and variances.
+- **K9 (D-057).** Block variance ≤ point variance at the block centre for the
+  same data and a positive nugget (an invariant, property test).
+- **K10 (D-057).** A datum 1e-4 from a discretisation point: under the default
+  its nugget is kept; under `BlockCoincidence::Gslib` it is removed, matching a
+  fixture.

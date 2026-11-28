@@ -2313,3 +2313,33 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
   - the ledger item "unsolvable kriging systems are skipped and written as
     UNEST" is checked off from the source (line 968, `ktsol`'s `ising`),
     with K2 as its fixture check.
+
+## D-057: Block kriging and the coincidence test for the nugget
+- Status: decided (owner, 2026-11-28)
+- Topic: kt3d.md
+- Question: GSLIB's block kriging (`kt3d`, lines 528–588, 792–812) removes
+  the nugget from the right-hand side where a datum is within squared raw
+  distance `< 1e-6` of a discretisation point. Which coincidence test does
+  gslib-rs use? (The layout and `cbb` were proposed as GSLIB's, unchallenged.)
+- Options: (A) `cova3`'s coincidence rule by default (Euclidean distance
+  `< 1e-10`), GSLIB's as a legacy policy; (B) GSLIB's `1e-6` test by
+  default; (C) never remove the nugget from the right-hand side.
+- Decision: **A.**
+  - `Support::Point` or `Support::Block { discretisation: [NonZeroUsize; 3] }`;
+    the block is the grid cell (`xsiz`, `ysiz`, `zsiz`) centred on the
+    target. Points sit at the centres of equal sub-cells, in GSLIB's order
+    (x outermost, z innermost: lines 542–556).
+  - `cbb` = mean of `C(xᵢ, xⱼ)` over all pairs, nugget removed for `i = j`;
+    with `Support::Point`, `cbb = C(0)` and the right-hand side is the
+    point covariance (nugget included at h = 0), as GSLIB.
+  - Right-hand side: the mean of `C(datum, xⱼ)`, with the nugget removed
+    where the datum coincides with `xⱼ` by `cova3`'s rule.
+  - Legacy `BlockCoincidence::Gslib`: squared raw distance `< 1e-6`.
+  - No discretisation limit (GSLIB's `MAXDIS = 64`); a count below 1 cannot
+    be expressed (GSLIB clamps it to 1, lines 528–530).
+- Rationale: a 1e-3 threshold in data units is a silent, unit-dependent
+  coercion (`AGENTS.md`, *Legacy behaviour*); one coincidence rule keeps the
+  convention defined once (*Conventions are domain law*). For data not
+  within 1e-3 of a discretisation point, A equals GSLIB exactly.
+- Consequences: a fixture with a datum 1e-4 from a discretisation point
+  checks the legacy path; ordinary block fixtures check the default.
