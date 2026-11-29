@@ -105,6 +105,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-061 | Trend estimation | GSLIB's trend estimate; variance `wᵀCw` | `TrendVariance::Gslib`: `cbb + wᵀCw` |
 | D-062 | Cross-validation | leave one out by row; targets from extracted rows; summary over known errors only | `CrossValidationExclusion::GslibCoincident` (L1 < 1e-6) |
 | D-063 | Variance | not clamped; below `−100·cond(A)·ε·C(0)` is `Error::NegativeVariance`; `lagrange: Vec<f64>` | `VarianceReport::Raw` |
+| D-064 | API | `Kriging { estimator, support, quantity, policies }`, built valid, policies placed by type where they apply; `kriging::kt3d` drivers | (n/a) |
 
 ## Acceptance criteria
 
@@ -184,3 +185,12 @@ built from the kriging weights (negative `koption`). It belongs to the
   `Error::NegativeVariance`; under `VarianceReport::Raw` the raw value is
   returned. Every existing `kt3d` fixture still passes unclamped (its small
   negative variances, if any, lie within the bound).
+- **K21 (D-064).** Invalid combinations do not compile or cannot be built:
+  `Quantity::Trend` with `Simple`/`LocalMean`, `LocalMeanResiduals` outside
+  `LocalMean`, `DriftFrame` without a drift (doc tests with
+  `compile_fail` where the type system enforces it, unit tests where a
+  constructor does). The wrappers `simple_kriging`/`ordinary_kriging` give
+  the same results as `Kriging::solve` (1e-15 relative).
+- **K22 (D-064).** `estimate_grid`, `cross_validate` and `jackknife` give
+  bit-identical results sequentially and through `parallel::try_map` with
+  1, 2 and 8 threads (D-030).

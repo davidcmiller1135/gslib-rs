@@ -121,6 +121,8 @@ Each item is **spec first**, except where noted.
 | D5 | `.par` adapter / GSLIB-compatibility mode | the one place that selects every legacy policy (D-020, D-021, D-023, `OnSingular`) |
 | D6 | the rest: `gam`, `varmap`, `trans`, `addcoord`, `draw`, `histsmth`/`scatsmth`, `bicalib`, `postik`/`postsim`, `anneal`, `lusim`, `gtsim`, `pfsim`, `ellipsim`, plotting programs | one at a time, each with its own fixtures |
 
+| D7 | **Audit: implicit state machines** (owner, D-064) | look for configuration that is a bag of flags or modes whose valid combinations live only in `if` chains (CLI flag groups, simulation options, policy structs) and move them into types where it pays; a guideline, not a hard rule |
+
 ### Phase E: beyond GSLIB
 
 `docs/ROADMAP.md` §5. Not started. The architecture direction in §4 applies

@@ -2514,3 +2514,41 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
   `simple_cokriging` docs and behaviour (cokriging too: an inconsistent
   cross model is exactly the case the clamp hid). Regression test: a case
   that the clamp turned into 0 now errors.
+
+## D-064: Library API: one configured kernel plus pure drivers
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: How does the library expose estimators × support × estimated
+  quantity × policies?
+- Options: (A) one `Kriging` configuration built valid, `solve` per target,
+  pure drivers for grid, cross-validation and jackknife; (B) one function
+  per estimator; (C) A with the secondary value stored on `Sample`.
+- Decision: **A.**
+  - `kriging::Kriging { estimator, support, quantity, policies }`, built
+    only valid (e.g. D-058's closure check at construction).
+  - `Estimator::{Simple { mean }, LocalMean, Ordinary, Trend(DriftBasis),
+    ExternalDrift(DriftBasis)}`; `Quantity::{Value, Trend}`;
+    `Support::{Point, Block { .. }}` (D-057).
+  - `Kriging::solve(&samples, &secondary, target) -> Result<Option<Solution>>`,
+    with `secondary: &[f64]` aligned with `samples` (D-059, D-060).
+  - Pure drivers in `kriging::kt3d`: `estimate_grid`, `cross_validate`,
+    `jackknife`, taking a `DataSearch` and an index; parallel use goes
+    through `parallel::try_map` at the edge (D-030).
+  - `simple_kriging` and `ordinary_kriging` remain as wrappers.
+- Owner's note: avoid building an **implicit state machine**: a bag of
+  flags whose meaningful combinations live only in `if` chains. Here that
+  means a policy exists only where it applies, by type: e.g.
+  `LocalMeanResiduals` lives inside `Estimator::LocalMean`, `DriftFrame`
+  and `DriftDataRule` inside the drift-carrying variants, `TrendVariance`
+  inside `Quantity::Trend`, and `Quantity::Trend` is not offered for
+  `Simple`/`LocalMean`, whose trend is the known mean. Only the policies
+  that apply to every estimator (`OnSingular`, `SingularTest`,
+  `VarianceReport`, `BlockCoincidence`, `OnMissingSecondary`) sit in a
+  shared struct. This is a guideline, not a hard rule; a repository-wide
+  audit for it is queued in `docs/PLAN.md`.
+- Rationale: one domain type for one concept, no traits (`AGENTS.md`, *No
+  ceremony*, *Domain types vs. hot loops*). A parallel slice leaves
+  `Sample` unchanged for the callers that never need a secondary value;
+  the loops stay pure (*Functional core, imperative shell*).
+- Consequences: B's combinatorial function set is avoided; invalid
+  combinations of policies cannot be expressed.
