@@ -102,6 +102,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-058 | Drift frame | translation-closed bases only, in a centred, radius-scaled frame; otherwise `Error::InvalidInput` | `DriftFrame::GslibLocal`: any basis, GSLIB's per-target lower-left frame and `resc` |
 | D-059 | LVM SK residuals | `m(x₀) + Σ wᵢ(z(xᵢ) − m(xᵢ))`, data means from a column | `LocalMeanResiduals::GslibTargetMean`: `m(x₀) + Σ wᵢ(z(xᵢ) − m(x₀))` |
 | D-060 | Missing mean / external drift | error at targets and at data | `OnMissingSecondary::Unestimated` at targets; data always an error (as GSLIB) |
+| D-061 | Trend estimation | GSLIB's trend estimate; variance `wᵀCw` | `TrendVariance::Gslib`: `cbb + wᵀCw` |
 
 ## Acceptance criteria
 
@@ -160,3 +161,9 @@ built from the kriging weights (negative `koption`). It belongs to the
   `OnMissingSecondary::Unestimated`, matching a fixture where the gridded
   file holds a value outside `[tmin, tmax)`. A datum missing its external
   drift: always an error.
+- **K16 (D-061).** Data lying exactly on a linear trend (no residual), KT with
+  linear drift: the trend estimate equals the trend at the target (1e-10
+  relative). The reported variance equals `wᵀCw` computed from the weights
+  (1e-12 relative) and is ≥ −1e-12·C(0). Under OK the weights are the GLS
+  mean's. Under `TrendVariance::Gslib` the estimate and variance match a
+  `kt3d` fixture with `itrend = 1`.

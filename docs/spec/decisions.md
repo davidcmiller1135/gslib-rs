@@ -2429,3 +2429,29 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
 - Consequences: the compatibility mode selects
   `OnMissingSecondary::Unestimated`. Missing means trimming-limit or
   sentinel missing at the I/O boundary (`Option`, D-018 to D-023).
+
+## D-061: The variance reported when estimating the trend
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: With `itrend = 1`, GSLIB zeroes the data rows of the
+  right-hand side (`kt3d`, lines 942–947), solving `C w + F μ = 0`,
+  `Fᵀ w = f₀`: the generalised-least-squares trend at the target. It
+  reports `cbb − Σ sⱼ rⱼ` from the same zeroed vector. What variance does
+  gslib-rs report?
+- Derivation (from the source's arithmetic, not from a reference): with the
+  data rows zero, `Σ sⱼ rⱼ = μᵀf₀ = wᵀFμ = −wᵀCw`, so GSLIB reports
+  `cbb + wᵀCw`. The error variance of the trend estimate is
+  `E[(m* − m)²] = wᵀCw` (the constraints make `Σ wᵢ m(xᵢ) = m(x₀)`).
+- Options: (A) GSLIB's estimate with variance `wᵀCw`, GSLIB's figure as a
+  legacy policy; (B) reproduce GSLIB's variance; (C) no variance, GSLIB's
+  figure as a legacy policy.
+- Decision: **A.** `Target::Trend` estimates the trend; its variance is
+  `wᵀCw`, computed as `−μᵀf₀` in GSLIB's sign convention and checked
+  against `wᵀCw` in tests. Legacy `TrendVariance::Gslib` reports
+  `cbb + wᵀCw`.
+- Rationale: the estimate is right, and the variance has one correct value
+  (`AGENTS.md`, *Do not treat legacy agreement as proof of correctness*); C
+  discards a meaningful quantity.
+- Consequences: a ROADMAP §2 row. Under SK, the trend is the known mean,
+  with variance 0 (GSLIB: `cbb`). Under OK, the trend is the GLS mean of
+  the neighbourhood.
