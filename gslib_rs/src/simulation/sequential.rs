@@ -158,7 +158,8 @@ where
 ///
 /// # Errors
 /// - [`Error::SingularSystem`] if a kriging system fails (e.g. duplicate data
-///   locations);
+///   locations), or [`Error::NegativeVariance`] if its variance is negative
+///   beyond rounding;
 /// - [`Error::TooFewData`] if the data search requires more data than it
 ///   finds;
 /// - [`Error::InvalidInput`] if the node search was built for another grid,
@@ -177,7 +178,10 @@ where
     sequential(data, grid, searches, rng, |conditioning, node, rng| {
         let estimate = simple_kriging(conditioning, node, model, mean)?;
         let deviate: f64 = StandardNormal.sample(rng);
-        Ok(estimate.variance.sqrt().mul_add(deviate, estimate.value))
+        // `simple_kriging` rejects variances below its rounding bound
+        // (D-063), so a negative one here is rounding noise around 0.
+        let sd = estimate.variance.max(0.0).sqrt();
+        Ok(sd.mul_add(deviate, estimate.value))
     })
 }
 

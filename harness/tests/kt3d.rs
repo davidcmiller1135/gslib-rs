@@ -172,8 +172,9 @@ mod kt3d {
                     .covariance(data[i].location(), data[j].location())
             })
         });
+        // gslib-rs borders OK's variogram matrix with the sill (D-055).
         let ours = DMatrix::from_fn(size, size, |i, j| {
-            border(i, j, 1.0).unwrap_or_else(|| {
+            border(i, j, c0).unwrap_or_else(|| {
                 if ok {
                     s.variogram.gamma(data[i].location(), data[j].location())
                 } else {
@@ -237,21 +238,17 @@ mod kt3d {
             cmp.value(q, o, g, scale, tolerance, at);
         };
         check("estimate", ours.estimate.value, block.estimate, value_scale);
-        // gslib-rs clamps a negative variance to 0; GSLIB does not.
-        check(
-            "variance",
-            ours.estimate.variance,
-            block.variance.max(0.0),
-            sill,
-        );
+        // Neither clamps the variance (D-063).
+        check("variance", ours.estimate.variance, block.variance, sill);
         for (w, d) in ours.weights.iter().zip(&block.data) {
             check("weight", *w, d[4], 1.0);
         }
-        if let (Some(mu), Some(l)) = (ours.lagrange, block.lagrange) {
+        if let (&[mu], Some(l)) = (ours.lagrange.as_slice(), block.lagrange) {
             // GSLIB prints s(na+1)·unbias, which is −μ of the variogram form.
             check("lagrange", -mu, l, sill);
         }
-        cmp.structure(ours.lagrange.is_some() == block.lagrange.is_some(), || {
+        let ours_has = !ours.lagrange.is_empty();
+        cmp.structure(ours_has == block.lagrange.is_some(), || {
             format!("{}: Lagrange multiplier present in one only", at())
         });
     }

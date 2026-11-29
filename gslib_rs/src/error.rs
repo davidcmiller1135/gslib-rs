@@ -79,6 +79,25 @@ pub enum Error {
         system: &'static str,
     },
 
+    /// A kriging variance is negative beyond rounding: below
+    /// `−100·cond(A)·ε·scale` (D-063). The model is not positive definite for
+    /// this configuration (e.g. an inconsistent cross-covariance), or the
+    /// system is close to singular.
+    #[error(
+        "{system} kriging variance {variance} at {target:?} is below -{bound}; \
+         the model is not positive definite for this configuration"
+    )]
+    NegativeVariance {
+        /// Which kind of system (e.g. "simple", "ordinary").
+        system: &'static str,
+        /// The location estimated.
+        target: crate::geometry::Point3,
+        /// The computed variance.
+        variance: f64,
+        /// The rounding bound it fell below (a positive number).
+        bound: f64,
+    },
+
     /// The operation needs a covariance, but the model has no sill (power model).
     #[error("model has no finite sill, so it has no covariance; use ordinary kriging")]
     NoCovariance,

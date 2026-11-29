@@ -2581,3 +2581,30 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
 - Consequences: `krige` becomes `krige points`, a breaking CLI change
   accepted as D-052's was. Fixed formats (`f9.3`, `f12.3`) are left to the
   `.par` adapter (PLAN D5).
+
+## Finding F-028: kt3d spec step 1 (rank test, unclamped variance)
+Found while implementing `docs/spec/kt3d.md` step 1 (2026-11-29).
+
+- **Fixtures.** All nine `kt3d` fixtures pass with the rank test (D-055)
+  and unclamped variances compared against GSLIB's unclamped ones (D-063).
+  None of their systems is called singular, including
+  `gaussian_ill_conditioned` (K1's fixture half).
+- **Border.** Ordinary kriging now borders its variogram matrix with the
+  sill (or, for a model without one, the largest γ in the system) instead
+  of 1, as GSLIB's `unbias` does; without that the rank test depends on the
+  data's units. The harness's cond(A) for gslib-rs's system uses the same
+  border.
+- **Mutation checks** (3 planted, 3 caught): border 1 instead of the scale
+  (caught by the K3 property test); the clamp restored (K20); the rank
+  test removed (K1, two tests).
+- **`sgsim`** takes `sqrt(max(variance, 0))` for its standard deviation: a
+  variance below D-063's bound is already an error, so what remains below 0
+  is rounding noise around 0.
+- **Cost.** One SVD per system for cond₂. In release, `harness` test
+  `sgsim_stats` went from 0.66 s to 1.23 s (two runs each, this
+  container): about 1.85× in a workload dominated by small SK solves. Not
+  addressed here (correctness first); see the open question in
+  `docs/spec/kt3d.md` step 1.
+- **Deferred:** `VarianceReport::Raw` moves to step 2, where the policy
+  struct it belongs to (D-064) is built; step 1 always checks.
+

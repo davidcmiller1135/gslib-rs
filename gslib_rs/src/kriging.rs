@@ -2,8 +2,20 @@
 //!
 //! Each function estimates one target location from the samples it is given;
 //! choosing a search neighbourhood is the caller's job.
+//!
+//! # Singular systems and variances
+//!
+//! - A system is singular when its reciprocal condition number is below
+//!   `n·ε` (D-055, see `linalg`): [`Error::SingularSystem`]. Ordinary
+//!   kriging borders its variogram matrix with the model's scale (the sill,
+//!   or the largest γ in the system for a model without one) rather than 1,
+//!   so the test does not depend on the data's units.
+//! - Variances are reported as computed, **not clamped** (D-063), as GSLIB
+//!   reports them. Rounding can make one slightly negative; one below
+//!   `−100·cond(A)·ε·scale` (D-035's bound, `scale` as above) is
+//!   [`Error::NegativeVariance`].
 
-use nalgebra::{DMatrix, DVector};
+use nalgebra::DVector;
 
 use crate::error::{Error, Result};
 use crate::geometry::Point3;
@@ -11,12 +23,16 @@ use crate::linalg::{solve_general, solve_spd, symmetric_matrix};
 use crate::model::{CovarianceModel, VariogramModel};
 use crate::sample::Sample;
 
+/// `k` in the rounding bound `k·cond(A)·ε·scale` for variances (D-035, D-063).
+const VARIANCE_K: f64 = 100.0;
+
 /// A kriging estimate and its kriging (error) variance.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Estimate {
     /// The estimated value.
     pub value: f64,
-    /// The kriging variance, clamped to be non-negative.
+    /// The kriging variance, as computed (D-063): never below
+    /// `−100·cond(A)·ε·scale`, but possibly slightly negative from rounding.
     pub variance: f64,
 }
 
@@ -27,14 +43,35 @@ pub struct Solution {
     pub estimate: Estimate,
     /// One weight per sample, in the order given.
     pub weights: Vec<f64>,
-    /// Ordinary kriging's Lagrange multiplier μ (in variogram form; GSLIB's
-    /// covariance form reports −μ scaled by its `unbias` constant), or
-    /// `None` for simple kriging.
-    pub lagrange: Option<f64>,
+    /// One Lagrange multiplier per constraint, in order: empty for simple
+    /// kriging; `[μ]` for ordinary kriging, in variogram form (GSLIB's
+    /// covariance form reports −μ, D-063).
+    pub lagrange: Vec<f64>,
 }
 
 fn dot(a: &DVector<f64>, b: impl IntoIterator<Item = f64>) -> f64 {
     a.iter().zip(b).map(|(w, v)| w * v).sum()
+}
+
+/// The variance if it is not negative beyond rounding (D-063).
+fn checked_variance(
+    variance: f64,
+    cond: f64,
+    scale: f64,
+    target: Point3,
+    system: &'static str,
+) -> Result<f64> {
+    let bound = VARIANCE_K * cond * f64::EPSILON * scale.abs();
+    if variance >= -bound {
+        Ok(variance)
+    } else {
+        Err(Error::NegativeVariance {
+            system,
+            target,
+            variance,
+            bound,
+        })
+    }
 }
 
 /// Simple kriging around a known stationary `mean`.
@@ -43,8 +80,10 @@ fn dot(a: &DVector<f64>, b: impl IntoIterator<Item = f64>) -> f64 {
 /// `C(0) − wᵀc`. With no samples, returns the mean and the sill.
 ///
 /// # Errors
-/// [`Error::SingularSystem`] if the covariance matrix is not positive definite
-/// (typically two samples at the same location).
+/// - [`Error::SingularSystem`] if the covariance matrix is not positive
+///   definite or is numerically singular (typically two samples at the same
+///   location);
+/// - [`Error::NegativeVariance`] if the variance is negative beyond rounding.
 pub fn simple_kriging(
     samples: &[Sample],
     target: Point3,
@@ -71,14 +110,22 @@ pub fn simple_kriging_solution(
             .iter()
             .map(|s| model.covariance(s.location(), target)),
     );
-    let w = solve_spd(a, &c, "simple")?;
+    let solved = solve_spd(a, &c, "simple")?;
+    let w = solved.x;
+    let variance = checked_variance(
+        model.sill() - w.dot(&c),
+        solved.cond,
+        model.sill(),
+        target,
+        "simple",
+    )?;
     Ok(Solution {
         estimate: Estimate {
             value: mean + dot(&w, samples.iter().map(|s| s.value() - mean)),
-            variance: (model.sill() - w.dot(&c)).max(0.0),
+            variance,
         },
         weights: w.iter().copied().collect(),
-        lagrange: None,
+        lagrange: Vec::new(),
     })
 }
 
@@ -89,8 +136,10 @@ pub fn simple_kriging_solution(
 /// `Σ wᵢ γᵢ₀ + μ`.
 ///
 /// # Errors
-/// [`Error::InvalidInput`] if `samples` is empty (the mean is unknown), or
-/// [`Error::SingularSystem`] if the system cannot be solved.
+/// - [`Error::InvalidInput`] if `samples` is empty (the mean is unknown);
+/// - [`Error::SingularSystem`] if the system is singular or numerically
+///   singular;
+/// - [`Error::NegativeVariance`] if the variance is negative beyond rounding.
 pub fn ordinary_kriging(
     samples: &[Sample],
     target: Point3,
@@ -115,29 +164,44 @@ pub fn ordinary_kriging_solution(
         ));
     }
     let n = samples.len();
-    // [Γ 1; 1ᵀ 0]: the variogram matrix bordered by the unbiasedness constraint.
-    let a = DMatrix::from_fn(n + 1, n + 1, |i, j| {
-        match (samples.get(i), samples.get(j)) {
-            (Some(p), Some(q)) => model.gamma(p.location(), q.location()),
-            (None, None) => 0.0,
-            (Some(_), None) | (None, Some(_)) => 1.0,
-        }
-    });
     let rhs_gamma: Vec<f64> = samples
         .iter()
         .map(|s| model.gamma(s.location(), target))
         .collect();
-    let b = DVector::from_iterator(n + 1, rhs_gamma.iter().copied().chain(std::iter::once(1.0)));
-    let x = solve_general(a, &b, "ordinary")?;
-    let weights = x.rows(0, n).into_owned();
-    let mu: f64 = x.iter().skip(n).sum();
+    let gamma = symmetric_matrix(samples, |p, q| model.gamma(p.location(), q.location()));
+    // The border holds the model's scale rather than 1, as GSLIB's `unbias`
+    // does, so the rank test (D-055) does not depend on the data's units.
+    // It rescales μ, not the weights.
+    let scale = model
+        .sill()
+        .unwrap_or_else(|| gamma.iter().chain(&rhs_gamma).copied().fold(0.0, f64::max));
+    let border = if scale > 0.0 { scale } else { 1.0 };
+    // [Γ s; sᵀ 0]: the variogram matrix bordered by the unbiasedness constraint.
+    let mut a = gamma.resize(n + 1, n + 1, border);
+    if let Some(corner) = a.get_mut((n, n)) {
+        *corner = 0.0;
+    }
+    let b = DVector::from_iterator(
+        n + 1,
+        rhs_gamma.iter().copied().chain(std::iter::once(border)),
+    );
+    let solved = solve_general(a, &b, "ordinary")?;
+    let weights = solved.x.rows(0, n).into_owned();
+    let mu = border * solved.x.iter().skip(n).sum::<f64>();
+    let variance = checked_variance(
+        dot(&weights, rhs_gamma) + mu,
+        solved.cond,
+        border,
+        target,
+        "ordinary",
+    )?;
     Ok(Solution {
         estimate: Estimate {
             value: dot(&weights, samples.iter().map(Sample::value)),
-            variance: (dot(&weights, rhs_gamma) + mu).max(0.0),
+            variance,
         },
         weights: weights.iter().copied().collect(),
-        lagrange: Some(mu),
+        lagrange: vec![mu],
     })
 }
 
@@ -165,8 +229,12 @@ pub struct Means {
 /// samples (no unbiasedness constraints).
 ///
 /// # Errors
-/// [`Error::SingularSystem`] if the joint covariance matrix is not positive
-/// definite, e.g. the cross-covariance is too strong for the direct models.
+/// - [`Error::SingularSystem`] if the joint covariance matrix is not positive
+///   definite or is numerically singular, e.g. the cross-covariance is too
+///   strong for the direct models;
+/// - [`Error::NegativeVariance`] if the variance is negative beyond rounding,
+///   e.g. the cross-covariance is too strong for the direct models at the
+///   target.
 pub fn simple_cokriging(
     primary: &[Sample],
     secondary: &[Sample],
@@ -197,14 +265,22 @@ pub fn simple_cokriging(
         all.iter()
             .map(|&(v, s)| cov(Var::Primary, v).covariance(s.location(), target)),
     );
-    let w = solve_spd(a, &c, "cokriging")?;
+    let solved = solve_spd(a, &c, "cokriging")?;
+    let w = solved.x;
+    let variance = checked_variance(
+        model.primary.sill() - w.dot(&c),
+        solved.cond,
+        model.primary.sill(),
+        target,
+        "cokriging",
+    )?;
     let residuals = all.iter().map(|&(v, s)| match v {
         Var::Primary => s.value() - means.primary,
         Var::Secondary => s.value() - means.secondary,
     });
     Ok(Estimate {
         value: means.primary + dot(&w, residuals),
-        variance: (model.primary.sill() - w.dot(&c)).max(0.0),
+        variance,
     })
 }
 
@@ -213,6 +289,7 @@ mod tests {
     use super::*;
     use crate::model::{Kind, Structure};
     use approx::assert_abs_diff_eq;
+    use proptest::prelude::*;
 
     const EPS: f64 = 1e-10;
 
@@ -397,15 +474,125 @@ mod tests {
         let ok = ordinary_kriging_solution(&samples, at(5.0), &exp_model(1.0, 30.0)).unwrap();
         assert_abs_diff_eq!(ok.weights.iter().sum::<f64>(), 1.0, epsilon = 1e-12);
         assert_abs_diff_eq!(ok.weights[0], 0.5, epsilon = 1e-12);
-        assert!(ok.lagrange.is_some());
+        assert_eq!(ok.lagrange.len(), 1);
         assert_eq!(
             ok.estimate,
             ordinary_kriging(&samples, at(5.0), &exp_model(1.0, 30.0)).unwrap()
         );
         let sk = simple_kriging_solution(&samples, at(5.0), &exp_cov(1.0, 30.0), 2.0).unwrap();
         assert_eq!(sk.weights.len(), 2);
-        assert_eq!(sk.lagrange, None);
+        assert!(sk.lagrange.is_empty(), "SK has no constraint");
         let value: f64 = sk.weights[1].mul_add(1.0, sk.weights[0].mul_add(-1.0, 2.0));
         assert_abs_diff_eq!(sk.estimate.value, value, epsilon = 1e-12);
+    }
+
+    fn cross_cov(contribution: f64) -> CovarianceModel {
+        CovarianceModel::try_from(
+            VariogramModel::cross(
+                0.0,
+                vec![Structure::isotropic(Kind::Exponential, contribution, 3.0).unwrap()],
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    /// K20 (D-063), and the regression test for the removed clamp: a cross
+    /// covariance stronger than the direct ones (|ρ| = 1.2 > 1) gives
+    /// `1 − 1.2²/1 = −0.44`, which used to be reported as 0.
+    #[test]
+    fn inconsistent_cross_model_is_a_negative_variance_error() {
+        let model = CokrigingModel {
+            primary: exp_cov(1.0, 3.0),
+            cross: cross_cov(1.2),
+            secondary: exp_cov(1.0, 3.0),
+        };
+        let means = Means {
+            primary: 0.0,
+            secondary: 0.0,
+        };
+        let r = simple_cokriging(&[], &[s(0.0, 1.0)], at(0.0), &model, means);
+        match r {
+            Err(Error::NegativeVariance {
+                variance, bound, ..
+            }) => {
+                assert_abs_diff_eq!(variance, -0.44, epsilon = 1e-12);
+                assert!(bound > 0.0 && bound < 1e-10, "bound {bound}");
+            }
+            other => panic!("expected NegativeVariance, got {other:?}"),
+        }
+    }
+
+    /// Rounding noise is reported as computed, not clamped and not an error.
+    #[test]
+    fn variance_at_a_datum_is_reported_unclamped() {
+        let samples = [s(0.0, 1.0), s(1.0, 2.0), s(2.5, 0.5)];
+        let model = exp_model(1.0, 3.0);
+        for t in [0.0, 1.0, 2.5] {
+            let e = ordinary_kriging(&samples, at(t), &model).unwrap();
+            assert_abs_diff_eq!(e.variance, 0.0, epsilon = 1e-12);
+        }
+    }
+
+    /// K1 (D-055): two data that nearly coincide, with no nugget, make the
+    /// system numerically singular although its factorisations succeed.
+    #[test]
+    fn near_coincident_data_without_nugget_are_singular() {
+        let model = VariogramModel::new(
+            0.0,
+            vec![Structure::isotropic(Kind::Gaussian, 1.0, 10.0).unwrap()],
+        )
+        .unwrap();
+        let near = [s(0.0, 1.0), s(1e-9, 2.0)];
+        let ok = ordinary_kriging(&near, at(0.5), &model);
+        assert!(matches!(ok, Err(Error::SingularSystem { .. })), "{ok:?}");
+        let cov = CovarianceModel::try_from(model).unwrap();
+        let sk = simple_kriging(&near, at(0.5), &cov, 0.0);
+        assert!(matches!(sk, Err(Error::SingularSystem { .. })), "{sk:?}");
+    }
+
+    fn scaled_model(kind: Kind, nugget: f64, sill: f64, range: f64) -> VariogramModel {
+        VariogramModel::new(
+            nugget,
+            vec![Structure::isotropic(kind, sill, range).unwrap()],
+        )
+        .unwrap()
+    }
+
+    proptest! {
+        /// K3 (D-055): multiplying the data by k and the model's variances by
+        /// k² changes neither which systems are singular nor the weights. k is
+        /// a power of two (up to 2²¹ ≈ 2·10⁶), so scaling is exact and the
+        /// property tests the formulation (the bordered matrix), not rounding
+        /// at the threshold.
+        #[test]
+        fn rank_test_and_weights_are_unit_free(
+            xs in prop::collection::vec(-50.0..50.0_f64, 1..8),
+            values in prop::collection::vec(-10.0..10.0_f64, 8),
+            nugget in prop_oneof![Just(0.0), 0.0..0.5_f64],
+            gaussian in any::<bool>(),
+            target in -60.0..60.0_f64,
+            exp in -7_i32..=7,
+        ) {
+            let k = 2f64.powi(3 * exp);
+            let kind = if gaussian { Kind::Gaussian } else { Kind::Spherical };
+            let base = scaled_model(kind, nugget, 1.0, 30.0);
+            let big = scaled_model(kind, nugget * k * k, k * k, 30.0);
+            let data: Vec<Sample> = xs.iter().zip(&values).map(|(&x, &v)| s(x, v)).collect();
+            let data_k: Vec<Sample> = xs.iter().zip(&values).map(|(&x, &v)| s(x, v * k)).collect();
+            let a = ordinary_kriging_solution(&data, at(target), &base);
+            let b = ordinary_kriging_solution(&data_k, at(target), &big);
+            prop_assert_eq!(a.is_ok(), b.is_ok(), "{:?} vs {:?}", a, b);
+            if let (Ok(a), Ok(b)) = (a, b) {
+                for (wa, wb) in a.weights.iter().zip(&b.weights) {
+                    prop_assert!((wa - wb).abs() <= 1e-6 * wa.abs().max(1.0), "{} vs {}", wa, wb);
+                }
+            }
+            let ca = CovarianceModel::try_from(base).unwrap();
+            let cb = CovarianceModel::try_from(big).unwrap();
+            let sa = simple_kriging_solution(&data, at(target), &ca, 0.0);
+            let sb = simple_kriging_solution(&data_k, at(target), &cb, 0.0);
+            prop_assert_eq!(sa.is_ok(), sb.is_ok(), "{:?} vs {:?}", sa, sb);
+        }
     }
 }
