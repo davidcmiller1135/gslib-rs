@@ -10,15 +10,21 @@
 //! under [`OnTooFewData::Unestimated`], or its system is singular under
 //! [`OnSingular::Unestimated`](crate::kriging::OnSingular::Unestimated).
 //!
-//! Block support comes with the [`Kriging`] configuration. For GSLIB's
-//! blocks, the block size is the grid spacing.
+//! Block support and drift come with the [`Kriging`] configuration. For
+//! GSLIB's blocks, the block size is the grid spacing.
 //!
-//! Not yet ported (`docs/spec/kt3d.md`): drift, secondary data, trend
-//! estimation, cross-validation and jackknife.
+//! Estimators with a secondary variable (a local mean, an external drift)
+//! use [`estimate_at_with`] and [`estimate_grid_with`]: one value per datum,
+//! aligned with the neighbourhood's samples, and one per target. A target
+//! whose value is missing is resolved before the search, as `kt3d` does
+//! (`KT3D.FOR`, lines 659–667).
+//!
+//! Not yet ported (`docs/spec/kt3d.md`): trend estimation,
+//! cross-validation and jackknife.
 
-use crate::error::Result;
+use crate::error::{Result, check_lengths};
 use crate::geometry::Point3;
-use crate::kriging::{Estimate, Kriging};
+use crate::kriging::{Estimate, Kriging, target_value};
 use crate::search::{DataSearch, Neighbourhood, OnTooFewData};
 use crate::simulation::Grid;
 
@@ -49,6 +55,76 @@ pub fn estimate_at(
         return Ok(None);
     };
     Ok(estimation.kriging.solve(&near, target)?.map(|s| s.estimate))
+}
+
+/// [`estimate_at`] with a secondary variable: `secondary` holds one value per
+/// sample of `data` (in its order), `target_secondary` the target's.
+///
+/// # Errors
+/// As [`estimate_at`]; [`Error::InvalidInput`](crate::Error::InvalidInput)
+/// for a missing value where the estimator needs one (a target's only under
+/// `OnMissingSecondary::Error`); [`Error::LengthMismatch`](crate::Error::LengthMismatch)
+/// if `secondary` does not match the data.
+pub fn estimate_at_with(
+    estimation: Estimation<'_>,
+    data: &impl Neighbourhood,
+    secondary: &[Option<f64>],
+    target: Point3,
+    target_secondary: Option<f64>,
+) -> Result<Option<Estimate>> {
+    check_lengths(
+        "data and secondary values",
+        data.samples().len(),
+        secondary.len(),
+    )?;
+    if let (Some(policy), None) = (estimation.kriging.on_missing_target(), target_secondary) {
+        target_value(None, policy, target)?;
+        return Ok(None);
+    }
+    let Some(rows) = estimation
+        .on_too_few
+        .resolve(estimation.search.select(data, target))?
+    else {
+        return Ok(None);
+    };
+    let near: Vec<_> = rows
+        .iter()
+        .filter_map(|&r| data.samples().get(r).copied())
+        .collect();
+    let values: Vec<Option<f64>> = rows
+        .iter()
+        .map(|&r| secondary.get(r).copied().flatten())
+        .collect();
+    Ok(estimation
+        .kriging
+        .solve_with(&near, &values, target, target_secondary)?
+        .map(|s| s.estimate))
+}
+
+/// [`estimate_grid`] with a secondary variable: `secondary` per datum and
+/// `grid_secondary` per node, x fastest.
+///
+/// # Errors
+/// As [`estimate_at_with`], at the first failing node;
+/// [`Error::LengthMismatch`](crate::Error::LengthMismatch) if
+/// `grid_secondary` does not match the grid.
+pub fn estimate_grid_with(
+    estimation: Estimation<'_>,
+    data: &impl Neighbourhood,
+    secondary: &[Option<f64>],
+    grid: &Grid,
+    grid_secondary: &[Option<f64>],
+) -> Result<Vec<Option<Estimate>>> {
+    check_lengths(
+        "grid nodes and secondary values",
+        grid.len(),
+        grid_secondary.len(),
+    )?;
+    grid.nodes()
+        .iter()
+        .zip(grid_secondary)
+        .map(|(&t, &v)| estimate_at_with(estimation, data, secondary, t, v))
+        .collect()
 }
 
 /// Estimate every target, in order.

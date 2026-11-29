@@ -17,6 +17,12 @@
 //! corner (`xa = x − xloc + 0.5·xsiz`, lines 691–693), so an incomplete
 //! basis means something different at each target. [`DriftFrame::GslibLocal`]
 //! reproduces that, for any basis.
+//!
+//! # External drift (D-060)
+//!
+//! [`Drift::with_external`] adds GSLIB's external drift (`ktype = 3`,
+//! lines 921–929): one more constraint, `Σ wᵢ s(xᵢ) = s(x₀)`, on a
+//! secondary variable known at every datum and at the target.
 
 use std::fmt;
 
@@ -212,6 +218,21 @@ pub struct Drift {
     basis: DriftBasis,
     frame: DriftFrame,
     data_rule: DriftDataRule,
+    /// External drift and what a target without its secondary value
+    /// becomes; `None` without external drift.
+    external: Option<OnMissingSecondary>,
+}
+
+/// What a target whose secondary value is missing becomes (D-060). A
+/// datum's missing secondary value is always an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnMissingSecondary {
+    /// Fail with [`Error::InvalidInput`] naming the target.
+    #[default]
+    Error,
+    /// Unestimated, as GSLIB writes `UNEST` for a value outside the
+    /// trimming limits (`KT3D.FOR`, lines 659–667).
+    Unestimated,
 }
 
 impl Drift {
@@ -220,6 +241,7 @@ impl Drift {
         basis: DriftBasis::EMPTY,
         frame: DriftFrame::Centred,
         data_rule: DriftDataRule::Solve,
+        external: None,
     };
 
     /// # Errors
@@ -254,7 +276,23 @@ impl Drift {
             basis,
             frame,
             data_rule,
+            external: None,
         })
+    }
+
+    /// The same drift plus GSLIB's external drift (`ktype = 3`).
+    #[must_use]
+    pub const fn with_external(self, on_missing: OnMissingSecondary) -> Self {
+        Self {
+            external: Some(on_missing),
+            ..self
+        }
+    }
+
+    /// The external drift's missing-value policy, if there is one.
+    #[must_use]
+    pub const fn external(&self) -> Option<OnMissingSecondary> {
+        self.external
     }
 
     /// The drift terms.
@@ -275,10 +313,11 @@ impl Drift {
         self.data_rule
     }
 
-    /// Constraints: ordinary kriging's plus one per term (GSLIB's `mdt`).
+    /// Constraints: ordinary kriging's, one per term, and one for the
+    /// external drift (GSLIB's `mdt`).
     #[must_use]
     pub fn constraints(&self) -> usize {
-        1 + self.basis.len()
+        1 + self.basis.len() + usize::from(self.external.is_some())
     }
 
     /// `p` in the drift frame for `target`.

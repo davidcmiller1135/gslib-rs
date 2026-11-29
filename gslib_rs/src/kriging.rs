@@ -24,7 +24,7 @@ use std::num::NonZeroUsize;
 
 use nalgebra::{DMatrix, DVector};
 
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, check_lengths};
 use crate::geometry::Point3;
 use crate::linalg::{Rank, gslib_pivot_singular, solve_general, solve_spd, symmetric_matrix};
 use crate::model::{CovarianceModel, VariogramModel};
@@ -34,7 +34,7 @@ use crate::sample::Sample;
 pub mod drift;
 pub mod kt3d;
 
-pub use drift::{Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm};
+pub use drift::{Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm, OnMissingSecondary};
 
 /// `k` in the rounding bound `k·cond(A)·ε·scale` for variances (D-035, D-063).
 const VARIANCE_K: f64 = 100.0;
@@ -103,6 +103,17 @@ pub enum Estimator {
         /// The covariance model.
         model: CovarianceModel,
     },
+    /// Simple kriging with a locally varying mean, known at every datum and
+    /// at the target (GSLIB `ktype = 2`): `m(x₀) + Σ wᵢ (zᵢ − m(xᵢ))`,
+    /// with the simple-kriging weights and variance (D-059).
+    LocalMean {
+        /// The covariance model (of the residuals).
+        model: CovarianceModel,
+        /// Which mean each datum's residual uses.
+        residuals: LocalMeanResiduals,
+        /// What a target without its mean becomes (D-060).
+        on_missing: OnMissingSecondary,
+    },
     /// Ordinary kriging, an unknown constant mean, or with `drift` terms
     /// kriging with a trend (GSLIB `ktype = 1`). Written in variograms, so
     /// models without a sill work.
@@ -113,6 +124,18 @@ pub enum Estimator {
         /// kriging), their frame and the rule for too few data.
         drift: Drift,
     },
+}
+
+/// Which mean a datum's residual uses in simple kriging with a locally
+/// varying mean (D-059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalMeanResiduals {
+    /// Its own: `zᵢ − m(xᵢ)`. The data's means are required.
+    #[default]
+    DataMeans,
+    /// The target's, as GSLIB's `kt3d` (`skmean = extest`, `KT3D.FOR` lines
+    /// 975–986): `zᵢ − m(x₀)`. The data's means are not used.
+    GslibTargetMean,
 }
 
 impl Estimator {
@@ -409,12 +432,14 @@ impl Setup<'_> {
         target: Point3,
         model: &VariogramModel,
         drift: Option<&Drift>,
+        external: Option<&External>,
         system: &'static str,
     ) -> Result<Rank> {
         match self.test {
             SingularTest::Rank => Ok(Rank::Enforce),
             SingularTest::GslibPivot(g) => {
-                if gslib_pivot_singular(gslib_matrix(samples, target, model, drift, g)?) {
+                let a = gslib_matrix(samples, target, model, drift, external, g)?;
+                if gslib_pivot_singular(a) {
                     Err(Error::SingularSystem { system })
                 } else {
                     Ok(Rank::Report)
@@ -424,16 +449,21 @@ impl Setup<'_> {
     }
 }
 
+/// The external drift's values: one per datum, and the target's.
+type External = (Vec<f64>, f64);
+
 /// `kt3d`'s kriging matrix (`KT3D.FOR`, lines 763–930) for GSLIB's pivot
 /// test: covariances `cmax − γ`, OK's row and column `unbias = cmax`, then
 /// each drift term at `x − xloc + 0.5·xsiz`, scaled by `resc`, in `idrif`
-/// order. `drift` is `None` for simple kriging.
+/// order, then the external drift scaled by `resce = cmax/max(s(x₀), 1e-4)`
+/// (lines 669, 921–929). `drift` is `None` for simple kriging.
 fn gslib_matrix(
     samples: &[Sample],
     target: Point3,
     model: &VariogramModel,
     drift: Option<&Drift>,
-    g: GslibSystem,
+    external: Option<&External>,
+    gslib: GslibSystem,
 ) -> Result<DMatrix<f64>> {
     let covmax = model.sill().ok_or_else(|| {
         Error::invalid(
@@ -446,20 +476,24 @@ fn gslib_matrix(
         .map(|d| d.basis().terms().collect())
         .unwrap_or_default();
     let border = usize::from(drift.is_some());
-    let size = n + border + terms.len();
-    let resc = g.resc(covmax);
+    let size = n + border + terms.len() + usize::from(external.is_some());
+    let resc = gslib.resc(covmax);
+    let resce = external.map_or(0.0, |(_, at_target)| covmax / at_target.max(0.0001));
     let local: Vec<[f64; 3]> = samples
         .iter()
-        .map(|s| drift::gslib_local(s.location(), target, g.cell_size))
+        .map(|s| drift::gslib_local(s.location(), target, gslib.cell_size))
         .collect();
     let entry = |data: usize, extra: usize| -> f64 {
         if extra < border {
             covmax
         } else {
-            let (Some(t), Some(&u)) = (terms.get(extra - border), local.get(data)) else {
-                return 0.0;
-            };
-            t.eval(u) * resc
+            let k = extra - border;
+            match (terms.get(k), local.get(data)) {
+                (Some(t), Some(&u)) => t.eval(u) * resc,
+                _ => external
+                    .and_then(|(values, _)| values.get(data))
+                    .map_or(0.0, |v| v * resce),
+            }
         }
     };
     Ok(DMatrix::from_fn(size, size, |i, j| {
@@ -497,9 +531,10 @@ impl Kriging {
         }
         let gamma_within = match (&support, &estimator) {
             (Support::Point, _) => 0.0,
-            (Support::Block(b), Estimator::Simple { model, .. }) => {
-                b.gamma_within(model.variogram())
-            }
+            (
+                Support::Block(b),
+                Estimator::Simple { model, .. } | Estimator::LocalMean { model, .. },
+            ) => b.gamma_within(model.variogram()),
             (Support::Block(b), Estimator::Ordinary { model, .. }) => b.gamma_within(model),
         };
         Ok(Self {
@@ -528,15 +563,63 @@ impl Kriging {
         self.policies
     }
 
+    /// Whether the estimator uses a secondary variable (a local mean or an
+    /// external drift), so [`Kriging::solve_with`] is needed.
+    #[must_use]
+    pub const fn needs_secondary(&self) -> bool {
+        match &self.estimator {
+            Estimator::Simple { .. } => false,
+            Estimator::LocalMean { .. } => true,
+            Estimator::Ordinary { drift, .. } => drift.external().is_some(),
+        }
+    }
+
+    /// The policy for a target whose secondary value is missing, for an
+    /// estimator that uses one.
+    pub(crate) const fn on_missing_target(&self) -> Option<OnMissingSecondary> {
+        match &self.estimator {
+            Estimator::Simple { .. } => None,
+            Estimator::LocalMean { on_missing, .. } => Some(*on_missing),
+            Estimator::Ordinary { drift, .. } => drift.external(),
+        }
+    }
+
     /// Estimate `target` from `samples`, or `None` if
     /// [`OnSingular::Unestimated`] skips its singular system or
     /// [`DriftDataRule::GslibUnestimated`] skips it for too few data.
     ///
     /// # Errors
-    /// - [`Error::InvalidInput`] for ordinary kriging without samples;
+    /// - [`Error::InvalidInput`] for ordinary kriging without samples, or an
+    ///   estimator that needs secondary values ([`Kriging::solve_with`]);
     /// - [`Error::SingularSystem`] under [`OnSingular::Error`];
     /// - [`Error::NegativeVariance`] under [`VarianceReport::Checked`].
     pub fn solve(&self, samples: &[Sample], target: Point3) -> Result<Option<Solution>> {
+        if self.needs_secondary() {
+            return Err(Error::invalid(
+                "secondary",
+                "this estimator needs secondary values: use Kriging::solve_with",
+            ));
+        }
+        self.solve_with(samples, &[], target, None)
+    }
+
+    /// [`Kriging::solve`] with a secondary variable: `secondary` holds one
+    /// value per sample (the local mean or the external drift), and
+    /// `target_secondary` the target's. Estimators that use none ignore
+    /// both.
+    ///
+    /// # Errors
+    /// As [`Kriging::solve`], and [`Error::InvalidInput`] if a datum's value
+    /// is missing where it is needed, or the target's is missing under
+    /// [`OnMissingSecondary::Error`]; [`Error::LengthMismatch`] if
+    /// `secondary` does not match `samples`.
+    pub fn solve_with(
+        &self,
+        samples: &[Sample],
+        secondary: &[Option<f64>],
+        target: Point3,
+        target_secondary: Option<f64>,
+    ) -> Result<Option<Solution>> {
         let setup = Setup {
             support: &self.support,
             gamma_within: self.gamma_within,
@@ -547,18 +630,86 @@ impl Kriging {
             Estimator::Simple { mean, model } => {
                 simple_solution(samples, target, model, *mean, setup)
             }
+            Estimator::LocalMean {
+                model,
+                residuals,
+                on_missing,
+            } => {
+                let Some(m0) = target_value(target_secondary, *on_missing, target)? else {
+                    return Ok(None);
+                };
+                let residual: Vec<Sample> = match residuals {
+                    LocalMeanResiduals::GslibTargetMean => samples
+                        .iter()
+                        .map(|s| Sample::new(s.location(), s.value() - m0))
+                        .collect::<Result<_>>()?,
+                    LocalMeanResiduals::DataMeans => {
+                        let means = data_values(secondary, samples.len())?;
+                        samples
+                            .iter()
+                            .zip(means)
+                            .map(|(s, m)| Sample::new(s.location(), s.value() - m))
+                            .collect::<Result<_>>()?
+                    }
+                };
+                simple_solution(&residual, target, model, 0.0, setup).map(|mut sol| {
+                    sol.estimate.value += m0;
+                    sol
+                })
+            }
             Estimator::Ordinary { model, drift } => {
+                let external = match drift.external() {
+                    None => None,
+                    Some(on_missing) => {
+                        let Some(at_target) = target_value(target_secondary, on_missing, target)?
+                        else {
+                            return Ok(None);
+                        };
+                        Some((data_values(secondary, samples.len())?, at_target))
+                    }
+                };
                 let n = samples.len();
                 if drift.data_rule() == DriftDataRule::GslibUnestimated
                     && (1..=drift.constraints()).contains(&n)
                 {
                     return Ok(None);
                 }
-                ordinary_solution(samples, target, model, drift, setup)
+                ordinary_solution(samples, target, model, drift, external.as_ref(), setup)
             }
         };
         self.policies.on_singular.resolve(solved)
     }
+}
+
+/// The target's secondary value, `None` if it is missing and the policy
+/// skips the target.
+pub(crate) fn target_value(
+    value: Option<f64>,
+    on_missing: OnMissingSecondary,
+    target: Point3,
+) -> Result<Option<f64>> {
+    match (value, on_missing) {
+        (Some(v), _) => Ok(Some(v)),
+        (None, OnMissingSecondary::Unestimated) => Ok(None),
+        (None, OnMissingSecondary::Error) => Err(Error::invalid(
+            "secondary",
+            format!("no secondary value at the target {target:?}"),
+        )),
+    }
+}
+
+/// Every datum's secondary value; a missing one is an error (D-060).
+fn data_values(secondary: &[Option<f64>], n: usize) -> Result<Vec<f64>> {
+    check_lengths("samples and secondary values", n, secondary.len())?;
+    secondary
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            v.ok_or_else(|| {
+                Error::invalid("secondary", format!("datum {i} has no secondary value"))
+            })
+        })
+        .collect()
 }
 
 /// Simple kriging around a known stationary `mean`.
@@ -602,7 +753,7 @@ fn simple_solution(
     mean: f64,
     setup: Setup<'_>,
 ) -> Result<Solution> {
-    let rank = setup.rank(samples, target, model.variogram(), None, "simple")?;
+    let rank = setup.rank(samples, target, model.variogram(), None, None, "simple")?;
     let a = symmetric_matrix(samples, |p, q| model.covariance(p.location(), q.location()));
     let sill = model.sill();
     let c = DVector::from_iterator(
@@ -660,7 +811,7 @@ pub fn ordinary_kriging_solution(
     target: Point3,
     model: &VariogramModel,
 ) -> Result<Solution> {
-    ordinary_solution(samples, target, model, &Drift::NONE, Setup::POINT)
+    ordinary_solution(samples, target, model, &Drift::NONE, None, Setup::POINT)
 }
 
 /// Ordinary kriging and kriging with a trend, in variograms:
@@ -678,6 +829,7 @@ fn ordinary_solution(
     target: Point3,
     model: &VariogramModel,
     drift: &Drift,
+    external: Option<&External>,
     setup: Setup<'_>,
 ) -> Result<Solution> {
     if samples.is_empty() {
@@ -686,12 +838,12 @@ fn ordinary_solution(
             "ordinary kriging needs at least one sample",
         ));
     }
-    let system = if drift.basis().is_empty() {
-        "ordinary"
-    } else {
-        "trend"
+    let system = match (drift.basis().is_empty(), external.is_some()) {
+        (_, true) => "external drift",
+        (false, false) => "trend",
+        (true, false) => "ordinary",
     };
-    let rank = setup.rank(samples, target, model, Some(drift), system)?;
+    let rank = setup.rank(samples, target, model, Some(drift), external, system)?;
     let n = samples.len();
     let rhs_gamma: Vec<f64> = samples
         .iter()
@@ -717,6 +869,11 @@ fn ordinary_solution(
             .sum::<f64>()
             / to_f64(points.len());
         columns.push((at_data, at_support));
+    }
+    // The external drift: its value at each datum, and the target's (GSLIB
+    // uses the target cell's value for a block too, line 927).
+    if let Some((values, at_target)) = external {
+        columns.push((values.clone(), *at_target));
     }
     let factors: Vec<f64> = columns
         .iter()
@@ -1636,7 +1793,7 @@ mod tests {
         )
         .unwrap();
         let system = GslibSystem::new([2.0, 4.0, 1.0], 10.0).unwrap();
-        let matrix = gslib_matrix(data, target, &model, Some(&drift), system).unwrap();
+        let matrix = gslib_matrix(data, target, &model, Some(&drift), None, system).unwrap();
         assert_eq!(matrix.shape(), (6, 6));
         let resc = 4.0 * 100.0 / 1.0;
         for (i, s) in data.iter().enumerate() {
@@ -1680,6 +1837,165 @@ mod tests {
             for (wa, wb) in a.weights.iter().zip(&b.weights) {
                 prop_assert!((wa - wb).abs() <= 1e-6, "{} vs {}", wa, wb);
             }
+        }
+    }
+
+    fn local_mean(residuals: LocalMeanResiduals, on_missing: OnMissingSecondary) -> Kriging {
+        Kriging::new(
+            Estimator::LocalMean {
+                model: CovarianceModel::try_from(nugget_model()).unwrap(),
+                residuals,
+                on_missing,
+            },
+            Support::Point,
+            Policies::default(),
+        )
+        .unwrap()
+    }
+
+    /// K14 (D-059): each datum's residual uses its own mean; GSLIB's formula
+    /// uses the target's for all; with a constant mean both are SK.
+    #[test]
+    fn local_mean_residuals() {
+        let d = data_many();
+        let t = Point3::new(6.5, 5.5, 0.0);
+        let mean = |p: Point3| 0.1f64.mul_add(p.x, 1.0);
+        let means: Vec<Option<f64>> = d.iter().map(|s| Some(mean(s.location()))).collect();
+        let m0 = mean(t);
+        let cov = CovarianceModel::try_from(nugget_model()).unwrap();
+        let sk = simple_kriging_solution(&d, t, &cov, 0.0).unwrap();
+        let own: f64 = sk
+            .weights
+            .iter()
+            .zip(&d)
+            .map(|(w, s)| w * (s.value() - mean(s.location())))
+            .sum::<f64>()
+            + m0;
+        let gslib_formula: f64 = sk
+            .weights
+            .iter()
+            .zip(&d)
+            .map(|(w, s)| w * (s.value() - m0))
+            .sum::<f64>()
+            + m0;
+        let ours = local_mean(LocalMeanResiduals::DataMeans, OnMissingSecondary::Error)
+            .solve_with(&d, &means, t, Some(m0))
+            .unwrap()
+            .unwrap();
+        assert_abs_diff_eq!(ours.estimate.value, own, epsilon = 1e-12);
+        assert_abs_diff_eq!(
+            ours.estimate.variance,
+            sk.estimate.variance,
+            epsilon = 1e-15
+        );
+        let legacy = local_mean(
+            LocalMeanResiduals::GslibTargetMean,
+            OnMissingSecondary::Error,
+        )
+        .solve_with(&d, &[], t, Some(m0))
+        .unwrap()
+        .unwrap();
+        assert_abs_diff_eq!(legacy.estimate.value, gslib_formula, epsilon = 1e-12);
+        assert!(
+            (own - gslib_formula).abs() > 1e-3,
+            "the formulas differ here"
+        );
+        // A constant mean: both are SK with that mean.
+        let flat = vec![Some(2.0); d.len()];
+        let sk2 = simple_kriging(&d, t, &cov, 2.0).unwrap();
+        for residuals in [
+            LocalMeanResiduals::DataMeans,
+            LocalMeanResiduals::GslibTargetMean,
+        ] {
+            let e = local_mean(residuals, OnMissingSecondary::Error)
+                .solve_with(&d, &flat, t, Some(2.0))
+                .unwrap()
+                .unwrap();
+            assert_abs_diff_eq!(e.estimate.value, sk2.value, epsilon = 1e-12);
+        }
+    }
+
+    /// K15 (D-060): a missing target value fails by default and is `None`
+    /// under `Unestimated`; a missing datum value is always an error.
+    #[test]
+    fn missing_secondary_values() {
+        let d = data_many();
+        let t = Point3::new(6.5, 5.5, 0.0);
+        let mut means: Vec<Option<f64>> = vec![Some(1.0); d.len()];
+        let strict = local_mean(LocalMeanResiduals::DataMeans, OnMissingSecondary::Error);
+        assert!(strict.solve_with(&d, &means, t, None).is_err(), "target");
+        let lenient = local_mean(
+            LocalMeanResiduals::DataMeans,
+            OnMissingSecondary::Unestimated,
+        );
+        assert_eq!(lenient.solve_with(&d, &means, t, None).unwrap(), None);
+        means[3] = None;
+        let err = lenient
+            .solve_with(&d, &means, t, Some(1.0))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("datum 3"), "{err}");
+        // GSLIB's residuals do not use the data's means.
+        let legacy = local_mean(
+            LocalMeanResiduals::GslibTargetMean,
+            OnMissingSecondary::Error,
+        );
+        assert!(
+            legacy
+                .solve_with(&d, &means, t, Some(1.0))
+                .unwrap()
+                .is_some(),
+            "not needed"
+        );
+        assert!(
+            strict.solve(&d, t).is_err(),
+            "solve without secondary values"
+        );
+        assert!(
+            matches!(
+                strict.solve_with(&d, &means[..2], t, Some(1.0)),
+                Err(Error::LengthMismatch { .. })
+            ),
+            "lengths"
+        );
+    }
+
+    /// External drift: the weights reproduce the secondary variable at the
+    /// target as well as the constant (KT3D.FOR lines 921–929).
+    #[test]
+    fn external_drift_constraints() {
+        let d = data_many();
+        let t = Point3::new(6.5, 5.5, 0.0);
+        let sec = |p: Point3| 0.3f64.mul_add(p.y, (0.2 * p.x).cos());
+        let values: Vec<Option<f64>> = d.iter().map(|s| Some(sec(s.location()))).collect();
+        for support in [
+            Support::Point,
+            Support::Block(
+                BlockSupport::new([2.0, 2.0, 1.0], counts([2, 2, 1]), BlockCoincidence::Model)
+                    .unwrap(),
+            ),
+        ] {
+            let k = Kriging::new(
+                Estimator::Ordinary {
+                    model: nugget_model(),
+                    drift: Drift::NONE.with_external(OnMissingSecondary::Error),
+                },
+                support,
+                Policies::default(),
+            )
+            .unwrap();
+            assert!(k.needs_secondary(), "external drift");
+            let sol = k.solve_with(&d, &values, t, Some(sec(t))).unwrap().unwrap();
+            let sum: f64 = sol.weights.iter().sum();
+            let s_sum: f64 = sol
+                .weights
+                .iter()
+                .zip(&d)
+                .map(|(w, s)| w * sec(s.location()))
+                .sum();
+            assert_abs_diff_eq!(sum, 1.0, epsilon = 1e-12);
+            assert_abs_diff_eq!(s_sum, sec(t), epsilon = 1e-11);
+            assert_eq!(sol.lagrange.len(), 2);
         }
     }
 }

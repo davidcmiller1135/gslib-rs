@@ -33,12 +33,18 @@ pub const MAX_DISCRETISATION: u32 = 64;
 
 /// Which kriging `kt3d` performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Kriging {
     /// Simple kriging around `sk_mean` (`ktype = 0`).
     Simple,
     /// Ordinary kriging (`ktype = 1`).
     Ordinary,
+    /// Simple kriging with the locally varying mean of `secondary_grid`
+    /// (`ktype = 2`).
+    LocalMean,
+    /// Kriging with the external drift of `secondary_column` and
+    /// `secondary_grid` (`ktype = 3`).
+    ExternalDrift,
 }
 
 /// Parameters of a `kt3d` case (`[parameters]` in `case.toml`).
@@ -82,9 +88,23 @@ pub struct Params {
     #[serde(default)]
     pub sk_mean: f64,
     /// Drift terms (`idrif`), by name: `x y z xx yy zz xy xz yz`; ordinary
-    /// kriging only (`kt3d` zeroes them for simple kriging, lines 508–512).
+    /// kriging or external drift only (`kt3d` zeroes them for simple
+    /// kriging, lines 508–512).
     #[serde(default)]
     pub drift_terms: Vec<String>,
+    /// 1-based column of the data's secondary variable (`iextv`; 0: none):
+    /// required for external drift; for a local mean, the data's own means
+    /// (which `kt3d` does not read).
+    #[serde(default)]
+    pub secondary_column: u32,
+    /// The gridded file of the secondary variable, one line per node in
+    /// grid order (`extfl`); required for `local_mean` and
+    /// `external_drift`. Must be listed in the case's `inputs`.
+    #[serde(default)]
+    pub secondary_grid: Option<String>,
+    /// 1-based column of that file (`iextve`).
+    #[serde(default = "default_grid_column")]
+    pub secondary_grid_column: u32,
     /// Nugget effect `c0`.
     pub nugget: f64,
     /// Nested structures (at least one, as `kt3d` requires).
@@ -93,6 +113,10 @@ pub struct Params {
 
 /// The drift terms' names, in `idrif` order.
 pub const DRIFT_TERMS: [&str; 9] = ["x", "y", "z", "xx", "yy", "zz", "xy", "xz", "yz"];
+
+const fn default_grid_column() -> u32 {
+    4
+}
 
 const fn point_support() -> [u32; 3] {
     [1, 1, 1]
@@ -156,8 +180,34 @@ impl Params {
         {
             return Err(format!("unknown drift term {t:?}; use {DRIFT_TERMS:?}"));
         }
-        if !self.drift_terms.is_empty() && self.kriging == Kriging::Simple {
-            return Err("drift terms need ordinary kriging (kt3d ignores them for SK)".to_owned());
+        if !self.drift_terms.is_empty()
+            && matches!(self.kriging, Kriging::Simple | Kriging::LocalMean)
+        {
+            return Err(
+                "drift terms need ordinary kriging or external drift (kt3d ignores them for SK)"
+                    .to_owned(),
+            );
+        }
+        let secondary = matches!(self.kriging, Kriging::LocalMean | Kriging::ExternalDrift);
+        match (&self.secondary_grid, secondary) {
+            (None, true) => {
+                return Err("local_mean and external_drift need secondary_grid".to_owned());
+            }
+            (Some(_), false) => {
+                return Err(
+                    "secondary_grid is only read for local_mean and external_drift".to_owned(),
+                );
+            }
+            (Some(f), true) if f.trim().is_empty() || f.len() > 40 => {
+                return Err("secondary_grid must be a file name of 1-40 characters".to_owned());
+            }
+            _ => {}
+        }
+        if self.kriging == Kriging::ExternalDrift && self.secondary_column == 0 {
+            return Err("external_drift needs secondary_column (kt3d stops without it)".to_owned());
+        }
+        if self.secondary_grid_column == 0 {
+            return Err("secondary_grid_column is 1-based".to_owned());
         }
         if self.max_data == 0 || self.max_data > MAX_DATA || self.min_data > self.max_data {
             return Err(format!(
@@ -207,6 +257,8 @@ impl Params {
         let ktype = match self.kriging {
             Kriging::Simple => 0,
             Kriging::Ordinary => 1,
+            Kriging::LocalMean => 2,
+            Kriging::ExternalDrift => 3,
         };
         let mut par = String::new();
         // Writing to a String cannot fail.
@@ -219,8 +271,8 @@ impl Params {
         line("START OF PARAMETERS:".to_owned());
         line(format!("{}   \\file with data", self.data));
         line(format!(
-            "{cx} {cy} {cz} {} 0   \\columns for X, Y, Z, var, sec var",
-            self.variable_column
+            "{cx} {cy} {cz} {} {}   \\columns for X, Y, Z, var, sec var",
+            self.variable_column, self.secondary_column
         ));
         line(format!(
             "{}   \\trimming limits",
@@ -262,8 +314,14 @@ impl Params {
             flags.join(" ")
         ));
         line("0   \\0, variable; 1, estimate trend".to_owned());
-        line("none.dat   \\gridded file with drift/mean".to_owned());
-        line("4   \\column number in gridded file".to_owned());
+        line(format!(
+            "{}   \\gridded file with drift/mean",
+            self.secondary_grid.as_deref().unwrap_or("none.dat")
+        ));
+        line(format!(
+            "{}   \\  column number in gridded file",
+            self.secondary_grid_column
+        ));
         line(format!(
             "{} {:?}   \\nst, nugget effect",
             self.structures.len(),
@@ -358,6 +416,41 @@ structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50
         assert!(bad_d("[0, 1, 1]"), "zero points");
         assert!(bad_d("[5, 5, 3]"), "MAXDIS");
         assert!(!bad_d("[4, 4, 4]"), "64 points");
+    }
+
+    #[test]
+    fn secondary_lines() {
+        let text = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"external_drift\"")
+            + "secondary_column = 5\nsecondary_grid = \"grid.dat\"\n";
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        let par = p.to_par();
+        let lines: Vec<&str> = par.lines().collect();
+        assert!(lines[5].starts_with("1 2 0 4 5 "), "{par}");
+        assert!(lines[21].starts_with("3 "), "ktype 3: {par}");
+        assert!(lines[24].starts_with("grid.dat "), "{par}");
+        assert!(lines[25].starts_with("4 "), "{par}");
+        let bad = |t: &str| Params::from_table(&t.parse().unwrap()).is_err();
+        let ked = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"external_drift\"");
+        assert!(
+            bad(&format!("{ked}secondary_grid = \"g.dat\"\n")),
+            "no data column"
+        );
+        assert!(bad(&ked), "no grid file");
+        assert!(
+            bad(&format!("{PARAMS}secondary_grid = \"g.dat\"\n")),
+            "grid for OK"
+        );
+        let lvm = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"local_mean\"");
+        assert!(
+            !bad(&format!("{lvm}secondary_grid = \"g.dat\"\n")),
+            "LVM needs no data column"
+        );
+        assert!(
+            bad(&format!(
+                "{lvm}secondary_grid = \"g.dat\"\ndrift_terms = [\"x\"]\n"
+            )),
+            "LVM drift"
+        );
     }
 
     #[test]
