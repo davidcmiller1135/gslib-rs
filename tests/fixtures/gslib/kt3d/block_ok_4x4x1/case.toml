@@ -1,0 +1,19 @@
+schema = 1
+program = "kt3d"
+description = "Ordinary block kriging of 60 scattered 2-D points, each 12 x 12 cell discretised by 4 x 4 x 1 points, isotropic search (radius 40, 4 to 12 data): the OK block system in variograms against kt3d's covariance form (docs/spec/kt3d.md K8)."
+inputs = ["smooth.dat"]
+
+[parameters]
+data = "smooth.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [5.0, 5.0, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+discretisation = [4, 4, 1]
+min_data = 4
+max_data = 12
+search_radii = [40.0, 40.0, 40.0]
+kriging = "ordinary"
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50.0, 50.0] }]

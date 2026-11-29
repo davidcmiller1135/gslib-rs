@@ -200,6 +200,15 @@ impl VariogramModel {
         self.nugget + self.structures.iter().map(|s| s.gamma(a, b)).sum::<f64>()
     }
 
+    /// γ with the nugget at every separation, including zero: `c0 + Σ γₛ`.
+    /// The nugget is a point-support effect that block averages remove
+    /// (D-057): this is the variogram between two points of a block's
+    /// discretisation, or a point and one, once the nugget is removed where
+    /// they coincide.
+    pub(crate) fn block_gamma(&self, a: Point3, b: Point3) -> f64 {
+        self.nugget + self.structures.iter().map(|s| s.gamma(a, b)).sum::<f64>()
+    }
+
     /// The sill, `c0 + Σc`, or `None` if a power structure makes it infinite.
     #[must_use]
     pub fn sill(&self) -> Option<f64> {

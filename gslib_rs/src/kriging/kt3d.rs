@@ -10,8 +10,11 @@
 //! under [`OnTooFewData::Unestimated`], or its system is singular under
 //! [`OnSingular::Unestimated`](crate::kriging::OnSingular::Unestimated).
 //!
-//! Not yet ported (`docs/spec/kt3d.md`): block support, drift, secondary
-//! data, trend estimation, cross-validation and jackknife.
+//! Block support comes with the [`Kriging`] configuration. For GSLIB's
+//! blocks, the block size is the grid spacing.
+//!
+//! Not yet ported (`docs/spec/kt3d.md`): drift, secondary data, trend
+//! estimation, cross-validation and jackknife.
 
 use crate::error::Result;
 use crate::geometry::Point3;
@@ -80,7 +83,7 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use crate::kriging::{
-        Estimator, OnSingular, Policies, VarianceReport, ordinary_kriging,
+        Estimator, OnSingular, Policies, Support, VarianceReport, ordinary_kriging,
         ordinary_kriging_solution, simple_kriging_solution,
     };
     use crate::model::{CovarianceModel, Kind, Structure, VariogramModel};
@@ -101,7 +104,12 @@ mod tests {
     }
 
     fn ordinary(policies: Policies) -> Kriging {
-        Kriging::new(Estimator::Ordinary { model: model() }, policies).unwrap()
+        Kriging::new(
+            Estimator::Ordinary { model: model() },
+            Support::Point,
+            policies,
+        )
+        .unwrap()
     }
 
     fn simple(mean: f64) -> Result<Kriging> {
@@ -110,6 +118,7 @@ mod tests {
                 mean,
                 model: CovarianceModel::try_from(model())?,
             },
+            Support::Point,
             Policies::default(),
         )
     }

@@ -1,0 +1,24 @@
+schema = 1
+program = "kt3d"
+description = "Ordinary block kriging with 4 x 4 x 1 discretisation on a grid placed so that one discretisation point of node (4, 1) lies 1e-4 from the datum at (40.2486, 8.0384): kt3d removes that datum's nugget (squared raw distance < 1e-6), gslib-rs's default keeps it (docs/spec/kt3d.md K10, D-057)."
+inputs = ["smooth.dat"]
+
+[parameters]
+data = "smooth.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [8.7487, 12.5384, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+discretisation = [4, 4, 1]
+min_data = 4
+max_data = 12
+search_radii = [40.0, 40.0, 40.0]
+kriging = "ordinary"
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50.0, 50.0] }]
+
+[[expected_deviations]]
+quantity = "block_coincidence"
+divergence = "Block nugget removal (kt3d) (ROADMAP §2)"
+reason = "kt3d removes the nugget between a datum and a discretisation point within squared raw distance 1e-6 (KT3D.FOR lines 805-808), where the covariance already has none, so it removes it twice; gslib-rs's default uses the covariance's coincidence rule and keeps it. The harness compares this case under BlockCoincidence::Gslib and checks that some system differs between the rules."

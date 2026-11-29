@@ -19,7 +19,7 @@ use std::num::NonZeroUsize;
 use gslib_rs::geometry::{Angles, Point3, Ranges};
 use gslib_rs::io::{Extraction, GslibData, MissingCode, PresentSamples, read_gslib, write_gslib};
 use gslib_rs::kriging::kt3d::{Estimation, estimate_at};
-use gslib_rs::kriging::{Estimate, Estimator, Kriging, Policies};
+use gslib_rs::kriging::{Estimate, Estimator, Kriging, Policies, Support};
 use gslib_rs::model::{CovarianceModel, Structure, VariogramModel};
 use gslib_rs::parallel::{realizations, try_map};
 use gslib_rs::random::Seed;
@@ -519,7 +519,7 @@ fn krige(args: &KrigeArgs) -> AppResult {
             model: args.model.covariance()?,
         },
     };
-    let kriging = Kriging::new(estimator, Policies::default())?;
+    let kriging = Kriging::new(estimator, Support::Point, Policies::default())?;
     let estimation = Estimation {
         kriging: &kriging,
         search: &search,

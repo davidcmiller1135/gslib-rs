@@ -9,9 +9,10 @@
 //! per structure `it cc ang1 ang2 ang3` and `a_hmax a_hmin a_vert`. Limits
 //! from `KT3D.INC`: `MAXSAM = 120` (`ndmax`), `MAXNST = 4`.
 //!
-//! Generated so far (search spec step 3, harness step 7): grid estimation
-//! (`koption = 0`) by simple or ordinary point kriging (`nxdis = nydis =
-//! nzdis = 1`), no drift, with the debug file at level 2 (F-014, D-027).
+//! Generated so far (search spec step 3, harness step 7, kt3d spec step 3):
+//! grid estimation (`koption = 0`) by simple or ordinary point or block
+//! kriging (`nxdis nydis nzdis`, `MAXDIS = 64` points), no drift, with the
+//! debug file at level 2 (F-014, D-027).
 
 use std::fmt::Write as _;
 
@@ -26,6 +27,8 @@ pub const OUTPUT_FILE: &str = "kt3d.out";
 pub const DEBUG_FILE: &str = "kt3d.dbg";
 /// Most data per estimate (`MAXSAM`).
 pub const MAX_DATA: u32 = 120;
+/// Most discretisation points per block (`MAXDIS`).
+pub const MAX_DISCRETISATION: u32 = 64;
 
 /// Which kriging `kt3d` performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,8 +57,12 @@ pub struct Params {
     pub grid_counts: [u32; 3],
     /// The first node's coordinates (`xmn ymn zmn`).
     pub grid_origin: [f64; 3],
-    /// Node spacing (`xsiz ysiz zsiz`).
+    /// Node spacing (`xsiz ysiz zsiz`), also the block size.
     pub grid_spacing: [f64; 3],
+    /// Block discretisation `nxdis nydis nzdis`; absent: `[1, 1, 1]`, which
+    /// `kt3d` treats as point kriging (lines 573–575, 794–796).
+    #[serde(default = "point_support")]
+    pub discretisation: [u32; 3],
     /// `ndmin`.
     pub min_data: u32,
     /// `ndmax`.
@@ -79,7 +86,17 @@ pub struct Params {
     pub structures: Vec<Structure>,
 }
 
+const fn point_support() -> [u32; 3] {
+    [1, 1, 1]
+}
+
 impl Params {
+    /// Whether `kt3d` kriges points (`nxdis·nydis·nzdis = 1`).
+    #[must_use]
+    pub fn is_point(&self) -> bool {
+        self.discretisation == point_support()
+    }
+
     /// Read and check the parameters of a case.
     ///
     /// # Errors
@@ -107,6 +124,16 @@ impl Params {
         let positive = |v: &[f64]| v.iter().all(|x| x.is_finite() && *x > 0.0);
         if !positive(&self.grid_spacing) || !self.grid_origin.iter().all(|x| x.is_finite()) {
             return Err("grid origin must be finite and spacing positive".to_owned());
+        }
+        let points = self
+            .discretisation
+            .iter()
+            .try_fold(1_u32, |n, &k| (k >= 1).then(|| n.saturating_mul(k)));
+        if points.is_none_or(|n| n > MAX_DISCRETISATION) {
+            return Err(format!(
+                "discretisation needs at least 1 point per axis and at most \
+                 {MAX_DISCRETISATION} in all (kt3d clamps 0 to 1)"
+            ));
         }
         if self.max_data == 0 || self.max_data > MAX_DATA || self.min_data > self.max_data {
             return Err(format!(
@@ -152,6 +179,7 @@ impl Params {
         let [xsiz, ysiz, zsiz] = self.grid_spacing;
         let [r0, r1, r2] = self.search_radii;
         let [s1, s2, s3] = self.search_angles;
+        let [dx, dy, dz] = self.discretisation;
         let ktype = match self.kriging {
             Kriging::Simple => 0,
             Kriging::Ordinary => 1,
@@ -183,7 +211,7 @@ impl Params {
         line(format!("{nx} {xmn:?} {xsiz:?}   \\nx,xmn,xsiz"));
         line(format!("{ny} {ymn:?} {ysiz:?}   \\ny,ymn,ysiz"));
         line(format!("{nz} {zmn:?} {zsiz:?}   \\nz,zmn,zsiz"));
-        line("1 1 1   \\x,y and z block discretization".to_owned());
+        line(format!("{dx} {dy} {dz}   \\x,y and z block discretization"));
         line(format!(
             "{} {}   \\min, max data for kriging",
             self.min_data, self.max_data
@@ -293,5 +321,19 @@ structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50
             bad("kriging = \"ordinary\"", "kriging = \"universal\""),
             "unknown kriging"
         );
+        let with = |d: &str| format!("{PARAMS}discretisation = {d}\n");
+        let bad_d = |d: &str| Params::from_table(&with(d).parse().unwrap()).is_err();
+        assert!(bad_d("[0, 1, 1]"), "zero points");
+        assert!(bad_d("[5, 5, 3]"), "MAXDIS");
+        assert!(!bad_d("[4, 4, 4]"), "64 points");
+    }
+
+    #[test]
+    fn block_discretisation_line() {
+        let text = format!("{PARAMS}discretisation = [4, 4, 1]\n");
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        assert!(!p.is_point(), "4 x 4 x 1 is a block");
+        let par = p.to_par();
+        assert!(par.lines().nth(16).unwrap().starts_with("4 4 1 "), "{par}");
     }
 }

@@ -17,7 +17,13 @@
 //!    gslib-rs's).
 //! 3. **Special cases.** Too few data: GSLIB's UNEST where gslib-rs's
 //!    search fails. One datum: GSLIB's shortcut (F-014), checked as an exact
-//!    relation.
+//!    relation (point cases only: block cases keep `ndmin ≥ 2`).
+//! 4. **Blocks** (`docs/spec/kt3d.md` step 3, D-057). `nxdis·nydis·nzdis = 1`
+//!    is point kriging in `kt3d`, so such cases use `Support::Point`; others
+//!    use a block of the grid spacing. The nugget-removal rule is gslib-rs's
+//!    default unless the case declares the `block_coincidence` deviation,
+//!    which selects `BlockCoincidence::Gslib`; such a case must contain a
+//!    system where the two rules differ.
 
 #[cfg(test)]
 mod kt3d {
@@ -25,7 +31,9 @@ mod kt3d {
 
     use gslib_rs::geometry::Point3;
     use gslib_rs::io::{Extraction, Trimming, parse_gslib};
-    use gslib_rs::kriging::{Solution, ordinary_kriging_solution, simple_kriging_solution};
+    use gslib_rs::kriging::{
+        BlockCoincidence, BlockSupport, Estimator, Kriging, Policies, Solution, Support,
+    };
     use gslib_rs::model::{CovarianceModel, VariogramModel};
     use gslib_rs::sample::Sample;
     use gslib_rs::search::{BruteForce, DataSearch, SearchEllipsoid};
@@ -35,7 +43,7 @@ mod kt3d {
     };
     use nalgebra::DMatrix;
     use oracle_case::Fixture;
-    use oracle_case::kt3d::{DEBUG_FILE, Kriging, OUTPUT_FILE, Params};
+    use oracle_case::kt3d::{DEBUG_FILE, Kriging as Kriging3d, OUTPUT_FILE, Params};
 
     /// GSLIB's unestimated code (`KT3D.INC`).
     const UNEST: f64 = -999.0;
@@ -52,6 +60,38 @@ mod kt3d {
         covariance: CovarianceModel,
         search: DataSearch,
         ellipsoid: SearchEllipsoid,
+        /// The case's kriging, with its support and nugget rule.
+        kriging: Kriging,
+        /// The same with the other block rule (blocks only): to find the
+        /// systems where the rules differ.
+        other_rule: Option<Kriging>,
+    }
+
+    /// The case's kriging configuration under `rule`.
+    fn kriging(
+        p: &Params,
+        variogram: &VariogramModel,
+        covariance: &CovarianceModel,
+        rule: BlockCoincidence,
+    ) -> Kriging {
+        let support = if p.is_point() {
+            Support::Point
+        } else {
+            let counts = p
+                .discretisation
+                .map(|n| NonZeroUsize::new(usize::try_from(n).unwrap()).unwrap());
+            Support::Block(BlockSupport::new(p.grid_spacing, counts, rule).unwrap())
+        };
+        let estimator = match p.kriging {
+            Kriging3d::Simple => Estimator::Simple {
+                mean: p.sk_mean,
+                model: covariance.clone(),
+            },
+            Kriging3d::Ordinary => Estimator::Ordinary {
+                model: variogram.clone(),
+            },
+        };
+        Kriging::new(estimator, support, Policies::default()).unwrap()
     }
 
     fn setup(f: &Fixture) -> Setup {
@@ -91,6 +131,18 @@ mod kt3d {
         if let Some(n) = NonZeroUsize::new(usize::try_from(p.per_octant).unwrap()) {
             search = search.with_octants(n).unwrap();
         }
+        let declared = f
+            .case
+            .expected_deviations
+            .iter()
+            .any(|d| d.quantity == "block_coincidence");
+        let (rule, other) = if declared {
+            (BlockCoincidence::Gslib, BlockCoincidence::Model)
+        } else {
+            (BlockCoincidence::Model, BlockCoincidence::Gslib)
+        };
+        let kriging = kriging(&p, &variogram, &covariance, rule);
+        let other_rule = (!p.is_point()).then(|| self::kriging(&p, &variogram, &covariance, other));
         Setup {
             p,
             samples,
@@ -98,6 +150,8 @@ mod kt3d {
             covariance,
             search,
             ellipsoid,
+            kriging,
+            other_rule,
         }
     }
 
@@ -158,7 +212,7 @@ mod kt3d {
     /// covariances), the larger of the two.
     fn conditioning(s: &Setup, data: &[Sample]) -> f64 {
         let n = data.len();
-        let ok = s.p.kriging == Kriging::Ordinary;
+        let ok = s.p.kriging == Kriging3d::Ordinary;
         let size = if ok { n + 1 } else { n };
         let c0 = s.covariance.sill();
         let border = |i: usize, j: usize, unit: f64| match (data.get(i), data.get(j)) {
@@ -199,12 +253,8 @@ mod kt3d {
         }
     }
 
-    fn solve(s: &Setup, data: &[Sample], t: Point3) -> Solution {
-        match s.p.kriging {
-            Kriging::Ordinary => ordinary_kriging_solution(data, t, &s.variogram),
-            Kriging::Simple => simple_kriging_solution(data, t, &s.covariance, s.p.sk_mean),
-        }
-        .unwrap()
+    fn solve(k: &Kriging, data: &[Sample], t: Point3) -> Solution {
+        k.solve(data, t).unwrap().unwrap()
     }
 
     /// Compare a solved system: GSLIB's block against gslib-rs on GSLIB's
@@ -219,7 +269,7 @@ mod kt3d {
         at: &dyn Fn() -> String,
     ) {
         let data: Vec<Sample> = rows.iter().map(|&r| s.samples[r]).collect();
-        let ours = solve(s, &data, t);
+        let ours = solve(&s.kriging, &data, t);
         let cond = conditioning(s, &data);
         cal.note("cond(A)", cond);
         let bound = cond * f64::EPSILON;
@@ -282,6 +332,7 @@ mod kt3d {
             format!("{} output rows, expected {nodes}", out.len())
         });
         let (mut misses, mut solved, mut unestimated, mut single, mut ties) = (0, 0, 0, 0, 0);
+        let mut rules_differ = 0;
         for (index, &(est, var)) in out.iter().enumerate().take(nodes) {
             let (ijk, t) = node(&s.p, index);
             let at = || format!("node {ijk:?}");
@@ -328,7 +379,7 @@ mod kt3d {
                         format!("{}: unexpected debug block", at())
                     });
                 }
-                Ok(rows) if rows.len() == 1 && s.p.kriging == Kriging::Ordinary => {
+                Ok(rows) if rows.len() == 1 && s.p.kriging == Kriging3d::Ordinary => {
                     // F-014: kt3d counts OK's unbiasedness as a drift term
                     // and leaves 1 <= na <= mdt = 1 unestimated.
                     single += 1;
@@ -346,6 +397,12 @@ mod kt3d {
                 Ok(rows) if rows.len() == 1 => {
                     // F-014: kt3d returns the datum and 2(C(0) − C(h)).
                     single += 1;
+                    cmp.structure(s.p.is_point(), || {
+                        format!(
+                            "{}: one datum in a block case, not compared (keep ndmin >= 2)",
+                            at()
+                        )
+                    });
                     let d = s.samples[rows[0]];
                     let c0 = s.covariance.sill();
                     let ch = s.covariance.covariance(d.location(), t);
@@ -368,8 +425,8 @@ mod kt3d {
                     cmp.structure(block.is_none(), || {
                         format!("{}: unexpected debug block", at())
                     });
-                    let o = solve(&s, &[d], t).estimate;
-                    let quantity = if s.p.kriging == Kriging::Simple {
+                    let o = solve(&s.kriging, &[d], t).estimate;
+                    let quantity = if s.p.kriging == Kriging3d::Simple {
                         "sk_single_datum"
                     } else {
                         "estimate"
@@ -432,12 +489,30 @@ mod kt3d {
                         });
                     }
                     compare_block(&mut cmp, &mut cal, &s, block, &selected, t, &at);
+                    if let Some(other) = &s.other_rule {
+                        let data: Vec<Sample> = selected.iter().map(|&r| s.samples[r]).collect();
+                        let (a, b) = (solve(&s.kriging, &data, t), solve(other, &data, t));
+                        if a.estimate != b.estimate {
+                            rules_differ += 1;
+                        }
+                    }
                 }
             }
         }
         cmp.structure(blocks.len() == solved, || {
             format!("{} debug blocks, {solved} solved systems", blocks.len())
         });
+        if cmp.is_expected_deviation("block_coincidence") {
+            cmp.structure(!s.p.is_point() && rules_differ > 0, || {
+                "block_coincidence declared, but no system where the rules differ".to_owned()
+            });
+        }
+        if !s.p.is_point() {
+            println!(
+                "{name}: block {:?}; {rules_differ} systems where the nugget rules differ",
+                s.p.discretisation
+            );
+        }
         println!(
             "{name}: {solved} solved, {single} single-datum, {unestimated} unestimated, \
              {misses} nodes where GSLIB's super-blocks skip in-range data, \
