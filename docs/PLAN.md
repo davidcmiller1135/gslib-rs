@@ -11,7 +11,7 @@ and findings: `docs/spec/decisions.md`.
   values; search; parallelism; the RNG building blocks; `sgsim` statistical
   parity) and PR #5 (directional `gamv`, F-027) were merged on 2026-11-28.
 - **Checks are local** (D-053): there is no CI. Every check in `AGENTS.md`
-  passes, with 66 reference fixtures, decisions D-001…D-065 and findings
+  passes, with 66 reference fixtures, decisions D-001…D-066 and findings
   F-001…F-033.
 
 ### Milestones

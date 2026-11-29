@@ -25,7 +25,7 @@ Bring `kriging` to parity with GSLIB 2.0 `kt3d` beyond point SK/OK
 ## Fixed by AGENTS.md or earlier decisions
 
 - Deterministic program: numerical parity within documented tolerances
-  (D-010, D-015, D-035).
+  (D-010, D-015, D-035, D-066).
 - GSLIB's silent coercions are errors by default, with opt-in legacy
   policies (`AGENTS.md`, *Legacy behaviour*).
 - Missing values are `Option` in memory; `UNEST` exists only at output
@@ -110,6 +110,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-063 | Variance | not clamped; below `−100·cond(A)·ε·C(0)` is `Error::NegativeVariance`; `lagrange: Vec<f64>` | `VarianceReport::Raw` |
 | D-064 | API | `Kriging { estimator, support, quantity, policies }`, built valid, policies placed by type where they apply; `kriging::kt3d` drivers | (n/a) |
 | D-065 | CLI | `krige points|grid|cross-validate|jackknife`; full-precision GSLIB files | `--gslib-compat` |
+| D-066 | Tolerance | `100·cond(A)·ε` with gslib-rs's cond(A), not the larger of both (supersedes part of D-035) | (n/a) |
 
 ## Notes for implementers
 

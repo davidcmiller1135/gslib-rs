@@ -12,9 +12,11 @@
 //!    `search_ties`.
 //! 2. **Kriging.** gslib-rs kriges GSLIB's own selection, in GSLIB's order,
 //!    and must reproduce GSLIB's estimate, variance, weights and Lagrange
-//!    multiplier within `K · cond(A) · ε` (D-010), with `cond(A)` the larger
-//!    of the two systems' condition numbers (GSLIB's covariance form,
-//!    gslib-rs's).
+//!    multiplier within `K · cond(A) · ε` (D-010), with `cond(A)` the
+//!    condition number of gslib-rs's system as solved (D-066, superseding
+//!    D-035's larger-of-both). GSLIB's own cond(A) is printed as a
+//!    diagnostic: its drift rows, uncentred and scaled by `resc`, inflate it
+//!    by up to 10⁶ without affecting the compared quantities.
 //! 3. **Special cases.** Too few data: GSLIB's UNEST where gslib-rs's
 //!    search fails. One datum: GSLIB's shortcut (F-014), checked as an exact
 //!    relation (point cases only: block cases keep `ndmin ≥ 2`).
@@ -65,7 +67,7 @@ mod kt3d {
     const UNEST: f64 = -999.0;
     /// `k` in the solver bound `k · cond(A) · ε` (D-010), calibrated on these
     /// fixtures: the worst observed `|Δ| / (cond·ε·scale)` is 10.4, so 100
-    /// leaves a factor of about 10 (D-035).
+    /// leaves a factor of about 10 (D-035); cond(A) is gslib-rs's (D-066).
     const K: f64 = 100.0;
 
     /// What one fixture's comparison needs.
@@ -447,13 +449,13 @@ mod kt3d {
 
     /// cond(A) for GSLIB's system (covariances, OK bordered by `unbias =
     /// C(0)`, drift rows at `x − xloc + xsiz/2` scaled by `resc`, `KT3D.FOR`
-    /// lines 763–930), rebuilt here independently of the library, and for
-    /// gslib-rs's as solved; the larger of the two.
+    /// lines 763–930), rebuilt here independently of the library: a
+    /// diagnostic only since D-066.
     #[expect(
         clippy::suboptimal_flops,
         reason = "GSLIB is built with -ffp-contract=off: reproduce its unfused arithmetic"
     )]
-    fn conditioning(s: &Setup, rows: &[usize], target: Point3, index: usize, ours: f64) -> f64 {
+    fn gslib_conditioning(s: &Setup, rows: &[usize], target: Point3, index: usize) -> f64 {
         let data: Vec<Sample> = rows.iter().map(|&r| s.samples[r]).collect();
         let count = data.len();
         let border = usize::from(matches!(
@@ -500,7 +502,7 @@ mod kt3d {
             (None, Some(_)) => extra(j, i - count),
             (None, None) => 0.0,
         });
-        condition(&gslib).max(ours)
+        condition(&gslib)
     }
 
     /// The largest `|Δ| / (cond · ε · scale)` seen per quantity (calibration).
@@ -541,8 +543,10 @@ mod kt3d {
                 return;
             }
         };
-        let cond = conditioning(s, rows, t, index, ours.condition);
+        // D-066: the bound uses gslib-rs's cond(A); GSLIB's is a diagnostic.
+        let cond = ours.condition;
         cal.note("cond(A)", cond);
+        cal.note("GSLIB cond(A)", gslib_conditioning(s, rows, t, index));
         let bound = cond * f64::EPSILON;
         let tolerance = Tolerance {
             relative: K * bound,
@@ -900,8 +904,8 @@ mod kt3d {
              {ties} where GSLIB chose other tied data"
         );
         for (quantity, r) in &cal.0 {
-            if *quantity == "cond(A)" {
-                println!("{name}: largest cond(A) = {r:.3e}");
+            if quantity.ends_with("cond(A)") {
+                println!("{name}: largest {quantity} = {r:.3e}");
             } else {
                 println!("{name}: worst {quantity} |Δ| / (cond·ε·scale) = {r:.3e}");
             }
