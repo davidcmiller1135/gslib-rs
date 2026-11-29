@@ -34,7 +34,10 @@ use crate::sample::Sample;
 pub mod drift;
 pub mod kt3d;
 
-pub use drift::{Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm, OnMissingSecondary};
+pub use drift::{
+    Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm, OnMissingSecondary, Quantity,
+    TrendVariance,
+};
 
 /// `k` in the rounding bound `k·cond(A)·ε·scale` for variances (D-035, D-063).
 const VARIANCE_K: f64 = 100.0;
@@ -529,6 +532,15 @@ impl Kriging {
                 format!("simple kriging needs a finite mean, got {mean}"),
             ));
         }
+        if let Estimator::Ordinary { model, drift } = &estimator
+            && matches!(drift.quantity(), Quantity::Trend(_))
+            && model.sill().is_none()
+        {
+            return Err(Error::invalid(
+                "quantity",
+                "the trend's error variance needs a model with a sill",
+            ));
+        }
         let gamma_within = match (&support, &estimator) {
             (Support::Point, _) => 0.0,
             (
@@ -845,36 +857,27 @@ fn ordinary_solution(
     };
     let rank = setup.rank(samples, target, model, Some(drift), external, system)?;
     let n = samples.len();
+    let trend = match drift.quantity() {
+        Quantity::Value => None,
+        Quantity::Trend(v) => Some(v),
+    };
+    // Estimating the trend, the data rows of the right-hand side are zero.
     let rhs_gamma: Vec<f64> = samples
         .iter()
-        .map(|s| setup.gamma_to(model, s.location(), target))
+        .map(|s| {
+            if trend.is_some() {
+                0.0
+            } else {
+                setup.gamma_to(model, s.location(), target)
+            }
+        })
         .collect();
     let gamma = symmetric_matrix(samples, |p, q| model.gamma(p.location(), q.location()));
     let scale = model
         .sill()
         .unwrap_or_else(|| gamma.iter().chain(&rhs_gamma).copied().fold(0.0, f64::max));
     let border = if scale > 0.0 { scale } else { 1.0 };
-    // Constraint columns: f₀ = 1, then each term at the data, with the
-    // right-hand side its mean over the support's points.
-    let points = setup.points(target);
-    let mut columns: Vec<(Vec<f64>, f64)> = vec![(vec![1.0; n], 1.0)];
-    for term in drift.basis().terms() {
-        let at_data: Vec<f64> = samples
-            .iter()
-            .map(|s| term.eval(drift.frame_coordinates(s.location(), target)))
-            .collect();
-        let at_support = points
-            .iter()
-            .map(|&p| term.eval(drift.frame_coordinates(p, target)))
-            .sum::<f64>()
-            / to_f64(points.len());
-        columns.push((at_data, at_support));
-    }
-    // The external drift: its value at each datum, and the target's (GSLIB
-    // uses the target cell's value for a block too, line 927).
-    if let Some((values, at_target)) = external {
-        columns.push((values.clone(), *at_target));
-    }
+    let columns = constraint_columns(samples, target, drift, external, &setup);
     let factors: Vec<f64> = columns
         .iter()
         .map(|(col, _)| {
@@ -886,15 +889,17 @@ fn ordinary_solution(
             }
         })
         .collect();
-    let m = columns.len();
-    let mut a = gamma.resize(n + m, n + m, 0.0);
-    for (k, ((col, _), &f)) in columns.iter().zip(&factors).enumerate() {
+    let size = n + columns.len();
+    // Γ itself, for the trend's error variance.
+    let gamma_lhs = trend.map(|_| gamma.clone());
+    let mut lhs = gamma.resize(size, size, 0.0);
+    for (k, ((col, _), &factor)) in columns.iter().zip(&factors).enumerate() {
         for (i, v) in col.iter().enumerate() {
-            if let Some(e) = a.get_mut((i, n + k)) {
-                *e = v * f;
+            if let Some(e) = lhs.get_mut((i, n + k)) {
+                *e = v * factor;
             }
-            if let Some(e) = a.get_mut((n + k, i)) {
-                *e = v * f;
+            if let Some(e) = lhs.get_mut((n + k, i)) {
+                *e = v * factor;
             }
         }
     }
@@ -903,8 +908,7 @@ fn ordinary_solution(
         .copied()
         .chain(columns.iter().zip(&factors).map(|((_, r), f)| r * f))
         .collect();
-    let b = DVector::from_column_slice(&rhs);
-    let solved = solve_general(a, &b, system, rank)?;
+    let solved = solve_general(lhs, &DVector::from_column_slice(&rhs), system, rank)?;
     let weights = solved.x.rows(0, n).into_owned();
     let multipliers: Vec<f64> = solved.x.iter().skip(n).copied().collect();
     let constraint_term: f64 = multipliers
@@ -912,14 +916,11 @@ fn ordinary_solution(
         .zip(rhs.iter().skip(n))
         .map(|(u, r)| u * r)
         .sum();
-    let variance = checked_variance(
-        dot(&weights, rhs_gamma) + constraint_term - setup.gamma_within,
-        solved.cond,
-        border,
-        target,
-        system,
-        setup.report,
-    )?;
+    let computed = match (trend, gamma_lhs.as_ref()) {
+        (Some(v), Some(g)) => trend_variance(&weights, g, model, v, setup.gamma_within),
+        _ => dot(&weights, rhs_gamma) + constraint_term - setup.gamma_within,
+    };
+    let variance = checked_variance(computed, solved.cond, border, target, system, setup.report)?;
     Ok(Solution {
         estimate: Estimate {
             value: dot(&weights, samples.iter().map(Sample::value)),
@@ -933,6 +934,56 @@ fn ordinary_solution(
             .collect(),
         condition: solved.cond,
     })
+}
+
+/// The constraint columns of OK and KT: `f₀ = 1`, each drift term at the
+/// data with its mean over the support's points, then the external drift
+/// at the data with the target's value (GSLIB uses the target cell's value
+/// for a block too, `KT3D.FOR` line 927).
+fn constraint_columns(
+    samples: &[Sample],
+    target: Point3,
+    drift: &Drift,
+    external: Option<&External>,
+    setup: &Setup<'_>,
+) -> Vec<(Vec<f64>, f64)> {
+    let points = setup.points(target);
+    let mut columns: Vec<(Vec<f64>, f64)> = vec![(vec![1.0; samples.len()], 1.0)];
+    for term in drift.basis().terms() {
+        let at_data: Vec<f64> = samples
+            .iter()
+            .map(|s| term.eval(drift.frame_coordinates(s.location(), target)))
+            .collect();
+        let at_support = points
+            .iter()
+            .map(|&p| term.eval(drift.frame_coordinates(p, target)))
+            .sum::<f64>()
+            / to_f64(points.len());
+        columns.push((at_data, at_support));
+    }
+    if let Some((values, at_target)) = external {
+        columns.push((values.clone(), *at_target));
+    }
+    columns
+}
+
+/// The variance when estimating the trend (D-061): the error variance
+/// `wᵀCw = s·(Σw)² − wᵀΓw` (with `C = s − Γ`; `Kriging::new` checked that the
+/// model has a sill `s`), plus `C̄(B, B) = s − γ̄(B, B)` for GSLIB's.
+fn trend_variance(
+    weights: &DVector<f64>,
+    gamma: &DMatrix<f64>,
+    model: &VariogramModel,
+    variance: TrendVariance,
+    gamma_within: f64,
+) -> f64 {
+    let sill = model.sill().unwrap_or(f64::NAN);
+    let sum: f64 = weights.iter().sum();
+    let error = (sill * sum).mul_add(sum, -weights.dot(&(gamma * weights)));
+    match variance {
+        TrendVariance::Error => error,
+        TrendVariance::Gslib => (sill - gamma_within) + error,
+    }
 }
 
 /// The three models simple cokriging needs.
@@ -2020,5 +2071,108 @@ mod tests {
             assert_abs_diff_eq!(s_sum, sec(t), epsilon = 1e-11);
             assert_eq!(sol.lagrange.len(), 2);
         }
+    }
+
+    fn trend_of(terms: &[DriftTerm], variance: TrendVariance, support: Support) -> Kriging {
+        Kriging::new(
+            Estimator::Ordinary {
+                model: nugget_model(),
+                drift: Drift::new(
+                    DriftBasis::new(terms),
+                    DriftFrame::Centred,
+                    DriftDataRule::Solve,
+                )
+                .unwrap()
+                .estimating(Quantity::Trend(variance)),
+            },
+            support,
+            Policies::default(),
+        )
+        .unwrap()
+    }
+
+    /// K16 (D-061): data exactly on a linear trend give that trend at the
+    /// target; the variance is wᵀCw, and GSLIB's adds C̄(B, B).
+    #[test]
+    fn trend_estimation() {
+        use DriftTerm::{X, Y};
+        let trend = |p: Point3| 0.3f64.mul_add(p.x, 0.2f64.mul_add(-p.y, 1.0));
+        let data: Vec<Sample> = data_many()
+            .iter()
+            .map(|s| Sample::new(s.location(), trend(s.location())).unwrap())
+            .collect();
+        let target = Point3::new(6.5, 5.5, 0.0);
+        let sol = trend_of(&[X, Y], TrendVariance::Error, Support::Point)
+            .solve(&data, target)
+            .unwrap()
+            .unwrap();
+        assert_abs_diff_eq!(sol.estimate.value, trend(target), epsilon = 1e-10);
+        let cov = CovarianceModel::try_from(nugget_model()).unwrap();
+        let wcw: f64 = data
+            .iter()
+            .zip(&sol.weights)
+            .map(|(a, wa)| {
+                data.iter()
+                    .zip(&sol.weights)
+                    .map(|(b, wb)| wa * wb * cov.covariance(a.location(), b.location()))
+                    .sum::<f64>()
+            })
+            .sum();
+        assert_abs_diff_eq!(sol.estimate.variance, wcw, epsilon = 1e-12);
+        assert!(sol.estimate.variance >= -1e-12, "non-negative");
+        let gslib = trend_of(&[X, Y], TrendVariance::Gslib, Support::Point)
+            .solve(&data, target)
+            .unwrap()
+            .unwrap();
+        assert_abs_diff_eq!(gslib.estimate.variance, 1.0 + wcw, epsilon = 1e-12);
+        assert_eq!(gslib.weights, sol.weights);
+        // A block: the trend's block mean, and GSLIB adds C̄(B, B) = C(0) − γ̄(B, B).
+        let b =
+            BlockSupport::new([4.0, 4.0, 1.0], counts([2, 2, 1]), BlockCoincidence::Model).unwrap();
+        let block_mean = b.points(target).map(trend).sum::<f64>() / 4.0;
+        let blk = trend_of(&[X, Y], TrendVariance::Gslib, Support::Block(b.clone()))
+            .solve(&data, target)
+            .unwrap()
+            .unwrap();
+        assert_abs_diff_eq!(blk.estimate.value, block_mean, epsilon = 1e-10);
+        let cbb = 1.0 - b.gamma_within(&nugget_model());
+        let err = trend_of(&[X, Y], TrendVariance::Error, Support::Block(b))
+            .solve(&data, target)
+            .unwrap()
+            .unwrap();
+        assert_abs_diff_eq!(
+            blk.estimate.variance - err.estimate.variance,
+            cbb,
+            epsilon = 1e-12
+        );
+    }
+
+    /// D-061: under OK the trend is the generalised-least-squares mean, the
+    /// same at every target with the same data; a model without a sill is
+    /// refused.
+    #[test]
+    fn ok_trend_is_the_gls_mean() {
+        let data = data_many();
+        let k = trend_of(&[], TrendVariance::Error, Support::Point);
+        let a = k.solve(&data, Point3::new(1.0, 2.0, 0.0)).unwrap().unwrap();
+        let b = k.solve(&data, Point3::new(9.0, 7.0, 0.0)).unwrap().unwrap();
+        assert_abs_diff_eq!(a.estimate.value, b.estimate.value, epsilon = 1e-12);
+        for (wa, wb) in a.weights.iter().zip(&b.weights) {
+            assert_abs_diff_eq!(wa, wb, epsilon = 1e-12);
+        }
+        let power = VariogramModel::new(
+            0.0,
+            vec![Structure::isotropic(Kind::Power { exponent: 1.0 }, 1.0, 1.0).unwrap()],
+        )
+        .unwrap();
+        let refused = Kriging::new(
+            Estimator::Ordinary {
+                model: power,
+                drift: Drift::NONE.estimating(Quantity::Trend(TrendVariance::Error)),
+            },
+            Support::Point,
+            Policies::default(),
+        );
+        assert!(refused.is_err(), "no sill");
     }
 }

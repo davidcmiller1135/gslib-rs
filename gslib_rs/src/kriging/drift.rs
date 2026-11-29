@@ -221,6 +221,31 @@ pub struct Drift {
     /// External drift and what a target without its secondary value
     /// becomes; `None` without external drift.
     external: Option<OnMissingSecondary>,
+    /// Whether the value or the trend is estimated.
+    quantity: Quantity,
+}
+
+/// What kriging with a drift estimates (D-061).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quantity {
+    /// The variable.
+    #[default]
+    Value,
+    /// The trend, GSLIB's `itrend = 1`: the data rows of the right-hand side
+    /// are zero (`KT3D.FOR` lines 942–947), so the weights give the
+    /// generalised-least-squares drift at the target.
+    Trend(TrendVariance),
+}
+
+/// The variance reported when estimating the trend (D-061).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TrendVariance {
+    /// The trend's error variance `E[(m* − m)²] = wᵀCw`. Needs a model with
+    /// a sill.
+    #[default]
+    Error,
+    /// GSLIB's: `C̄(B, B) + wᵀCw`, from its zeroed right-hand side.
+    Gslib,
 }
 
 /// What a target whose secondary value is missing becomes (D-060). A
@@ -242,6 +267,7 @@ impl Drift {
         frame: DriftFrame::Centred,
         data_rule: DriftDataRule::Solve,
         external: None,
+        quantity: Quantity::Value,
     };
 
     /// # Errors
@@ -277,7 +303,21 @@ impl Drift {
             frame,
             data_rule,
             external: None,
+            quantity: Quantity::Value,
         })
+    }
+
+    /// The same drift, estimating `quantity` (the trend with GSLIB's
+    /// `itrend = 1`).
+    #[must_use]
+    pub const fn estimating(self, quantity: Quantity) -> Self {
+        Self { quantity, ..self }
+    }
+
+    /// What is estimated.
+    #[must_use]
+    pub const fn quantity(&self) -> Quantity {
+        self.quantity
     }
 
     /// The same drift plus GSLIB's external drift (`ktype = 3`).

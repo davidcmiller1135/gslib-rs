@@ -92,6 +92,10 @@ pub struct Params {
     /// kriging, lines 508–512).
     #[serde(default)]
     pub drift_terms: Vec<String>,
+    /// Estimate the trend instead of the variable (`itrend = 1`); ordinary
+    /// kriging or external drift only.
+    #[serde(default)]
+    pub estimate_trend: bool,
     /// 1-based column of the data's secondary variable (`iextv`; 0: none):
     /// required for external drift; for a local mean, the data's own means
     /// (which `kt3d` does not read).
@@ -187,6 +191,9 @@ impl Params {
                 "drift terms need ordinary kriging or external drift (kt3d ignores them for SK)"
                     .to_owned(),
             );
+        }
+        if self.estimate_trend && matches!(self.kriging, Kriging::Simple | Kriging::LocalMean) {
+            return Err("estimate_trend needs ordinary kriging or external drift (the SK trend is the known mean)".to_owned());
         }
         let secondary = matches!(self.kriging, Kriging::LocalMean | Kriging::ExternalDrift);
         match (&self.secondary_grid, secondary) {
@@ -313,7 +320,10 @@ impl Params {
             "{}   \\drift: x,y,z,xx,yy,zz,xy,xz,zy",
             flags.join(" ")
         ));
-        line("0   \\0, variable; 1, estimate trend".to_owned());
+        line(format!(
+            "{}   \\0, variable; 1, estimate trend",
+            u8::from(self.estimate_trend)
+        ));
         line(format!(
             "{}   \\gridded file with drift/mean",
             self.secondary_grid.as_deref().unwrap_or("none.dat")
@@ -450,6 +460,26 @@ structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50
                 "{lvm}secondary_grid = \"g.dat\"\ndrift_terms = [\"x\"]\n"
             )),
             "LVM drift"
+        );
+    }
+
+    #[test]
+    fn trend_line() {
+        let text = format!("{PARAMS}estimate_trend = true\n");
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        assert!(
+            p.to_par().lines().nth(23).unwrap().starts_with("1 "),
+            "itrend"
+        );
+        assert!(
+            PARAMS
+                .parse::<toml::Table>()
+                .is_ok_and(|t| !Params::from_table(&t).unwrap().estimate_trend)
+        );
+        let sk = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"simple\"");
+        assert!(
+            Params::from_table(&format!("{sk}estimate_trend = true\n").parse().unwrap()).is_err(),
+            "SK"
         );
     }
 

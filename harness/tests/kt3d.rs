@@ -47,14 +47,15 @@ mod kt3d {
     use gslib_rs::kriging::{
         BlockCoincidence, BlockSupport, Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm,
         Estimator, GslibSystem, Kriging, LocalMeanResiduals, OnMissingSecondary, OnSingular,
-        Policies, SingularTest, Solution, Support, VarianceReport,
+        Policies, Quantity, SingularTest, Solution, Support, TrendVariance, VarianceReport,
     };
     use gslib_rs::model::{CovarianceModel, VariogramModel};
     use gslib_rs::sample::Sample;
     use gslib_rs::search::{BruteForce, DataSearch, SearchEllipsoid};
     use harness::compare::{Comparison, DIRECT, Tolerance};
     use harness::kt3d::{
-        Block, GslibSuperBlocks, ellipsoid, model, node, parse_debug, parse_output,
+        Block, GslibSuperBlocks, ellipsoid, model, node, parse_block_covariance, parse_debug,
+        parse_output,
     };
     use nalgebra::DMatrix;
     use oracle_case::Fixture;
@@ -84,6 +85,9 @@ mod kt3d {
         /// With the other local-mean residuals (local-mean cases only): to
         /// find the systems where they differ.
         other_residuals: Option<Kriging>,
+        /// With the other trend variance (trend cases only): D-061's
+        /// relation between them is checked against kt3d's `cbb`.
+        other_trend: Option<Kriging>,
         /// The data's secondary values, aligned with `samples` (all `None`
         /// without `secondary_column`).
         secondary: Vec<Option<f64>>,
@@ -138,13 +142,46 @@ mod kt3d {
     #[derive(Clone, Copy)]
     struct Mode {
         rule: BlockCoincidence,
-        /// GSLIB's drift frame instead of the centred one.
-        gslib_frame: bool,
-        /// Every GSLIB policy (singular test, data rule, UNEST, raw variances,
-        /// GSLIB's local-mean residuals).
-        legacy: bool,
-        /// GSLIB's local-mean residuals only.
-        gslib_residuals: bool,
+        /// The drift frame.
+        frame: Choice,
+        /// The local-mean residuals.
+        residuals: Choice,
+        /// The trend variance.
+        trend: Choice,
+        /// Everything else: the singular test, the data rule, UNEST for
+        /// singular systems and missing secondary values, raw variances.
+        rest: Choice,
+    }
+
+    /// gslib-rs's default or GSLIB's legacy policy, for one aspect of a case.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Choice {
+        Ours,
+        Gslib,
+    }
+
+    impl Choice {
+        const fn from_declared(declared: bool) -> Self {
+            if declared { Self::Gslib } else { Self::Ours }
+        }
+
+        const fn flipped(self) -> Self {
+            match self {
+                Self::Ours => Self::Gslib,
+                Self::Gslib => Self::Ours,
+            }
+        }
+    }
+
+    impl Mode {
+        /// Every GSLIB policy: predicts kt3d's UNEST nodes.
+        const ALL_GSLIB: Self = Self {
+            rule: BlockCoincidence::Gslib,
+            frame: Choice::Gslib,
+            residuals: Choice::Gslib,
+            trend: Choice::Gslib,
+            rest: Choice::Gslib,
+        };
     }
 
     /// The case's kriging configuration in `mode`.
@@ -167,19 +204,25 @@ mod kt3d {
             .zip(p.drift_flags())
             .filter_map(|(t, on)| on.then_some(t))
             .collect();
-        let frame = if mode.gslib_frame || mode.legacy {
+        let frame = if mode.frame == Choice::Gslib {
             DriftFrame::GslibLocal {
                 cell_size: p.grid_spacing,
             }
         } else {
             DriftFrame::Centred
         };
-        let data_rule = if mode.legacy {
+        let legacy = mode.rest == Choice::Gslib;
+        let data_rule = if legacy {
             DriftDataRule::GslibUnestimated
         } else {
             DriftDataRule::Solve
         };
-        let on_missing = if mode.legacy {
+        let quantity = match (p.estimate_trend, mode.trend == Choice::Gslib) {
+            (false, _) => Quantity::Value,
+            (true, true) => Quantity::Trend(TrendVariance::Gslib),
+            (true, false) => Quantity::Trend(TrendVariance::Error),
+        };
+        let on_missing = if legacy {
             OnMissingSecondary::Unestimated
         } else {
             OnMissingSecondary::Error
@@ -191,11 +234,11 @@ mod kt3d {
             },
             Kriging3d::Ordinary => Estimator::Ordinary {
                 model: variogram.clone(),
-                drift: Drift::new(DriftBasis::new(&terms), frame, data_rule)?,
+                drift: Drift::new(DriftBasis::new(&terms), frame, data_rule)?.estimating(quantity),
             },
             Kriging3d::LocalMean => Estimator::LocalMean {
                 model: covariance.clone(),
-                residuals: if mode.legacy || mode.gslib_residuals {
+                residuals: if mode.residuals == Choice::Gslib {
                     LocalMeanResiduals::GslibTargetMean
                 } else {
                     LocalMeanResiduals::DataMeans
@@ -205,10 +248,11 @@ mod kt3d {
             Kriging3d::ExternalDrift => Estimator::Ordinary {
                 model: variogram.clone(),
                 drift: Drift::new(DriftBasis::new(&terms), frame, data_rule)?
-                    .with_external(on_missing),
+                    .with_external(on_missing)
+                    .estimating(quantity),
             },
         };
-        let policies = if mode.legacy {
+        let policies = if legacy {
             Policies {
                 on_singular: OnSingular::Unestimated,
                 singular_test: SingularTest::GslibPivot(GslibSystem::new(
@@ -299,31 +343,34 @@ mod kt3d {
         } else {
             (BlockCoincidence::Model, BlockCoincidence::Gslib)
         };
-        let gslib_frame = declared("drift_frame");
-        let gslib_residuals = declared("local_mean_residuals");
-        let mode = |r, legacy| Mode {
-            rule: r,
-            gslib_frame,
-            legacy,
-            gslib_residuals,
+        let ours_mode = Mode {
+            rule,
+            frame: Choice::from_declared(declared("drift_frame")),
+            residuals: Choice::from_declared(declared("local_mean_residuals")),
+            trend: Choice::from_declared(declared("trend_variance")),
+            rest: Choice::Ours,
         };
-        let ours = kriging(&p, &variogram, &covariance, mode(rule, false)).unwrap();
-        let other_residuals = (p.kriging == Kriging3d::LocalMean).then(|| {
-            let flipped = Mode {
-                gslib_residuals: !gslib_residuals,
-                ..mode(rule, false)
-            };
-            kriging(&p, &variogram, &covariance, flipped).unwrap()
+        let build = |mode| kriging(&p, &variogram, &covariance, mode).unwrap();
+        let ours = build(ours_mode);
+        let other_trend = p.estimate_trend.then(|| {
+            build(Mode {
+                trend: ours_mode.trend.flipped(),
+                ..ours_mode
+            })
         });
-        let other_rule = (!p.is_point())
-            .then(|| kriging(&p, &variogram, &covariance, mode(other, false)).unwrap());
-        let gslib = kriging(
-            &p,
-            &variogram,
-            &covariance,
-            mode(BlockCoincidence::Gslib, true),
-        )
-        .unwrap();
+        let other_residuals = (p.kriging == Kriging3d::LocalMean).then(|| {
+            build(Mode {
+                residuals: ours_mode.residuals.flipped(),
+                ..ours_mode
+            })
+        });
+        let other_rule = (!p.is_point()).then(|| {
+            build(Mode {
+                rule: other,
+                ..ours_mode
+            })
+        });
+        let gslib = build(Mode::ALL_GSLIB);
         let mdt = match p.kriging {
             Kriging3d::Simple | Kriging3d::LocalMean => 0,
             Kriging3d::Ordinary => 1 + p.drift_terms.len(),
@@ -339,6 +386,7 @@ mod kt3d {
             other_rule,
             gslib,
             other_residuals,
+            other_trend,
             secondary,
             grid_secondary,
             mdt,
@@ -517,9 +565,11 @@ mod kt3d {
             check("weight", *w, d[4], 1.0);
         }
         if let (&[mu], Some(l)) = (ours.lagrange.as_slice(), block.lagrange) {
-            // GSLIB prints s(na+1)·unbias, which is −μ of the variogram form.
+            // GSLIB prints s(na+1)·unbias, which is −μ of the variogram form;
+            // estimating the trend (a zero data right-hand side) it is −μ − C(0).
             // With drift terms μ depends on the frame, so only without them.
-            check("lagrange", -mu, l, sill);
+            let expected = if s.p.estimate_trend { -mu - sill } else { -mu };
+            check("lagrange", expected, l, sill);
         }
         // kt3d prints `s(na+1)` for every ktype but SK, even for the local
         // mean, whose system has no such row (a stale value): not compared.
@@ -546,6 +596,7 @@ mod kt3d {
         let read = |file: &str| std::fs::read_to_string(fixture.dir.join(file)).unwrap();
         let out = parse_output(&read(OUTPUT_FILE)).unwrap();
         let blocks = parse_debug(&read(DEBUG_FILE)).unwrap();
+        let cbb = parse_block_covariance(&read(DEBUG_FILE)).unwrap();
         let gslib_blocks = GslibSuperBlocks::new(&s.p, &s.samples, &s.ellipsoid);
         let brute = BruteForce::new(&s.samples);
         let mut cmp = Comparison::new(&fixture.case);
@@ -779,6 +830,25 @@ mod kt3d {
                         if a.estimate != b.estimate {
                             rules_differ += 1;
                         }
+                    }
+                    if let Some(other) = &s.other_trend {
+                        // D-061: GSLIB's trend variance is C̄(B, B) + wᵀCw,
+                        // with kt3d's own cbb.
+                        let a = s.run(&s.kriging, &selected, t, index).unwrap().unwrap();
+                        let b = s.run(other, &selected, t, index).unwrap().unwrap();
+                        let (gslib_v, error_v) = if cmp.is_expected_deviation("trend_variance") {
+                            (a.estimate.variance, b.estimate.variance)
+                        } else {
+                            (b.estimate.variance, a.estimate.variance)
+                        };
+                        cmp.value(
+                            "trend_variance_relation",
+                            gslib_v - error_v,
+                            cbb,
+                            s.covariance.sill(),
+                            DIRECT,
+                            at,
+                        );
                     }
                     if let Some(other) = &s.other_residuals {
                         let a = s.run(&s.kriging, &selected, t, index).unwrap().unwrap();
