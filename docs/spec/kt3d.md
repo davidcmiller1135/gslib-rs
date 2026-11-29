@@ -101,6 +101,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-057 | Block support | `Support::Block` (≥ 1 point per axis, no limit); nugget removed where a datum coincides with a point by `cova3`'s rule | `BlockCoincidence::Gslib` (squared raw distance < 1e-6) |
 | D-058 | Drift frame | translation-closed bases only, in a centred, radius-scaled frame; otherwise `Error::InvalidInput` | `DriftFrame::GslibLocal`: any basis, GSLIB's per-target lower-left frame and `resc` |
 | D-059 | LVM SK residuals | `m(x₀) + Σ wᵢ(z(xᵢ) − m(xᵢ))`, data means from a column | `LocalMeanResiduals::GslibTargetMean`: `m(x₀) + Σ wᵢ(z(xᵢ) − m(x₀))` |
+| D-060 | Missing mean / external drift | error at targets and at data | `OnMissingSecondary::Unestimated` at targets; data always an error (as GSLIB) |
 
 ## Acceptance criteria
 
@@ -154,3 +155,8 @@ built from the kriging weights (negative `koption`). It belongs to the
   check), and differs from GSLIB's formula; under
   `LocalMeanResiduals::GslibTargetMean` it matches a `ktype = 2` fixture.
   With a constant mean both equal SK with that mean (to 1e-12 relative).
+- **K15 (D-060).** A target whose mean or external drift is missing:
+  `Error::InvalidInput` by default; `None` under
+  `OnMissingSecondary::Unestimated`, matching a fixture where the gridded
+  file holds a value outside `[tmin, tmax)`. A datum missing its external
+  drift: always an error.

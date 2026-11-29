@@ -2398,3 +2398,34 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
   (GSLIB's `getindx` clamps, which was rejected for `sgsim`).
 - Consequences: a new ROADMAP §2 row; a regression test where the mean
   varies across the neighbourhood and the two formulas differ.
+
+## D-060: A missing local mean or external-drift value
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: What happens when the local mean (`ktype = 2`) or the external
+  drift (`ktype = 3`) is missing at a target or at a datum?
+- GSLIB (source): at a datum, external drift, `readparm` stops ("External
+  drift variable must be present at all data locations!", lines 306–312);
+  LVM data means are never read. At a target, `extest` outside
+  `[tmin, tmax)` gives UNEST (lines 659–667).
+- Literature (unverified recollection, not checked against the text):
+  Goovaerts (1997) treats the local mean and the external drift as known at
+  every datum and target, with no fallback for gaps, and points to
+  cokriging when the secondary variable is sparsely sampled.
+- Options: (A) error at targets by default with GSLIB's UNEST as a legacy
+  policy, always an error at data; (B) A plus an opt-in that drops a datum
+  missing its value; (C) A plus an opt-in fallback estimator at targets.
+- Decision: **A.**
+  - At a target: `Error::InvalidInput` naming the target by default; legacy
+    `OnMissingSecondary::Unestimated` gives `None`.
+  - At a datum: always an error, for `ktype = 2` under the default
+    residuals (D-059) and for `ktype = 3`. Under
+    `LocalMeanResiduals::GslibTargetMean` data means are not needed.
+- Rationale: a missing secondary value violates the estimator's
+  precondition, and GSLIB already fails at data; only its UNEST at targets
+  is a coercion, so it is opt-in (`AGENTS.md`, *Legacy behaviour*).
+  Dropping data is easy to do before the call (B); a per-target fallback
+  silently switches estimators (C).
+- Consequences: the compatibility mode selects
+  `OnMissingSecondary::Unestimated`. Missing means trimming-limit or
+  sentinel missing at the I/O boundary (`Option`, D-018 to D-023).
