@@ -1117,6 +1117,27 @@ mod tests {
         }
     }
 
+    /// D-057: a datum exactly on a discretisation point loses its nugget there
+    /// under both rules (once): γ̄ is the mean of `c₀ + γₛ`, not of γ (which is
+    /// 0 at the coincident point).
+    #[test]
+    fn coincident_datum_loses_the_nugget_once() {
+        let target = Point3::new(6.0, 6.0, 0.0);
+        let datum = Point3::new(5.0, 5.0, 0.0);
+        let model = nugget_model();
+        let size = [4.0, 4.0, 1.0];
+        let rule = |r| BlockSupport::new(size, counts([2, 2, 1]), r).unwrap();
+        let (bm, bg) = (rule(BlockCoincidence::Model), rule(BlockCoincidence::Gslib));
+        let plain: f64 = bm
+            .points(target)
+            .map(|p| model.gamma(datum, p))
+            .sum::<f64>()
+            / 4.0;
+        let removed = bm.gamma_to(&model, datum, target);
+        assert_abs_diff_eq!(removed - plain, 0.05, epsilon = 1e-15);
+        assert_abs_diff_eq!(removed, bg.gamma_to(&model, datum, target), epsilon = 1e-15);
+    }
+
     /// K10 (D-057): a datum 1e-4 from a discretisation point keeps its nugget
     /// under the default and loses it under GSLIB's rule (which, as GSLIB,
     /// removes a nugget the covariance no longer contains).

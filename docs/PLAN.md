@@ -11,8 +11,8 @@ and findings: `docs/spec/decisions.md`.
   values; search; parallelism; the RNG building blocks; `sgsim` statistical
   parity) and PR #5 (directional `gamv`, F-027) were merged on 2026-11-28.
 - **Checks are local** (D-053): there is no CI. Every check in `AGENTS.md`
-  passes, with 46 reference fixtures, decisions D-001…D-065 and findings
-  F-001…F-029.
+  passes, with 51 reference fixtures, decisions D-001…D-065 and findings
+  F-001…F-030.
 
 ### Milestones
 
@@ -32,8 +32,8 @@ and findings: `docs/spec/decisions.md`.
 compatibility mode; then `declus` and `ik3d` (which also takes `kt3d`'s
 IK-type distribution, D-054).
 
-**Suggested next steps:** (A) `kt3d` spec step 3 (block support,
-needs gfortran; steps 1–2 done, F-028, F-029), then steps 4–8; (B) a `sisim` spec, to close M5's
+**Suggested next steps:** (A) `kt3d` spec step 4 (polynomial drift;
+steps 1–3 done, F-028 to F-030), then steps 5–8; (B) a `sisim` spec, to close M5's
 most visible gap; (C) a fixture with a wide dip tolerance, to confirm F-024.
 
 ## 2. GitHub and checks
@@ -104,7 +104,7 @@ and acceptance tests named in it.
 | C1 | **Done** on PR #5 (F-027): directional `gamv` and the other nine variogram types, with fixtures. | `docs/spec/gamv.md` | A2 |
 | C2 | **Done** (`docs/spec/search.md`, D-024…D-028, all six steps, with CLI flags). Search neighbourhood: data search with brute force and an exact super-block, `kt3d` debug fixtures, `sgsim` node search and two-part search (plan steps 1–6) | `docs/spec/search.md` | A2 |
 | C3 | **Done** (F-015, D-035): `kt3d` harness step 7, simple and ordinary point kriging, with the search checked through `kt3d`'s debug output; the `picksup` miss confirmed | `harness.md` step 7 | — |
-| C4 | **Spec done** (`docs/spec/kt3d.md`, D-054…D-065): block support, polynomial and external drift, LVM SK, trend estimation, cross-validation and jackknife, `OnSingular` and the other UNEST paths, the CLI. Eight implementation steps in the spec; steps 1–2 done (F-028, F-029) | `docs/spec/kt3d.md` | C3 |
+| C4 | **Spec done** (`docs/spec/kt3d.md`, D-054…D-065): block support, polynomial and external drift, LVM SK, trend estimation, cross-validation and jackknife, `OnSingular` and the other UNEST paths, the CLI. Eight implementation steps in the spec; steps 1–3 done (F-028 to F-030) | `docs/spec/kt3d.md` | C3 |
 | C5 | **Spec done** (`docs/spec/rng.md`, D-036…D-039); **steps 1–4 done** (F-017: ACORN, path and `gauinv` bit for bit against GSLIB): ChaCha8 by default with realization k on stream k; ACORN, GSLIB's path and `gauinv` as checked building blocks; an `sgsim` exact mode after harness step 8 | `docs/spec/rng.md` | A2 |
 | C6 | **Done** (F-018, D-040): `sgsim` statistical parity (harness step 8), unconditional and conditional, within 5 SE of GSLIB and of the model | `harness.md` step 8 | — |
 | C7 | **Spec done** (`docs/spec/parallelism.md`, D-029…D-033); **steps 1–4 done**: `rayon` in an opt-in `parallel` module; parallel kriging over targets; exact pair pruning and a fixed-block parallel variogram; parallel realizations after C5; GPU only with evidence | `docs/spec/parallelism.md` | C2 step 2 (done); realizations also need C5 |

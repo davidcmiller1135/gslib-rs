@@ -2638,3 +2638,40 @@ Found while implementing `docs/spec/kt3d.md` step 2 (2026-11-29).
   error; `solve` ignoring `OnSingular`; the grid in reverse order; `Raw`
   ignored by the check (caught only after adding the direct test).
 
+## Finding F-030: kt3d spec step 3 (block support)
+Found while implementing `docs/spec/kt3d.md` step 3 (2026-11-29), with
+gfortran 13.3.0 (the recipe's version).
+
+- **Built:** `kriging::{Support, BlockSupport, BlockCoincidence}`;
+  `Kriging::new` takes the support. SK works in covariances,
+  `c̄ᵢ = sill − γ̄(xᵢ, B)`, `C̄(B, B) = sill − γ̄(B, B)`; OK in variograms,
+  variance `Σ wᵢ γ̄(xᵢ, B) + μ − γ̄(B, B)`. Removing the nugget where two
+  points coincide is written as `γ = c₀ + γₛ` there (the nugget at every
+  separation), which is GSLIB's `C(0) − c₀` on `cbb`'s diagonal and on the
+  right-hand side. `BlockCoincidence` lives in `BlockSupport`, the only
+  place it applies (D-064's note), not in the shared `Policies`.
+- **Recipe:** `oracle-case` `kt3d` gains `discretisation` (default
+  `[1, 1, 1]`, at most `MAXDIS = 64` points). Every fixture was
+  regenerated for the new recipe hash; the 46 existing ones are
+  byte-identical except for provenance (R3).
+- **Fixtures** (5 new, 51 in all): `block_sk_4x4x1`, `block_ok_4x4x1`
+  (`smooth.dat`), `block_sk_3x3x3`, `block_ok_3x3x3` (`multivariate.dat`,
+  3-D, `-999` trimmed) and `block_near_coincident`. All agree within
+  D-035's bound; the worst `|Δ| / (cond·ε·scale)` is 1.2 (a variance in
+  `block_sk_3x3x3`), against k = 100.
+- **The 1×1×1 mapping is confirmed:** the nine point fixtures, with
+  `nxdis = nydis = nzdis = 1`, still match as `Support::Point`.
+- **GSLIB's coincidence rule, confirmed by fixture:** in
+  `block_near_coincident`, the one system with a datum 1e-4 from a
+  discretisation point matches only under `BlockCoincidence::Gslib`; the
+  harness requires such a system to exist in a case that declares the
+  deviation.
+- **Mutation checks** (4 planted, 4 caught): the nugget left in `C̄(B, B)`
+  (342 fixture mismatches); GSLIB's threshold at 1e-10 (16); points at
+  sub-cell corners (4 952); the default rule not removing the nugget at an
+  exact coincidence (caught only after adding
+  `coincident_datum_loses_the_nugget_once`).
+- **Not compared:** single-datum block systems (the harness flags them;
+  block cases keep `ndmin ≥ 2`). GSLIB's `cbb` is checked through the
+  variances, not separately.
+
