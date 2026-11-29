@@ -319,7 +319,7 @@ impl Params {
             self.secondary_grid.as_deref().unwrap_or("none.dat")
         ));
         line(format!(
-            "{}   \\  column number in gridded file",
+            "{}   \\column number in gridded file",
             self.secondary_grid_column
         ));
         line(format!(
