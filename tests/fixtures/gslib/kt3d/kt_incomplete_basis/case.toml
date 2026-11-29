@@ -1,0 +1,24 @@
+schema = 1
+program = "kt3d"
+description = "Kriging with drift terms xx and yy but not x or y: a basis that is not closed under translation, so the result depends on kt3d's per-target lower-left frame; gslib-rs's default rejects it (docs/spec/kt3d.md K11, D-058)."
+inputs = ["smooth.dat"]
+
+[parameters]
+data = "smooth.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [5.0, 5.0, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+min_data = 6
+max_data = 12
+search_radii = [40.0, 40.0, 40.0]
+kriging = "ordinary"
+drift_terms = ["xx", "yy"]
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50.0, 50.0] }]
+
+[[expected_deviations]]
+quantity = "drift_frame"
+divergence = "Incomplete drift bases (kt3d) (ROADMAP §2)"
+reason = "kt3d evaluates drift terms at x - xloc + 0.5 xsiz (KT3D.FOR lines 691-693), so without x and y the terms xx and yy span a different function space at each target; gslib-rs rejects such a basis unless DriftFrame::GslibLocal is chosen, which the harness uses here."

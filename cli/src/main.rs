@@ -508,9 +508,7 @@ fn krige(args: &KrigeArgs) -> AppResult {
         TooFew::Unestimated => OnTooFewData::Unestimated,
     };
     let estimator = match args.kind {
-        KrigingType::Ordinary => Estimator::Ordinary {
-            model: args.model.variogram()?,
-        },
+        KrigingType::Ordinary => Estimator::ordinary(args.model.variogram()?),
         KrigingType::Simple => Estimator::Simple {
             mean: match args.mean {
                 Some(m) => m,

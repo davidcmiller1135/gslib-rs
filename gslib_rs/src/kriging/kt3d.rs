@@ -104,12 +104,7 @@ mod tests {
     }
 
     fn ordinary(policies: Policies) -> Kriging {
-        Kriging::new(
-            Estimator::Ordinary { model: model() },
-            Support::Point,
-            policies,
-        )
-        .unwrap()
+        Kriging::new(Estimator::ordinary(model()), Support::Point, policies).unwrap()
     }
 
     fn simple(mean: f64) -> Result<Kriging> {

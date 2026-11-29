@@ -18,7 +18,19 @@
 //! 3. **Special cases.** Too few data: GSLIB's UNEST where gslib-rs's
 //!    search fails. One datum: GSLIB's shortcut (F-014), checked as an exact
 //!    relation (point cases only: block cases keep `ndmin ≥ 2`).
-//! 4. **Blocks** (`docs/spec/kt3d.md` step 3, D-057). `nxdis·nydis·nzdis = 1`
+//! 4. **GSLIB's UNEST pattern** (`docs/spec/kt3d.md` step 4). A second
+//!    configuration with every GSLIB policy (`SingularTest::GslibPivot`,
+//!    `DriftDataRule::GslibUnestimated`, its drift frame) predicts where
+//!    `kt3d` writes UNEST for a singular system or `1 ≤ na ≤ mdt`. Where
+//!    gslib-rs's defaults would estimate there, the case must declare
+//!    `ok_single_datum` (one datum), `drift_data_rule` (more) or
+//!    `singular_test`.
+//! 5. **Drift.** Weights, estimates and variances do not depend on the
+//!    drift frame for a translation-closed basis, so they are compared in
+//!    gslib-rs's centred frame; an incomplete basis needs the declared
+//!    `drift_frame` deviation (GSLIB's frame). Lagrange multipliers depend
+//!    on the frame and are compared without drift only.
+//! 6. **Blocks** (`docs/spec/kt3d.md` step 3, D-057). `nxdis·nydis·nzdis = 1`
 //!    is point kriging in `kt3d`, so such cases use `Support::Point`; others
 //!    use a block of the grid spacing. The nugget-removal rule is gslib-rs's
 //!    default unless the case declares the `block_coincidence` deviation,
@@ -29,10 +41,13 @@
 mod kt3d {
     use std::num::NonZeroUsize;
 
+    use gslib_rs::error::Error;
     use gslib_rs::geometry::Point3;
     use gslib_rs::io::{Extraction, Trimming, parse_gslib};
     use gslib_rs::kriging::{
-        BlockCoincidence, BlockSupport, Estimator, Kriging, Policies, Solution, Support,
+        BlockCoincidence, BlockSupport, Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm,
+        Estimator, GslibSystem, Kriging, OnSingular, Policies, SingularTest, Solution, Support,
+        VarianceReport,
     };
     use gslib_rs::model::{CovarianceModel, VariogramModel};
     use gslib_rs::sample::Sample;
@@ -56,7 +71,6 @@ mod kt3d {
     struct Setup {
         p: Params,
         samples: Vec<Sample>,
-        variogram: VariogramModel,
         covariance: CovarianceModel,
         search: DataSearch,
         ellipsoid: SearchEllipsoid,
@@ -65,22 +79,71 @@ mod kt3d {
         /// The same with the other block rule (blocks only): to find the
         /// systems where the rules differ.
         other_rule: Option<Kriging>,
+        /// Every GSLIB policy: predicts kt3d's UNEST nodes.
+        gslib: Kriging,
+        /// kt3d's `mdt`: OK's constraint plus the drift terms (0 for SK).
+        mdt: usize,
     }
 
-    /// The case's kriging configuration under `rule`.
+    impl Setup {
+        /// Whether the drift basis is incomplete, so gslib-rs's default frame
+        /// rejects it (K11).
+        fn gslib_frame_required(&self) -> bool {
+            let terms: Vec<DriftTerm> = DriftTerm::ALL
+                .into_iter()
+                .zip(self.p.drift_flags())
+                .filter_map(|(t, on)| on.then_some(t))
+                .collect();
+            let centred = Drift::new(
+                DriftBasis::new(&terms),
+                DriftFrame::Centred,
+                DriftDataRule::Solve,
+            );
+            centred.is_err()
+        }
+    }
+
+    /// How a configuration departs from gslib-rs's defaults.
+    #[derive(Clone, Copy)]
+    struct Mode {
+        rule: BlockCoincidence,
+        /// GSLIB's drift frame instead of the centred one.
+        gslib_frame: bool,
+        /// Every GSLIB policy (singular test, data rule, UNEST, raw variances).
+        legacy: bool,
+    }
+
+    /// The case's kriging configuration in `mode`.
     fn kriging(
         p: &Params,
         variogram: &VariogramModel,
         covariance: &CovarianceModel,
-        rule: BlockCoincidence,
-    ) -> Kriging {
+        mode: Mode,
+    ) -> Result<Kriging, Error> {
         let support = if p.is_point() {
             Support::Point
         } else {
             let counts = p
                 .discretisation
                 .map(|n| NonZeroUsize::new(usize::try_from(n).unwrap()).unwrap());
-            Support::Block(BlockSupport::new(p.grid_spacing, counts, rule).unwrap())
+            Support::Block(BlockSupport::new(p.grid_spacing, counts, mode.rule)?)
+        };
+        let terms: Vec<DriftTerm> = DriftTerm::ALL
+            .into_iter()
+            .zip(p.drift_flags())
+            .filter_map(|(t, on)| on.then_some(t))
+            .collect();
+        let frame = if mode.gslib_frame || mode.legacy {
+            DriftFrame::GslibLocal {
+                cell_size: p.grid_spacing,
+            }
+        } else {
+            DriftFrame::Centred
+        };
+        let data_rule = if mode.legacy {
+            DriftDataRule::GslibUnestimated
+        } else {
+            DriftDataRule::Solve
         };
         let estimator = match p.kriging {
             Kriging3d::Simple => Estimator::Simple {
@@ -89,9 +152,22 @@ mod kt3d {
             },
             Kriging3d::Ordinary => Estimator::Ordinary {
                 model: variogram.clone(),
+                drift: Drift::new(DriftBasis::new(&terms), frame, data_rule)?,
             },
         };
-        Kriging::new(estimator, support, Policies::default()).unwrap()
+        let policies = if mode.legacy {
+            Policies {
+                on_singular: OnSingular::Unestimated,
+                singular_test: SingularTest::GslibPivot(GslibSystem::new(
+                    p.grid_spacing,
+                    p.search_radii[0],
+                )?),
+                variance: VarianceReport::Raw,
+            }
+        } else {
+            Policies::default()
+        };
+        Kriging::new(estimator, support, policies)
     }
 
     fn setup(f: &Fixture) -> Setup {
@@ -131,27 +207,42 @@ mod kt3d {
         if let Some(n) = NonZeroUsize::new(usize::try_from(p.per_octant).unwrap()) {
             search = search.with_octants(n).unwrap();
         }
-        let declared = f
-            .case
-            .expected_deviations
-            .iter()
-            .any(|d| d.quantity == "block_coincidence");
-        let (rule, other) = if declared {
+        let declared = |q: &str| f.case.expected_deviations.iter().any(|d| d.quantity == q);
+        let (rule, other) = if declared("block_coincidence") {
             (BlockCoincidence::Gslib, BlockCoincidence::Model)
         } else {
             (BlockCoincidence::Model, BlockCoincidence::Gslib)
         };
-        let kriging = kriging(&p, &variogram, &covariance, rule);
-        let other_rule = (!p.is_point()).then(|| self::kriging(&p, &variogram, &covariance, other));
+        let gslib_frame = declared("drift_frame");
+        let mode = |r, legacy| Mode {
+            rule: r,
+            gslib_frame,
+            legacy,
+        };
+        let ours = kriging(&p, &variogram, &covariance, mode(rule, false)).unwrap();
+        let other_rule = (!p.is_point())
+            .then(|| kriging(&p, &variogram, &covariance, mode(other, false)).unwrap());
+        let gslib = kriging(
+            &p,
+            &variogram,
+            &covariance,
+            mode(BlockCoincidence::Gslib, true),
+        )
+        .unwrap();
+        let mdt = match p.kriging {
+            Kriging3d::Simple => 0,
+            Kriging3d::Ordinary => 1 + p.drift_terms.len(),
+        };
         Setup {
             p,
             samples,
-            variogram,
             covariance,
             search,
             ellipsoid,
-            kriging,
+            kriging: ours,
             other_rule,
+            gslib,
+            mdt,
         }
     }
 
@@ -208,36 +299,52 @@ mod kt3d {
     }
 
     /// cond(A) for GSLIB's system (covariances, OK bordered by `unbias =
-    /// C(0)`) and for gslib-rs's (OK in variograms bordered by 1; SK in
-    /// covariances), the larger of the two.
-    fn conditioning(s: &Setup, data: &[Sample]) -> f64 {
-        let n = data.len();
-        let ok = s.p.kriging == Kriging3d::Ordinary;
-        let size = if ok { n + 1 } else { n };
+    /// C(0)`, drift rows at `x − xloc + xsiz/2` scaled by `resc`, `KT3D.FOR`
+    /// lines 763–930), rebuilt here independently of the library, and for
+    /// gslib-rs's as solved; the larger of the two.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "GSLIB is built with -ffp-contract=off: reproduce its unfused arithmetic"
+    )]
+    fn conditioning(s: &Setup, data: &[Sample], target: Point3, ours: f64) -> f64 {
+        let count = data.len();
+        let border = usize::from(s.p.kriging == Kriging3d::Ordinary);
+        let terms: Vec<DriftTerm> = DriftTerm::ALL
+            .into_iter()
+            .zip(s.p.drift_flags())
+            .filter_map(|(term, on)| on.then_some(term))
+            .collect();
+        let size = count + border + terms.len();
         let c0 = s.covariance.sill();
-        let border = |i: usize, j: usize, unit: f64| match (data.get(i), data.get(j)) {
-            (Some(_), Some(_)) => None,
-            (None, None) => Some(0.0),
-            _ => Some(unit),
+        let radius = s.p.search_radii[0];
+        let resc = if radius * radius < 1.0 {
+            2.0 * radius
+        } else {
+            4.0 * radius * radius
+        } / c0.max(1e-4);
+        let [sx, sy, sz] = s.p.grid_spacing;
+        let local = |d: &Sample| {
+            let l = d.location();
+            [
+                l.x - target.x + 0.5 * sx,
+                l.y - target.y + 0.5 * sy,
+                l.z - target.z + 0.5 * sz,
+            ]
         };
-        let gslib = DMatrix::from_fn(size, size, |i, j| {
-            border(i, j, c0).unwrap_or_else(|| {
-                s.covariance
-                    .covariance(data[i].location(), data[j].location())
-            })
+        let extra = |d: &Sample, k: usize| {
+            if k < border {
+                c0
+            } else {
+                terms[k - border].eval(local(d)) * resc
+            }
+        };
+        let gslib = DMatrix::from_fn(size, size, |i, j| match (data.get(i), data.get(j)) {
+            (Some(a), Some(b)) => s.covariance.covariance(a.location(), b.location()),
+            (Some(a), None) => extra(a, j - count),
+            (None, Some(b)) => extra(b, i - count),
+            (None, None) => 0.0,
         });
-        // gslib-rs borders OK's variogram matrix with the sill (D-055).
-        let ours = DMatrix::from_fn(size, size, |i, j| {
-            border(i, j, c0).unwrap_or_else(|| {
-                if ok {
-                    s.variogram.gamma(data[i].location(), data[j].location())
-                } else {
-                    s.covariance
-                        .covariance(data[i].location(), data[j].location())
-                }
-            })
-        });
-        condition(&gslib).max(condition(&ours))
+        condition(&gslib).max(ours)
     }
 
     /// The largest `|Δ| / (cond · ε · scale)` seen per quantity (calibration).
@@ -269,8 +376,16 @@ mod kt3d {
         at: &dyn Fn() -> String,
     ) {
         let data: Vec<Sample> = rows.iter().map(|&r| s.samples[r]).collect();
-        let ours = solve(&s.kriging, &data, t);
-        let cond = conditioning(s, &data);
+        let ours = match s.kriging.solve(&data, t) {
+            Ok(Some(ours)) => ours,
+            other => {
+                cmp.structure(false, || {
+                    format!("{}: GSLIB solved, gslib-rs's defaults gave {other:?}", at())
+                });
+                return;
+            }
+        };
+        let cond = conditioning(s, &data, t, ours.condition);
         cal.note("cond(A)", cond);
         let bound = cond * f64::EPSILON;
         let tolerance = Tolerance {
@@ -295,6 +410,7 @@ mod kt3d {
         }
         if let (&[mu], Some(l)) = (ours.lagrange.as_slice(), block.lagrange) {
             // GSLIB prints s(na+1)·unbias, which is −μ of the variogram form.
+            // With drift terms μ depends on the frame, so only without them.
             check("lagrange", -mu, l, sill);
         }
         let ours_has = !ours.lagrange.is_empty();
@@ -332,7 +448,7 @@ mod kt3d {
             format!("{} output rows, expected {nodes}", out.len())
         });
         let (mut misses, mut solved, mut unestimated, mut single, mut ties) = (0, 0, 0, 0, 0);
-        let mut rules_differ = 0;
+        let (mut rules_differ, mut singular, mut singular_both, mut few_for_drift) = (0, 0, 0, 0);
         for (index, &(est, var)) in out.iter().enumerate().take(nodes) {
             let (ijk, t) = node(&s.p, index);
             let at = || format!("node {ijk:?}");
@@ -379,22 +495,7 @@ mod kt3d {
                         format!("{}: unexpected debug block", at())
                     });
                 }
-                Ok(rows) if rows.len() == 1 && s.p.kriging == Kriging3d::Ordinary => {
-                    // F-014: kt3d counts OK's unbiasedness as a drift term
-                    // and leaves 1 <= na <= mdt = 1 unestimated.
-                    single += 1;
-                    cmp.structure(cmp.is_expected_deviation("ok_single_datum"), || {
-                        format!("{}: OK with one datum, undeclared", at())
-                    });
-                    cmp.structure(
-                        est.to_bits() == UNEST.to_bits() && var.to_bits() == UNEST.to_bits(),
-                        || format!("{}: OK with one datum, but GSLIB wrote {est}, {var}", at()),
-                    );
-                    cmp.structure(block.is_none(), || {
-                        format!("{}: unexpected debug block", at())
-                    });
-                }
-                Ok(rows) if rows.len() == 1 => {
+                Ok(rows) if rows.len() == 1 && s.p.kriging == Kriging3d::Simple => {
                     // F-014: kt3d returns the datum and 2(C(0) − C(h)).
                     single += 1;
                     cmp.structure(s.p.is_point(), || {
@@ -434,6 +535,46 @@ mod kt3d {
                     cmp.value(quantity, o.value, est, d.value().abs().max(1.0), DIRECT, at);
                 }
                 Ok(rows) => {
+                    let data: Vec<Sample> = rows.iter().map(|&r| s.samples[r]).collect();
+                    if s.gslib.solve(&data, t).unwrap().is_none() {
+                        // GSLIB's own rules leave this node unestimated.
+                        unestimated += 1;
+                        cmp.structure(
+                            est.to_bits() == UNEST.to_bits() && var.to_bits() == UNEST.to_bits(),
+                            || {
+                                format!(
+                                    "{}: GSLIB's rules say UNEST, kt3d wrote {est}, {var}",
+                                    at()
+                                )
+                            },
+                        );
+                        cmp.structure(block.is_none(), || {
+                            format!("{}: unexpected debug block", at())
+                        });
+                        let defaults = s.kriging.solve(&data, t);
+                        let reason = if rows.len() > s.mdt {
+                            singular += 1;
+                            "singular_test"
+                        } else if rows.len() == 1 {
+                            single += 1;
+                            "ok_single_datum"
+                        } else {
+                            few_for_drift += 1;
+                            "drift_data_rule"
+                        };
+                        let both_singular = matches!(defaults, Err(Error::SingularSystem { .. }));
+                        if both_singular {
+                            singular_both += 1;
+                        }
+                        cmp.structure(both_singular || cmp.is_expected_deviation(reason), || {
+                            format!(
+                                "{}: kt3d writes UNEST ({reason}), gslib-rs's defaults give \
+                                 {defaults:?}, undeclared",
+                                at()
+                            )
+                        });
+                        continue;
+                    }
                     solved += 1;
                     let Some(block) = block else {
                         cmp.structure(false, || {
@@ -490,8 +631,8 @@ mod kt3d {
                     }
                     compare_block(&mut cmp, &mut cal, &s, block, &selected, t, &at);
                     if let Some(other) = &s.other_rule {
-                        let data: Vec<Sample> = selected.iter().map(|&r| s.samples[r]).collect();
-                        let (a, b) = (solve(&s.kriging, &data, t), solve(other, &data, t));
+                        let chosen: Vec<Sample> = selected.iter().map(|&r| s.samples[r]).collect();
+                        let (a, b) = (solve(&s.kriging, &chosen, t), solve(other, &chosen, t));
                         if a.estimate != b.estimate {
                             rules_differ += 1;
                         }
@@ -507,6 +648,15 @@ mod kt3d {
                 "block_coincidence declared, but no system where the rules differ".to_owned()
             });
         }
+        if s.gslib_frame_required() {
+            cmp.structure(cmp.is_expected_deviation("drift_frame"), || {
+                "incomplete drift basis without the drift_frame deviation".to_owned()
+            });
+        }
+        println!(
+            "{name}: {singular} singular for GSLIB ({singular_both} also for gslib-rs), \
+             {few_for_drift} with 2 <= na <= mdt"
+        );
         if !s.p.is_point() {
             println!(
                 "{name}: block {:?}; {rules_differ} systems where the nugget rules differ",

@@ -1,0 +1,29 @@
+schema = 1
+program = "kt3d"
+description = "Linear trend (x, y: mdt = 3) with a short search (radius 15, 1 to 6 data), so some nodes find 1, 2 or 3 data, where kt3d writes UNEST without solving (1 <= na <= mdt, lines 707-716) and gslib-rs's default solves (docs/spec/kt3d.md K5, K6, D-056)."
+inputs = ["smooth.dat"]
+
+[parameters]
+data = "smooth.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [5.0, 5.0, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+min_data = 1
+max_data = 6
+search_radii = [15.0, 15.0, 15.0]
+kriging = "ordinary"
+drift_terms = ["x", "y"]
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50.0, 50.0] }]
+
+[[expected_deviations]]
+quantity = "ok_single_datum"
+divergence = "Ordinary kriging with one datum (kt3d) (ROADMAP §2)"
+reason = "kt3d leaves 1 <= na <= mdt unestimated (KT3D.FOR lines 707-716); gslib-rs's DriftDataRule::Solve estimates. The harness checks that GSLIB wrote UNEST there."
+
+[[expected_deviations]]
+quantity = "drift_data_rule"
+divergence = "Ordinary kriging with one datum (kt3d) (ROADMAP §2)"
+reason = "With two drift terms mdt = 3, so kt3d also leaves nodes with 2 or 3 data unestimated; with 3 non-collinear data gslib-rs's default solves (the constraints fix the weights) and with 2 it finds the system singular."

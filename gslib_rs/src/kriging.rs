@@ -22,16 +22,19 @@
 
 use std::num::NonZeroUsize;
 
-use nalgebra::DVector;
+use nalgebra::{DMatrix, DVector};
 
 use crate::error::{Error, Result};
 use crate::geometry::Point3;
-use crate::linalg::{solve_general, solve_spd, symmetric_matrix};
+use crate::linalg::{Rank, gslib_pivot_singular, solve_general, solve_spd, symmetric_matrix};
 use crate::model::{CovarianceModel, VariogramModel};
 use crate::num::to_f64;
 use crate::sample::Sample;
 
+pub mod drift;
 pub mod kt3d;
+
+pub use drift::{Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm};
 
 /// `k` in the rounding bound `k·cond(A)·ε·scale` for variances (D-035, D-063).
 const VARIANCE_K: f64 = 100.0;
@@ -55,8 +58,12 @@ pub struct Solution {
     pub weights: Vec<f64>,
     /// One Lagrange multiplier per constraint, in order: empty for simple
     /// kriging; `[μ]` for ordinary kriging, in variogram form (GSLIB's
-    /// covariance form reports −μ, D-063).
+    /// covariance form reports −μ, D-063); then one per drift term, in
+    /// `idrif` order, for the drift's frame.
     pub lagrange: Vec<f64>,
+    /// cond₂ of the system as solved (D-055): at most `1/(n·ε)` under the
+    /// default rank test.
+    pub condition: f64,
 }
 
 fn dot(a: &DVector<f64>, b: impl IntoIterator<Item = f64>) -> f64 {
@@ -96,13 +103,77 @@ pub enum Estimator {
         /// The covariance model.
         model: CovarianceModel,
     },
-    /// Ordinary kriging: an unknown constant mean (GSLIB `ktype = 1` with
-    /// no drift terms). Written in variograms, so models without a sill
-    /// work.
+    /// Ordinary kriging, an unknown constant mean, or with `drift` terms
+    /// kriging with a trend (GSLIB `ktype = 1`). Written in variograms, so
+    /// models without a sill work.
     Ordinary {
         /// The variogram model.
         model: VariogramModel,
+        /// Drift terms beyond the constant ([`Drift::NONE`] for ordinary
+        /// kriging), their frame and the rule for too few data.
+        drift: Drift,
     },
+}
+
+impl Estimator {
+    /// Ordinary kriging without drift terms.
+    #[must_use]
+    pub const fn ordinary(model: VariogramModel) -> Self {
+        Self::Ordinary {
+            model,
+            drift: Drift::NONE,
+        }
+    }
+}
+
+/// How a singular system is detected (D-055).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum SingularTest {
+    /// Singular when rcond < n·ε (unit-free).
+    #[default]
+    Rank,
+    /// GSLIB's `ktsol`: rebuild `kt3d`'s matrix (covariances, OK bordered by
+    /// `unbias = C(0)`, drift rows in its frame scaled by `resc`) and call it
+    /// singular when an elimination pivot has `|p| < 1e-11`. Needs a model
+    /// with a sill.
+    GslibPivot(GslibSystem),
+}
+
+/// What GSLIB's matrix needs beyond the model: the cell size (its drift
+/// frame) and the first search radius (its `resc`, `KT3D.FOR` lines
+/// 479–483).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GslibSystem {
+    cell_size: [f64; 3],
+    search_radius: f64,
+}
+
+impl GslibSystem {
+    /// # Errors
+    /// [`Error::InvalidInput`] unless every size and the radius are finite
+    /// and positive.
+    pub fn new(cell_size: [f64; 3], search_radius: f64) -> Result<Self> {
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        if !(cell_size.iter().all(|&s| positive(s)) && positive(search_radius)) {
+            return Err(Error::invalid(
+                "GSLIB system",
+                format!("cell size {cell_size:?} and radius {search_radius} must be positive"),
+            ));
+        }
+        Ok(Self {
+            cell_size,
+            search_radius,
+        })
+    }
+
+    /// `resc = 4·radius²/max(covmax, 1e-4)`, or `2·radius/…` when
+    /// `radius² < 1`.
+    fn resc(&self, covmax: f64) -> f64 {
+        let r = self.search_radius;
+        let radsqd = r * r;
+        let top = if radsqd < 1.0 { 2.0 * r } else { 4.0 * radsqd };
+        top / covmax.max(0.0001)
+    }
 }
 
 /// What happens to a target whose system is singular (D-056).
@@ -145,10 +216,12 @@ pub enum VarianceReport {
 
 /// The policies that apply to every estimator (D-064). The defaults fail
 /// explicitly; GSLIB's behaviour is opt-in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Policies {
     /// Singular systems (D-056).
     pub on_singular: OnSingular,
+    /// How singularity is detected (D-055).
+    pub singular_test: SingularTest,
     /// Negative variances (D-063).
     pub variance: VarianceReport,
 }
@@ -292,18 +365,24 @@ impl BlockSupport {
     }
 }
 
-/// The right-hand side's support terms: γ to the target, and γ̄(B, B).
+/// What a solve needs beyond the data and the model: the support terms
+/// (γ to the target, γ̄(B, B)) and the policies that act inside it.
 #[derive(Debug, Clone, Copy)]
-struct Terms<'a> {
+struct Setup<'a> {
     support: &'a Support,
     /// γ̄(B, B); 0 for a point.
     gamma_within: f64,
+    report: VarianceReport,
+    test: SingularTest,
 }
 
-impl Terms<'_> {
-    const POINT: Terms<'static> = Terms {
+impl Setup<'_> {
+    /// Point support with the default policies (the wrappers').
+    const POINT: Setup<'static> = Setup {
         support: &Support::Point,
         gamma_within: 0.0,
+        report: VarianceReport::Checked,
+        test: SingularTest::Rank,
     };
 
     fn gamma_to(&self, model: &VariogramModel, datum: Point3, target: Point3) -> f64 {
@@ -312,6 +391,85 @@ impl Terms<'_> {
             Support::Block(b) => b.gamma_to(model, datum, target),
         }
     }
+
+    /// The points the estimate averages: the target, or the block's
+    /// discretisation.
+    fn points(&self, target: Point3) -> Vec<Point3> {
+        match self.support {
+            Support::Point => vec![target],
+            Support::Block(b) => b.points(target).collect(),
+        }
+    }
+
+    /// Run GSLIB's pivot test on its matrix if the policy asks for it, and
+    /// say which rank rule the solve then applies.
+    fn rank(
+        &self,
+        samples: &[Sample],
+        target: Point3,
+        model: &VariogramModel,
+        drift: Option<&Drift>,
+        system: &'static str,
+    ) -> Result<Rank> {
+        match self.test {
+            SingularTest::Rank => Ok(Rank::Enforce),
+            SingularTest::GslibPivot(g) => {
+                if gslib_pivot_singular(gslib_matrix(samples, target, model, drift, g)?) {
+                    Err(Error::SingularSystem { system })
+                } else {
+                    Ok(Rank::Report)
+                }
+            }
+        }
+    }
+}
+
+/// `kt3d`'s kriging matrix (`KT3D.FOR`, lines 763–930) for GSLIB's pivot
+/// test: covariances `cmax − γ`, OK's row and column `unbias = cmax`, then
+/// each drift term at `x − xloc + 0.5·xsiz`, scaled by `resc`, in `idrif`
+/// order. `drift` is `None` for simple kriging.
+fn gslib_matrix(
+    samples: &[Sample],
+    target: Point3,
+    model: &VariogramModel,
+    drift: Option<&Drift>,
+    g: GslibSystem,
+) -> Result<DMatrix<f64>> {
+    let covmax = model.sill().ok_or_else(|| {
+        Error::invalid(
+            "singular test",
+            "GSLIB's pivot test needs a model with a sill (its PMX is not reproduced)",
+        )
+    })?;
+    let n = samples.len();
+    let terms: Vec<DriftTerm> = drift
+        .map(|d| d.basis().terms().collect())
+        .unwrap_or_default();
+    let border = usize::from(drift.is_some());
+    let size = n + border + terms.len();
+    let resc = g.resc(covmax);
+    let local: Vec<[f64; 3]> = samples
+        .iter()
+        .map(|s| drift::gslib_local(s.location(), target, g.cell_size))
+        .collect();
+    let entry = |data: usize, extra: usize| -> f64 {
+        if extra < border {
+            covmax
+        } else {
+            let (Some(t), Some(&u)) = (terms.get(extra - border), local.get(data)) else {
+                return 0.0;
+            };
+            t.eval(u) * resc
+        }
+    };
+    Ok(DMatrix::from_fn(size, size, |i, j| {
+        match (samples.get(i), samples.get(j)) {
+            (Some(p), Some(q)) => covmax - model.gamma(p.location(), q.location()),
+            (Some(_), None) => entry(i, j - n),
+            (None, Some(_)) => entry(j, i - n),
+            (None, None) => 0.0,
+        }
+    }))
 }
 
 /// A kriging configuration: an estimator with its model, and the policies
@@ -342,7 +500,7 @@ impl Kriging {
             (Support::Block(b), Estimator::Simple { model, .. }) => {
                 b.gamma_within(model.variogram())
             }
-            (Support::Block(b), Estimator::Ordinary { model }) => b.gamma_within(model),
+            (Support::Block(b), Estimator::Ordinary { model, .. }) => b.gamma_within(model),
         };
         Ok(Self {
             estimator,
@@ -371,24 +529,32 @@ impl Kriging {
     }
 
     /// Estimate `target` from `samples`, or `None` if
-    /// [`OnSingular::Unestimated`] skips its singular system.
+    /// [`OnSingular::Unestimated`] skips its singular system or
+    /// [`DriftDataRule::GslibUnestimated`] skips it for too few data.
     ///
     /// # Errors
     /// - [`Error::InvalidInput`] for ordinary kriging without samples;
     /// - [`Error::SingularSystem`] under [`OnSingular::Error`];
     /// - [`Error::NegativeVariance`] under [`VarianceReport::Checked`].
     pub fn solve(&self, samples: &[Sample], target: Point3) -> Result<Option<Solution>> {
-        let report = self.policies.variance;
-        let terms = Terms {
+        let setup = Setup {
             support: &self.support,
             gamma_within: self.gamma_within,
+            report: self.policies.variance,
+            test: self.policies.singular_test,
         };
         let solved = match &self.estimator {
             Estimator::Simple { mean, model } => {
-                simple_solution(samples, target, model, *mean, terms, report)
+                simple_solution(samples, target, model, *mean, setup)
             }
-            Estimator::Ordinary { model } => {
-                ordinary_solution(samples, target, model, terms, report)
+            Estimator::Ordinary { model, drift } => {
+                let n = samples.len();
+                if drift.data_rule() == DriftDataRule::GslibUnestimated
+                    && (1..=drift.constraints()).contains(&n)
+                {
+                    return Ok(None);
+                }
+                ordinary_solution(samples, target, model, drift, setup)
             }
         };
         self.policies.on_singular.resolve(solved)
@@ -424,14 +590,7 @@ pub fn simple_kriging_solution(
     model: &CovarianceModel,
     mean: f64,
 ) -> Result<Solution> {
-    simple_solution(
-        samples,
-        target,
-        model,
-        mean,
-        Terms::POINT,
-        VarianceReport::Checked,
-    )
+    simple_solution(samples, target, model, mean, Setup::POINT)
 }
 
 /// Simple kriging in covariances: `C(x, y) = sill − γ(x, y)`, so for a block
@@ -441,26 +600,26 @@ fn simple_solution(
     target: Point3,
     model: &CovarianceModel,
     mean: f64,
-    terms: Terms<'_>,
-    report: VarianceReport,
+    setup: Setup<'_>,
 ) -> Result<Solution> {
+    let rank = setup.rank(samples, target, model.variogram(), None, "simple")?;
     let a = symmetric_matrix(samples, |p, q| model.covariance(p.location(), q.location()));
     let sill = model.sill();
     let c = DVector::from_iterator(
         samples.len(),
         samples
             .iter()
-            .map(|s| sill - terms.gamma_to(model.variogram(), s.location(), target)),
+            .map(|s| sill - setup.gamma_to(model.variogram(), s.location(), target)),
     );
-    let solved = solve_spd(a, &c, "simple")?;
+    let solved = solve_spd(a, &c, "simple", rank)?;
     let w = solved.x;
     let variance = checked_variance(
-        (sill - terms.gamma_within) - w.dot(&c),
+        (sill - setup.gamma_within) - w.dot(&c),
         solved.cond,
         model.sill(),
         target,
         "simple",
-        report,
+        setup.report,
     )?;
     Ok(Solution {
         estimate: Estimate {
@@ -469,6 +628,7 @@ fn simple_solution(
         },
         weights: w.iter().copied().collect(),
         lagrange: Vec::new(),
+        condition: solved.cond,
     })
 }
 
@@ -500,24 +660,25 @@ pub fn ordinary_kriging_solution(
     target: Point3,
     model: &VariogramModel,
 ) -> Result<Solution> {
-    ordinary_solution(
-        samples,
-        target,
-        model,
-        Terms::POINT,
-        VarianceReport::Checked,
-    )
+    ordinary_solution(samples, target, model, &Drift::NONE, Setup::POINT)
 }
 
-/// Ordinary kriging in variograms: `Σⱼ wⱼ γᵢⱼ + μ = γ̄(xᵢ, B)`, `Σ wᵢ = 1`,
-/// variance `Σ wᵢ γ̄(xᵢ, B) + μ − γ̄(B, B)` (γ̄ is γ for a point, and
-/// γ̄(B, B) = 0).
+/// Ordinary kriging and kriging with a trend, in variograms:
+/// `Σⱼ wⱼ γᵢⱼ + Σₖ μₖ fₖ(xᵢ) = γ̄(xᵢ, B)`, `Σᵢ wᵢ fₖ(xᵢ) = f̄ₖ(B)`, variance
+/// `Σ wᵢ γ̄(xᵢ, B) + Σ μₖ f̄ₖ(B) − γ̄(B, B)`, with `f₀ = 1` and the drift
+/// terms in the drift's frame (γ̄ is γ for a point, and γ̄(B, B) = 0).
+///
+/// Every constraint column is scaled to the matrix's scale `s` (the sill,
+/// or the largest γ for a model without one): `f₀` by `s`, as GSLIB's
+/// `unbias`, and each drift term by `s / maxᵢ |fₖ(xᵢ)|`. Scaling changes the
+/// multipliers, which are scaled back, not the weights, and keeps the rank
+/// test (D-055) unit-free.
 fn ordinary_solution(
     samples: &[Sample],
     target: Point3,
     model: &VariogramModel,
-    terms: Terms<'_>,
-    report: VarianceReport,
+    drift: &Drift,
+    setup: Setup<'_>,
 ) -> Result<Solution> {
     if samples.is_empty() {
         return Err(Error::invalid(
@@ -525,38 +686,82 @@ fn ordinary_solution(
             "ordinary kriging needs at least one sample",
         ));
     }
+    let system = if drift.basis().is_empty() {
+        "ordinary"
+    } else {
+        "trend"
+    };
+    let rank = setup.rank(samples, target, model, Some(drift), system)?;
     let n = samples.len();
     let rhs_gamma: Vec<f64> = samples
         .iter()
-        .map(|s| terms.gamma_to(model, s.location(), target))
+        .map(|s| setup.gamma_to(model, s.location(), target))
         .collect();
     let gamma = symmetric_matrix(samples, |p, q| model.gamma(p.location(), q.location()));
-    // The border holds the model's scale rather than 1, as GSLIB's `unbias`
-    // does, so the rank test (D-055) does not depend on the data's units.
-    // It rescales μ, not the weights.
     let scale = model
         .sill()
         .unwrap_or_else(|| gamma.iter().chain(&rhs_gamma).copied().fold(0.0, f64::max));
     let border = if scale > 0.0 { scale } else { 1.0 };
-    // [Γ s; sᵀ 0]: the variogram matrix bordered by the unbiasedness constraint.
-    let mut a = gamma.resize(n + 1, n + 1, border);
-    if let Some(corner) = a.get_mut((n, n)) {
-        *corner = 0.0;
+    // Constraint columns: f₀ = 1, then each term at the data, with the
+    // right-hand side its mean over the support's points.
+    let points = setup.points(target);
+    let mut columns: Vec<(Vec<f64>, f64)> = vec![(vec![1.0; n], 1.0)];
+    for term in drift.basis().terms() {
+        let at_data: Vec<f64> = samples
+            .iter()
+            .map(|s| term.eval(drift.frame_coordinates(s.location(), target)))
+            .collect();
+        let at_support = points
+            .iter()
+            .map(|&p| term.eval(drift.frame_coordinates(p, target)))
+            .sum::<f64>()
+            / to_f64(points.len());
+        columns.push((at_data, at_support));
     }
-    let b = DVector::from_iterator(
-        n + 1,
-        rhs_gamma.iter().copied().chain(std::iter::once(border)),
-    );
-    let solved = solve_general(a, &b, "ordinary")?;
+    let factors: Vec<f64> = columns
+        .iter()
+        .map(|(col, _)| {
+            let max = col.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+            if max.is_finite() && max > 0.0 {
+                border / max
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let m = columns.len();
+    let mut a = gamma.resize(n + m, n + m, 0.0);
+    for (k, ((col, _), &f)) in columns.iter().zip(&factors).enumerate() {
+        for (i, v) in col.iter().enumerate() {
+            if let Some(e) = a.get_mut((i, n + k)) {
+                *e = v * f;
+            }
+            if let Some(e) = a.get_mut((n + k, i)) {
+                *e = v * f;
+            }
+        }
+    }
+    let rhs: Vec<f64> = rhs_gamma
+        .iter()
+        .copied()
+        .chain(columns.iter().zip(&factors).map(|((_, r), f)| r * f))
+        .collect();
+    let b = DVector::from_column_slice(&rhs);
+    let solved = solve_general(a, &b, system, rank)?;
     let weights = solved.x.rows(0, n).into_owned();
-    let mu = border * solved.x.iter().skip(n).sum::<f64>();
+    let multipliers: Vec<f64> = solved.x.iter().skip(n).copied().collect();
+    let constraint_term: f64 = multipliers
+        .iter()
+        .zip(rhs.iter().skip(n))
+        .map(|(u, r)| u * r)
+        .sum();
     let variance = checked_variance(
-        dot(&weights, rhs_gamma) + mu - terms.gamma_within,
+        dot(&weights, rhs_gamma) + constraint_term - setup.gamma_within,
         solved.cond,
         border,
         target,
-        "ordinary",
-        report,
+        system,
+        setup.report,
     )?;
     Ok(Solution {
         estimate: Estimate {
@@ -564,7 +769,12 @@ fn ordinary_solution(
             variance,
         },
         weights: weights.iter().copied().collect(),
-        lagrange: vec![mu],
+        lagrange: multipliers
+            .iter()
+            .zip(&factors)
+            .map(|(u, f)| u * f)
+            .collect(),
+        condition: solved.cond,
     })
 }
 
@@ -628,7 +838,7 @@ pub fn simple_cokriging(
         all.iter()
             .map(|&(v, s)| cov(Var::Primary, v).covariance(s.location(), target)),
     );
-    let solved = solve_spd(a, &c, "cokriging")?;
+    let solved = solve_spd(a, &c, "cokriging", Rank::Enforce)?;
     let w = solved.x;
     let variance = checked_variance(
         model.primary.sill() - w.dot(&c),
@@ -1027,12 +1237,7 @@ mod tests {
                 Policies::default(),
             )
             .unwrap(),
-            Kriging::new(
-                Estimator::Ordinary { model: m },
-                support.clone(),
-                Policies::default(),
-            )
-            .unwrap(),
+            Kriging::new(Estimator::ordinary(m), support.clone(), Policies::default()).unwrap(),
         ]
     }
 
@@ -1169,5 +1374,245 @@ mod tests {
             bg.gamma_to(&model, far, target),
             bm.gamma_to(&model, far, target)
         );
+    }
+
+    /// Ten scattered 2-D data: enough for the full 2-D quadratic drift.
+    fn data_many() -> Vec<Sample> {
+        (0..10_u32)
+            .map(|i| {
+                let f = f64::from(i);
+                let (x, y) = (
+                    (f * 0.618_034).fract() * 13.0,
+                    (f * 0.414_214).fract() * 11.0,
+                );
+                Sample::new(Point3::new(x, y, 0.0), 0.1f64.mul_add(y, (0.3 * x).sin())).unwrap()
+            })
+            .collect()
+    }
+
+    fn trend(terms: &[DriftTerm], frame: DriftFrame, rule: DriftDataRule) -> Kriging {
+        Kriging::new(
+            Estimator::Ordinary {
+                model: nugget_model(),
+                drift: Drift::new(DriftBasis::new(terms), frame, rule).unwrap(),
+            },
+            Support::Point,
+            Policies::default(),
+        )
+        .unwrap()
+    }
+
+    /// K5 (D-056): OK with one datum: weight 1 and variance 2γ(h) under
+    /// `Solve`; unestimated under GSLIB's rule.
+    #[test]
+    fn ok_single_datum_follows_the_data_rule() {
+        let d = [Sample::new(Point3::new(1.0, 2.0, 0.0), 3.5).unwrap()];
+        let t = Point3::new(4.0, 6.0, 0.0);
+        let solve = trend(&[], DriftFrame::Centred, DriftDataRule::Solve);
+        let sol = solve.solve(&d, t).unwrap().unwrap();
+        assert_abs_diff_eq!(sol.weights[0], 1.0, epsilon = 1e-14);
+        let g = nugget_model().gamma(d[0].location(), t);
+        assert_abs_diff_eq!(sol.estimate.variance, 2.0 * g, epsilon = 1e-13);
+        let gslib = trend(&[], DriftFrame::Centred, DriftDataRule::GslibUnestimated);
+        assert_eq!(gslib.solve(&d, t).unwrap(), None);
+        assert!(gslib.solve(&data_2d(), t).unwrap().is_some(), "enough data");
+    }
+
+    /// K6 (D-056): linear drift in x and y (3 constraints) with exactly 3
+    /// non-collinear data: the constraints alone fix the weights.
+    #[test]
+    fn kt_with_as_many_data_as_constraints() {
+        use DriftTerm::{X, Y};
+        let d = &data_2d()[..3];
+        let t = Point3::new(5.0, 4.0, 0.0);
+        let sol = trend(&[X, Y], DriftFrame::Centred, DriftDataRule::Solve)
+            .solve(d, t)
+            .unwrap()
+            .unwrap();
+        let sum = |f: &dyn Fn(Point3) -> f64| -> f64 {
+            sol.weights
+                .iter()
+                .zip(d)
+                .map(|(w, s)| w * f(s.location()))
+                .sum()
+        };
+        assert_abs_diff_eq!(sum(&|_| 1.0), 1.0, epsilon = 1e-12);
+        assert_abs_diff_eq!(sum(&|p| p.x), t.x, epsilon = 1e-11);
+        assert_abs_diff_eq!(sum(&|p| p.y), t.y, epsilon = 1e-11);
+        assert_eq!(sol.lagrange.len(), 3);
+        let gslib = trend(
+            &[X, Y],
+            DriftFrame::Centred,
+            DriftDataRule::GslibUnestimated,
+        );
+        assert_eq!(gslib.solve(d, t).unwrap(), None);
+    }
+
+    /// K13 (D-058): the weights reproduce every drift term at the target, and
+    /// the block's mean of each term for a block.
+    #[test]
+    fn kt_weights_satisfy_the_drift_constraints() {
+        use DriftTerm::{X, Xx, Xy, Y, Yy};
+        let d = data_many();
+        let t = Point3::new(6.5, 5.5, 0.0);
+        let terms = [X, Y, Xx, Yy, Xy];
+        let point = trend(&terms, DriftFrame::Centred, DriftDataRule::Solve)
+            .solve(&d, t)
+            .unwrap()
+            .unwrap();
+        for term in terms {
+            let at = |p: Point3| term.eval([p.x - t.x, p.y - t.y, p.z - t.z]);
+            let reproduced: f64 = point
+                .weights
+                .iter()
+                .zip(&d)
+                .map(|(w, s)| w * at(s.location()))
+                .sum();
+            assert_abs_diff_eq!(reproduced, at(t), epsilon = 1e-9);
+        }
+        let b =
+            BlockSupport::new([4.0, 4.0, 1.0], counts([2, 2, 1]), BlockCoincidence::Model).unwrap();
+        let blk = Kriging::new(
+            Estimator::Ordinary {
+                model: nugget_model(),
+                drift: Drift::new(
+                    DriftBasis::new(&terms),
+                    DriftFrame::Centred,
+                    DriftDataRule::Solve,
+                )
+                .unwrap(),
+            },
+            Support::Block(b.clone()),
+            Policies::default(),
+        )
+        .unwrap()
+        .solve(&d, t)
+        .unwrap()
+        .unwrap();
+        for term in terms {
+            let at = |p: Point3| term.eval([p.x - t.x, p.y - t.y, p.z - t.z]);
+            let reproduced: f64 = blk
+                .weights
+                .iter()
+                .zip(&d)
+                .map(|(w, s)| w * at(s.location()))
+                .sum();
+            let mean = b.points(t).map(at).sum::<f64>() / 4.0;
+            assert_abs_diff_eq!(reproduced, mean, epsilon = 1e-9);
+        }
+    }
+
+    /// D-058: for a closed basis GSLIB's frame gives the same weights.
+    #[test]
+    fn closed_basis_weights_do_not_depend_on_the_frame() {
+        use DriftTerm::{X, Xx, Y};
+        let d = data_many();
+        let t = Point3::new(6.5, 5.5, 0.0);
+        let gslib = DriftFrame::GslibLocal {
+            cell_size: [3.0, 2.0, 1.0],
+        };
+        let centred = trend(&[X, Y, Xx], DriftFrame::Centred, DriftDataRule::Solve).solve(&d, t);
+        let local = trend(&[X, Y, Xx], gslib, DriftDataRule::Solve).solve(&d, t);
+        let (centred, local) = (centred.unwrap().unwrap(), local.unwrap().unwrap());
+        for (wa, wb) in centred.weights.iter().zip(&local.weights) {
+            assert_abs_diff_eq!(wa, wb, epsilon = 1e-11);
+        }
+        assert_abs_diff_eq!(
+            centred.estimate.variance,
+            local.estimate.variance,
+            epsilon = 1e-11
+        );
+        // An incomplete basis does depend on it, which is why only GSLIB's
+        // frame accepts one.
+        let one = trend(&[Xx], gslib, DriftDataRule::Solve)
+            .solve(&d, t)
+            .unwrap()
+            .unwrap();
+        let other = DriftFrame::GslibLocal {
+            cell_size: [9.0, 2.0, 1.0],
+        };
+        let two = trend(&[Xx], other, DriftDataRule::Solve)
+            .solve(&d, t)
+            .unwrap()
+            .unwrap();
+        assert!(
+            (one.estimate.value - two.estimate.value).abs() > 1e-6,
+            "frame-dependent"
+        );
+    }
+
+    /// K2/K3 (D-055): GSLIB's absolute pivot test calls a tiny-unit system
+    /// singular; the rank test solves it.
+    #[test]
+    fn gslib_pivot_test_depends_on_units() {
+        let tiny = VariogramModel::new(
+            1e-13,
+            vec![Structure::isotropic(Kind::Spherical, 9e-13, 20.0).unwrap()],
+        )
+        .unwrap();
+        let d = data_2d();
+        let t = Point3::new(6.0, 6.0, 0.0);
+        let with = |test| {
+            Kriging::new(
+                Estimator::ordinary(tiny.clone()),
+                Support::Point,
+                Policies {
+                    singular_test: test,
+                    ..Policies::default()
+                },
+            )
+            .unwrap()
+            .solve(&d, t)
+        };
+        assert!(
+            with(SingularTest::Rank).unwrap().is_some(),
+            "rank test solves it"
+        );
+        let gslib = SingularTest::GslibPivot(GslibSystem::new([1.0; 3], 40.0).unwrap());
+        assert!(
+            matches!(with(gslib), Err(Error::SingularSystem { .. })),
+            "absolute pivots below 1e-11"
+        );
+        // At unit scale both accept it.
+        let unit = Kriging::new(
+            Estimator::ordinary(nugget_model()),
+            Support::Point,
+            Policies {
+                singular_test: gslib,
+                ..Policies::default()
+            },
+        )
+        .unwrap();
+        assert!(unit.solve(&d, t).unwrap().is_some(), "unit scale");
+        assert!(GslibSystem::new([1.0, 0.0, 1.0], 1.0).is_err(), "zero cell");
+    }
+
+    proptest! {
+        /// K12 (D-058): shifting every coordinate leaves the weights of a
+        /// closed basis unchanged (centred frame).
+        #[test]
+        fn kt_is_translation_invariant(
+            shift in prop::array::uniform3(-1e6..1e6_f64),
+            quadratic in any::<bool>(),
+        ) {
+            use DriftTerm::{X, Xx, Xy, Y, Yy};
+            let terms: &[DriftTerm] = if quadratic { &[X, Y, Xx, Yy, Xy] } else { &[X, Y] };
+            let k = trend(terms, DriftFrame::Centred, DriftDataRule::Solve);
+            let d = data_many();
+            let t = Point3::new(6.5, 5.5, 0.0);
+            let moved: Vec<Sample> = d
+                .iter()
+                .map(|s| {
+                    let l = s.location();
+                    Sample::new(Point3::new(l.x + shift[0], l.y + shift[1], l.z + shift[2]), s.value()).unwrap()
+                })
+                .collect();
+            let tm = Point3::new(t.x + shift[0], t.y + shift[1], t.z + shift[2]);
+            let a = k.solve(&d, t).unwrap().unwrap();
+            let b = k.solve(&moved, tm).unwrap().unwrap();
+            for (wa, wb) in a.weights.iter().zip(&b.weights) {
+                prop_assert!((wa - wb).abs() <= 1e-6, "{} vs {}", wa, wb);
+            }
+        }
     }
 }

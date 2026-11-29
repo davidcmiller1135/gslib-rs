@@ -11,8 +11,9 @@
 //!
 //! Generated so far (search spec step 3, harness step 7, kt3d spec step 3):
 //! grid estimation (`koption = 0`) by simple or ordinary point or block
-//! kriging (`nxdis nydis nzdis`, `MAXDIS = 64` points), no drift, with the
-//! debug file at level 2 (F-014, D-027).
+//! kriging (`nxdis nydis nzdis`, `MAXDIS = 64` points), with polynomial drift
+//! terms for ordinary kriging (`idrif`; kt3d spec step 4), and the debug file
+//! at level 2 (F-014, D-027).
 
 use std::fmt::Write as _;
 
@@ -80,17 +81,30 @@ pub struct Params {
     /// `skmean` (used by simple kriging only).
     #[serde(default)]
     pub sk_mean: f64,
+    /// Drift terms (`idrif`), by name: `x y z xx yy zz xy xz yz`; ordinary
+    /// kriging only (`kt3d` zeroes them for simple kriging, lines 508–512).
+    #[serde(default)]
+    pub drift_terms: Vec<String>,
     /// Nugget effect `c0`.
     pub nugget: f64,
     /// Nested structures (at least one, as `kt3d` requires).
     pub structures: Vec<Structure>,
 }
 
+/// The drift terms' names, in `idrif` order.
+pub const DRIFT_TERMS: [&str; 9] = ["x", "y", "z", "xx", "yy", "zz", "xy", "xz", "yz"];
+
 const fn point_support() -> [u32; 3] {
     [1, 1, 1]
 }
 
 impl Params {
+    /// The nine `idrif` flags.
+    #[must_use]
+    pub fn drift_flags(&self) -> [bool; 9] {
+        DRIFT_TERMS.map(|name| self.drift_terms.iter().any(|t| t == name))
+    }
+
     /// Whether `kt3d` kriges points (`nxdis·nydis·nzdis = 1`).
     #[must_use]
     pub fn is_point(&self) -> bool {
@@ -134,6 +148,16 @@ impl Params {
                 "discretisation needs at least 1 point per axis and at most \
                  {MAX_DISCRETISATION} in all (kt3d clamps 0 to 1)"
             ));
+        }
+        if let Some(t) = self
+            .drift_terms
+            .iter()
+            .find(|t| !DRIFT_TERMS.contains(&t.as_str()))
+        {
+            return Err(format!("unknown drift term {t:?}; use {DRIFT_TERMS:?}"));
+        }
+        if !self.drift_terms.is_empty() && self.kriging == Kriging::Simple {
+            return Err("drift terms need ordinary kriging (kt3d ignores them for SK)".to_owned());
         }
         if self.max_data == 0 || self.max_data > MAX_DATA || self.min_data > self.max_data {
             return Err(format!(
@@ -228,7 +252,15 @@ impl Params {
             "{ktype} {:?}   \\0=SK,1=OK,2=non-st SK,3=exdrift",
             self.sk_mean
         ));
-        line("0 0 0 0 0 0 0 0 0   \\drift: x,y,z,xx,yy,zz,xy,xz,zy".to_owned());
+        let flags: Vec<&str> = self
+            .drift_flags()
+            .iter()
+            .map(|&on| if on { "1" } else { "0" })
+            .collect();
+        line(format!(
+            "{}   \\drift: x,y,z,xx,yy,zz,xy,xz,zy",
+            flags.join(" ")
+        ));
         line("0   \\0, variable; 1, estimate trend".to_owned());
         line("none.dat   \\gridded file with drift/mean".to_owned());
         line("4   \\column number in gridded file".to_owned());
@@ -326,6 +358,30 @@ structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50
         assert!(bad_d("[0, 1, 1]"), "zero points");
         assert!(bad_d("[5, 5, 3]"), "MAXDIS");
         assert!(!bad_d("[4, 4, 4]"), "64 points");
+    }
+
+    #[test]
+    fn drift_line() {
+        let text = format!("{PARAMS}drift_terms = [\"xy\", \"x\", \"y\"]\n");
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        let par = p.to_par();
+        assert!(
+            par.lines()
+                .nth(22)
+                .unwrap()
+                .starts_with("1 1 0 0 0 0 1 0 0 "),
+            "{par}"
+        );
+        let bad = |t: &str| Params::from_table(&t.parse().unwrap()).is_err();
+        assert!(
+            bad(&format!("{PARAMS}drift_terms = [\"w\"]\n")),
+            "unknown term"
+        );
+        let sk = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"simple\"");
+        assert!(
+            bad(&format!("{sk}drift_terms = [\"x\"]\n")),
+            "drift with SK"
+        );
     }
 
     #[test]
