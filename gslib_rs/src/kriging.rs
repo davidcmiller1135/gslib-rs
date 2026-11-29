@@ -1587,6 +1587,73 @@ mod tests {
         assert!(GslibSystem::new([1.0, 0.0, 1.0], 1.0).is_err(), "zero cell");
     }
 
+    /// The multipliers are reported in the drift's own units: with them
+    /// the data rows of the system hold, `Σⱼ γᵢⱼ wⱼ + μ₀ + Σₖ μₖ fₖ(xᵢ) = γᵢ₀`.
+    #[test]
+    fn kt_multipliers_satisfy_the_system() {
+        use DriftTerm::{X, Xx, Xy, Y, Yy};
+        let data = data_many();
+        let target = Point3::new(6.5, 5.5, 0.0);
+        let terms = [X, Y, Xx, Yy, Xy];
+        let model = nugget_model();
+        let sol = trend(&terms, DriftFrame::Centred, DriftDataRule::Solve)
+            .solve(&data, target)
+            .unwrap()
+            .unwrap();
+        assert_eq!(sol.lagrange.len(), 1 + terms.len());
+        for xi in &data {
+            let loc = xi.location();
+            let gw: f64 = data
+                .iter()
+                .zip(&sol.weights)
+                .map(|(xj, w)| model.gamma(loc, xj.location()) * w)
+                .sum();
+            let f = [loc.x - target.x, loc.y - target.y, loc.z - target.z];
+            let drift: f64 = std::iter::once(1.0)
+                .chain(terms.iter().map(|term| term.eval(f)))
+                .zip(&sol.lagrange)
+                .map(|(v, mu)| v * mu)
+                .sum();
+            assert_abs_diff_eq!(gw + drift, model.gamma(loc, target), epsilon = 1e-10);
+        }
+    }
+
+    /// GSLIB's matrix for the pivot test: covariances, `unbias = C(0)`, and
+    /// drift rows at `x − xloc + xsiz/2` scaled by `resc = 4·radius²/C(0)`
+    /// (`KT3D.FOR` lines 479–483, 691–693, 816–918).
+    #[test]
+    fn gslib_matrix_reproduces_kt3d() {
+        use DriftTerm::{X, Xy};
+        let data = &data_2d()[..3];
+        let target = Point3::new(6.0, 6.0, 0.0);
+        let model = nugget_model();
+        let drift = Drift::new(
+            DriftBasis::new(&[X, Xy]),
+            DriftFrame::GslibLocal {
+                cell_size: [2.0, 4.0, 1.0],
+            },
+            DriftDataRule::Solve,
+        )
+        .unwrap();
+        let system = GslibSystem::new([2.0, 4.0, 1.0], 10.0).unwrap();
+        let matrix = gslib_matrix(data, target, &model, Some(&drift), system).unwrap();
+        assert_eq!(matrix.shape(), (6, 6));
+        let resc = 4.0 * 100.0 / 1.0;
+        for (i, s) in data.iter().enumerate() {
+            let loc = s.location();
+            let (x, y) = (loc.x - target.x + 1.0, loc.y - target.y + 2.0);
+            assert_abs_diff_eq!(matrix[(i, 3)], 1.0, epsilon = 1e-15);
+            assert_abs_diff_eq!(matrix[(i, 4)], x * resc, epsilon = 1e-9);
+            assert_abs_diff_eq!(matrix[(5, i)], x * y * resc, epsilon = 1e-9);
+            assert_abs_diff_eq!(matrix[(i, i)], 1.0, epsilon = 1e-15);
+        }
+        assert_abs_diff_eq!(matrix[(4, 5)], 0.0);
+        // A radius below 1 takes kt3d's other branch: 2·radius/C(0).
+        let small = GslibSystem::new([2.0, 4.0, 1.0], 0.5).unwrap();
+        assert_abs_diff_eq!(small.resc(1.0), 1.0);
+        assert_abs_diff_eq!(system.resc(1e-9), 400.0 / 1e-4);
+    }
+
     proptest! {
         /// K12 (D-058): shifting every coordinate leaves the weights of a
         /// closed basis unchanged (centred frame).
