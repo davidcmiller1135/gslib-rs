@@ -654,8 +654,8 @@ mod kt3d {
             });
         }
         println!(
-            "{name}: {singular} singular for GSLIB ({singular_both} also for gslib-rs), \
-             {few_for_drift} with 2 <= na <= mdt"
+            "{name}: {singular} singular for GSLIB's pivot test ({singular_both} also for \
+             gslib-rs's rank test), {few_for_drift} with 2 <= na <= mdt"
         );
         if !s.p.is_point() {
             println!(
