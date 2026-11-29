@@ -2455,3 +2455,35 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
 - Consequences: a ROADMAP §2 row. Under SK, the trend is the known mean,
   with variance 0 (GSLIB: `cbb`). Under OK, the trend is the GLS mean of
   the neighbourhood.
+
+## D-062: Cross-validation and jackknife
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: GSLIB drops every datum within L1 distance `< 1e-6` (raw units)
+  of a cross-validation target (`kt3d`, lines 685–688), and takes targets
+  from the data or jackknife file re-read without trimming (lines
+  643–653); the error is UNEST only for a true value exactly `−999` (line
+  1019); the screen-only summary adds `|err|` even when `err = UNEST`
+  (lines 1022–1023, printed at 1077). What does gslib-rs do?
+- Options: (A) leave one out by row, targets from extracted rows; (B) leave
+  a location out by `cova3`'s coincidence rule; (C) GSLIB's rule by default.
+- Decision: **A.**
+  - Cross-validation excludes only the target's own row from its search.
+    Targets are the data rows that survive extraction (D-018 to D-023).
+  - Jackknife targets are every row of the jackknife file; a missing true
+    value gives `error: None` (the estimate is still made).
+  - Each result: location, true value, estimate, variance,
+    `error = estimate − true` (`None` if either is missing).
+  - The summary (count, mean error, mean absolute error, mean squared
+    error) uses only targets with both an estimate and a true value.
+  - Legacy `CrossValidationExclusion::GslibCoincident`: drop every datum
+    within L1 `< 1e-6`. GSLIB's untrimmed target rows are reproduced by
+    the fixture adapter only (they are an I/O artefact, not a policy).
+- Rationale: leave-one-out is the textbook definition and has no
+  unit-dependent threshold; GSLIB's is a raw-unit coercion, so it is opt-in
+  (`AGENTS.md`, *Legacy behaviour*; as D-057). Targets from extracted rows
+  keep missing values as `Option` (*Missing values*). B stays available as a
+  later named option (`LeaveLocationOut`).
+- Consequences: with duplicate locations, the default keeps the duplicate
+  in the search, so its error is near zero; fixtures on `ties.dat` check
+  the legacy path. The summary defect is fixed, with a regression test.

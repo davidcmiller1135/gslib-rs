@@ -103,6 +103,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-059 | LVM SK residuals | `m(x₀) + Σ wᵢ(z(xᵢ) − m(xᵢ))`, data means from a column | `LocalMeanResiduals::GslibTargetMean`: `m(x₀) + Σ wᵢ(z(xᵢ) − m(x₀))` |
 | D-060 | Missing mean / external drift | error at targets and at data | `OnMissingSecondary::Unestimated` at targets; data always an error (as GSLIB) |
 | D-061 | Trend estimation | GSLIB's trend estimate; variance `wᵀCw` | `TrendVariance::Gslib`: `cbb + wᵀCw` |
+| D-062 | Cross-validation | leave one out by row; targets from extracted rows; summary over known errors only | `CrossValidationExclusion::GslibCoincident` (L1 < 1e-6) |
 
 ## Acceptance criteria
 
@@ -167,3 +168,13 @@ built from the kriging weights (negative `koption`). It belongs to the
   (1e-12 relative) and is ≥ −1e-12·C(0). Under OK the weights are the GLS
   mean's. Under `TrendVariance::Gslib` the estimate and variance match a
   `kt3d` fixture with `itrend = 1`.
+- **K17 (D-062).** Cross-validation on data with no duplicate locations:
+  default and legacy exclusion agree, and match a `koption = 1` fixture
+  within D-035's bound (estimate, variance, error).
+- **K18 (D-062).** On `ties.dat`: under the default, a duplicated location's
+  other datum stays in the search; under `GslibCoincident` it is dropped,
+  matching a fixture.
+- **K19 (D-062).** A jackknife fixture (`koption = 2`) with a separate file,
+  one of whose true values is missing: the estimate is made, `error` is
+  `None`, and the summary leaves it out (regression test for the summary
+  defect).
