@@ -2487,3 +2487,30 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
 - Consequences: with duplicate locations, the default keeps the duplicate
   in the search, so its error is near zero; fixtures on `ties.dat` check
   the legacy path. The summary defect is fixed, with a regression test.
+
+## D-063: Kriging variances are not clamped; a clearly negative one is an error
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: `Estimate::variance` is clamped to ≥ 0 (`kriging.rs`,
+  `.max(0.0)` in `simple_kriging_solution` and
+  `ordinary_kriging_solution`); GSLIB does not clamp (`estv = cbb − Σ
+  sⱼrⱼ`, `kt3d` lines 976–978). Keep the clamp?
+- Options: (A) no clamp; below `−τ·C(0)` is `Error::NegativeVariance`,
+  with τ from D-035's bound, and a legacy pass-through; (B) keep the clamp
+  as a documented divergence; (C) no clamp and no check.
+- Decision: **A.**
+  - The variance is reported as computed. If it is below
+    `−100·cond(A)·ε·C(0)` (D-035's bound with its variance scale), the
+    result is `Error::NegativeVariance` naming the target (for models
+    without a sill, the scale is the largest `γ` in the system).
+  - Legacy `VarianceReport::Raw`: any value passes, as GSLIB.
+  - `Solution::lagrange` becomes `Vec<f64>`: one multiplier per constraint,
+    in order (OK, the drift terms in `idrif` order, external drift), in
+    gslib-rs's frame; the harness converts to GSLIB's scaled values.
+- Rationale: the clamp is a silent coercion that hides non-positive-definite
+  models and near-singular systems (`AGENTS.md`, *Explicit failures*);
+  rounding noise passes within the bound D-035 already justifies.
+- Consequences: changes the public `simple_kriging`, `ordinary_kriging` and
+  `simple_cokriging` docs and behaviour (cokriging too: an inconsistent
+  cross model is exactly the case the clamp hid). Regression test: a case
+  that the clamp turned into 0 now errors.

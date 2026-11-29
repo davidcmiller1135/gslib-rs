@@ -104,6 +104,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-060 | Missing mean / external drift | error at targets and at data | `OnMissingSecondary::Unestimated` at targets; data always an error (as GSLIB) |
 | D-061 | Trend estimation | GSLIB's trend estimate; variance `wᵀCw` | `TrendVariance::Gslib`: `cbb + wᵀCw` |
 | D-062 | Cross-validation | leave one out by row; targets from extracted rows; summary over known errors only | `CrossValidationExclusion::GslibCoincident` (L1 < 1e-6) |
+| D-063 | Variance | not clamped; below `−100·cond(A)·ε·C(0)` is `Error::NegativeVariance`; `lagrange: Vec<f64>` | `VarianceReport::Raw` |
 
 ## Acceptance criteria
 
@@ -178,3 +179,8 @@ built from the kriging weights (negative `koption`). It belongs to the
   one of whose true values is missing: the estimate is made, `error` is
   `None`, and the summary leaves it out (regression test for the summary
   defect).
+- **K20 (D-063).** A constructed non-positive-definite case (an invalid
+  cokriging cross model) whose clamped variance was 0: now
+  `Error::NegativeVariance`; under `VarianceReport::Raw` the raw value is
+  returned. Every existing `kt3d` fixture still passes unclamped (its small
+  negative variances, if any, lie within the bound).
