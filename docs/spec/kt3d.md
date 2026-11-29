@@ -100,6 +100,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-056 | Unsolvable / too few for the drift | `OnSingular::Error`; `DriftDataRule::Solve` | `OnSingular::Unestimated`; `DriftDataRule::GslibUnestimated` (`1 ≤ na ≤ mdt` → UNEST) |
 | D-057 | Block support | `Support::Block` (≥ 1 point per axis, no limit); nugget removed where a datum coincides with a point by `cova3`'s rule | `BlockCoincidence::Gslib` (squared raw distance < 1e-6) |
 | D-058 | Drift frame | translation-closed bases only, in a centred, radius-scaled frame; otherwise `Error::InvalidInput` | `DriftFrame::GslibLocal`: any basis, GSLIB's per-target lower-left frame and `resc` |
+| D-059 | LVM SK residuals | `m(x₀) + Σ wᵢ(z(xᵢ) − m(xᵢ))`, data means from a column | `LocalMeanResiduals::GslibTargetMean`: `m(x₀) + Σ wᵢ(z(xᵢ) − m(x₀))` |
 
 ## Acceptance criteria
 
@@ -148,3 +149,8 @@ built from the kriging weights (negative `koption`). It belongs to the
 - **K13 (D-058).** KT parity: `kt3d` fixtures with linear drift (x, y) and with
   the full 2-D quadratic (x, y, xx, yy, xy) agree within D-035's bound; the
   weights satisfy every drift constraint to 1e-10 relative.
+- **K14 (D-059).** Given a mean that varies across the neighbourhood, the
+  estimate equals `m(x₀) + Σ wᵢ(z(xᵢ) − m(xᵢ))` with the SK weights (hand
+  check), and differs from GSLIB's formula; under
+  `LocalMeanResiduals::GslibTargetMean` it matches a `ktype = 2` fixture.
+  With a constant mean both equal SK with that mean (to 1e-12 relative).

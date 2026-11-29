@@ -2372,3 +2372,29 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
   the common case, lose nothing.
 - Consequences: the compatibility mode (PLAN D5) selects
   `DriftFrame::GslibLocal`, so any GSLIB parameter file still runs.
+
+## D-059: Simple kriging with a locally varying mean uses each datum's mean
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: GSLIB's `ktype = 2` computes `m(x₀) + Σ wᵢ (z(xᵢ) − m(x₀))`: it
+  sets `skmean = extest` (the target's mean) and subtracts it from every
+  datum (`kt3d`, lines 975–986); the data's own means are never read
+  (`readparm`, lines 304–313, reads `ve` only for `ktype = 3`). Reproduce
+  or correct?
+- Options: (A) correct, with each datum's mean from a data column and the
+  target's from the gridded (or jackknife) file; GSLIB's formula as a
+  legacy policy; (B) correct, with data means looked up from the gridded
+  mean at each datum's cell; (C) reproduce GSLIB.
+- Decision: **A.** `est = m(x₀) + Σ wᵢ (z(xᵢ) − m(xᵢ))`, variance as SK.
+  - Data means: a data column (GSLIB's `iextv` column).
+  - Target means: the gridded file's column (`iextve`), or the jackknife
+    file's column in cross-validation (`iextvj`), as GSLIB.
+  - Legacy `LocalMeanResiduals::GslibTargetMean`: GSLIB's formula; it needs
+    no data-mean column.
+- Rationale: the two formulas agree only for a mean that is constant over
+  the neighbourhood, so GSLIB's is a defect (`AGENTS.md`, *Do not treat
+  legacy agreement as proof of correctness*). A column is explicit; B would
+  need a new cell-lookup convention and a rule for data outside the grid
+  (GSLIB's `getindx` clamps, which was rejected for `sgsim`).
+- Consequences: a new ROADMAP §2 row; a regression test where the mean
+  varies across the neighbourhood and the two formulas differ.
