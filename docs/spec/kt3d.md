@@ -1,7 +1,7 @@
 # Spec: kt3d completeness (block kriging, drift, cross-validation)
 
-Status: **in progress** (grill session, 2026-11-28). Decisions start at
-D-054 in `decisions.md`. GSLIB facts are read from
+Status: **specified, not implemented** (grill session, 2026-11-28/29;
+decisions D-054 to D-065 in `decisions.md`). GSLIB facts are read from
 `vendor/gslib-2.0/src/KT3D/KT3D.FOR` (`readparm`, `kt3d`),
 `KT3D.INC` and `vendor/gslib-2.0/src/GSLIB/KTSOL.FOR`, cited by line.
 
@@ -79,13 +79,16 @@ built from the kriging weights (negative `koption`). It belongs to the
   the target outside `[tmin, tmax)` (lines 659–667, read at 657–663).
 - **One datum, `mdt = 0`** (lines 722–757): `est = v₁` and
   `estv = cbb − 2·cb + C(0)` (F-014).
-- **Flagged from the source, to be decided below:**
+- **Defects and coercions flagged from the source** (decided in D-059,
+  D-061, D-062; the stale read below needs no policy):
   - LVM SK (`ktype = 2`) uses the target's mean for every datum's residual:
     `skmean = extest`, then `vra(j) − skmean` (lines 975–986); the data's
     local means are never read (`readparm`, lines 304–313, reads `ve` only
     for `ktype = 3`).
   - With `ndmin = 0`, SK and no data found, the one-datum branch reads a
-    stale `xa(1)` (lines 707–757).
+    stale `xa(1)` (lines 707–757). gslib-rs's SK with no data returns the
+    mean and the sill (`simple_kriging`); GSLIB's value is undefined, so
+    there is no legacy policy and fixtures keep `ndmin ≥ 1`.
   - Cross-validation drops every datum within L1 distance `1e-6` of the
     target, not only the datum itself (lines 685–688).
   - `itrend = 1` zeroes the data rows of the right-hand side (lines
@@ -106,6 +109,28 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-062 | Cross-validation | leave one out by row; targets from extracted rows; summary over known errors only | `CrossValidationExclusion::GslibCoincident` (L1 < 1e-6) |
 | D-063 | Variance | not clamped; below `−100·cond(A)·ε·C(0)` is `Error::NegativeVariance`; `lagrange: Vec<f64>` | `VarianceReport::Raw` |
 | D-064 | API | `Kriging { estimator, support, quantity, policies }`, built valid, policies placed by type where they apply; `kriging::kt3d` drivers | (n/a) |
+| D-065 | CLI | `krige points|grid|cross-validate|jackknife`; full-precision GSLIB files | `--gslib-compat` |
+
+## Notes for implementers
+
+- **GSLIB's 1×1×1 is point kriging.** `ndb = 1` gives `cbb = C(0)` and point
+  right-hand sides (lines 573–575, 794–796), so the `.par` adapter and the
+  fixture adapter map `nxdis = nydis = nzdis = 1` to `Support::Point`, not to
+  a one-point `Support::Block` (which removes the nugget, K7).
+- **Variogram form.** OK, KT and external drift stay in variogram form (as
+  `ordinary_kriging`, so the power model works). For blocks, `γ̄` terms use
+  `γ(0) = c₀` on the diagonal of `γ̄(B, B)` and at coinciding
+  datum–discretisation points, which is GSLIB's nugget removal written for
+  variograms; K8 checks the equivalence. The scale for D-055's rank test and
+  D-063's bound is `C(0)`, or the largest `γ` in the system for a model
+  without a sill.
+- **Fixture recipe.** `cargo xtask oracle build` widens every output
+  format in the copied source (`rewrite::widen_formats`); step 7 confirms
+  that the cross-validation write (`7(f12.3,1x)`, line 1020) is among the
+  rewritten formats before relying on it.
+  New `case.toml` keys: discretisation, `ktype`, `skmean`, `idrif`,
+  `itrend`, `koption`, jackknife file and columns, external-drift file and
+  column.
 
 ## Acceptance criteria
 
@@ -194,3 +219,30 @@ built from the kriging weights (negative `koption`). It belongs to the
 - **K22 (D-064).** `estimate_grid`, `cross_validate` and `jackknife` give
   bit-identical results sequentially and through `parallel::try_map` with
   1, 2 and 8 threads (D-030).
+- **K23 (D-065).** Each subcommand runs end to end on a fixture's inputs and
+  its output parses back to the library's results exactly (full
+  precision); clap rejects `--drift` with `--kind ordinary`,
+  `--estimate-trend` with `--kind simple`, and `--secondary-grid` outside
+  `grid`.
+
+## Implementation plan
+
+Each step is one reviewable PR. Fixture steps follow AGENTS.md: write
+`case.toml`, commit recipe changes, run `cargo xtask oracle generate
+--program kt3d` (gfortran), check `cargo xtask oracle status`, and run
+mutation checks on the new comparisons (PLAN §6).
+
+| # | Work | Tests | Depends on |
+|---|---|---|---|
+| 1 | **Solve and variance.** `SingularTest::Rank` (rcond < n·ε) in `linalg`; unclamped variance with `Error::NegativeVariance` and `VarianceReport::Raw` (D-063); `lagrange: Vec<f64>`; docs of `simple_kriging`, `ordinary_kriging`, `simple_cokriging` | K1, K3, K20; all nine existing `kt3d` fixtures still pass | — |
+| 2 | **`Kriging` configuration** (D-064) with `Simple`, `Ordinary`, `Support::Point`, `Quantity::Value`, `OnSingular` (D-056); the old functions become wrappers; `kriging::kt3d::estimate_grid` over a `Grid` and over points | K4, K21 (the parts that exist), K22 | 1 |
+| 3 | **Block support** (D-057), `BlockCoincidence`; recipe: discretisation; fixtures 4×4×1 and 3×3×3 (SK, OK) and a near-coincident datum | K7, K8, K9, K10 | 2 |
+| 4 | **Polynomial drift** (D-058, D-056): `DriftBasis` with the closure check, the centred frame, `DriftDataRule`; `DriftFrame::GslibLocal` and `SingularTest::GslibPivot` (GSLIB's scaled matrix, `ktsol`'s pivot test); recipe: `ktype`, `idrif`; fixtures: linear, full quadratic, an incomplete basis, `mdt = na`, `ties.dat`, tiny-unit data | K2, K5, K6, K11, K12, K13 | 2 (3 for block KT) |
+| 5 | **Secondary data:** external drift and LVM SK (D-059, D-060), `LocalMeanResiduals`, `OnMissingSecondary`; recipe: the gridded secondary file; fixtures for `ktype = 2` and `3`, one with a trimmed value at a node | K14, K15 | 4 |
+| 6 | **Trend estimation** (D-061), `Quantity::Trend`, `TrendVariance`; recipe: `itrend`; fixture with linear drift | K16 | 4 |
+| 7 | **Cross-validation and jackknife** (D-062), `CrossValidationExclusion`; recipe: `koption`, jackknife file, widened write; fixtures on `smooth.dat`, `ties.dat` and a jackknife file with a missing true value | K17, K18, K19 | 2 |
+| 8 | **CLI** (D-065): `krige points/grid/cross-validate/jackknife`, `--gslib-compat`; ROADMAP §1 `kt3d` row updated | K23 | 3–7 |
+
+Nothing is blocked on `parity-verify`: every GSLIB fact above is read from
+the source. D-061's variance derivation and the 1×1×1 mapping are confirmed
+by their fixtures (steps 6 and 3).

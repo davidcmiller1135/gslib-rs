@@ -2552,3 +2552,32 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
   the loops stay pure (*Functional core, imperative shell*).
 - Consequences: B's combinatorial function set is avoided; invalid
   combinations of policies cannot be expressed.
+
+## D-065: CLI: `krige` subcommands by mode
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: How does the CLI expose grid estimation, cross-validation and
+  jackknife alongside today's scattered targets?
+- Options: (A) subcommands by mode with shared flag groups; (B) library
+  only until the `.par` adapter (PLAN D5); (C) A as flags on one command.
+- Decision: **A.**
+  - `krige points` (today's `krige`), `krige grid`, `krige cross-validate`,
+    `krige jackknife`.
+  - Shared flag groups: `--kind simple|local-mean|ordinary|trend|external-drift`;
+    `--drift x,y,z,xx,yy,zz,xy,xz,yz` only for `trend`/`external-drift`;
+    `--block nx,ny,nz`; `--estimate-trend` (not for `simple`/`local-mean`);
+    `--secondary-column` (data), `--secondary-grid <file>` and
+    `--secondary-grid-column` (`grid`), the secondary column of the
+    jackknife file (`jackknife`); the existing model, search and
+    missing-value flags; `--unest`; `--gslib-compat`, which selects every
+    legacy policy (D-055 to D-063) at once, as D-052.
+  - Output, GSLIB format at full precision (D-052's rule): `grid` writes
+    `estimate`, `variance`, x-fastest; `points` as today;
+    `cross-validate`/`jackknife` write `x y z true estimate variance
+    error`, and print D-062's summary to stderr.
+- Rationale: invalid mode combinations are rejected by clap rather than by
+  `if` chains (D-064's note); full precision as D-052; each mode is
+  testable end to end.
+- Consequences: `krige` becomes `krige points`, a breaking CLI change
+  accepted as D-052's was. Fixed formats (`f9.3`, `f12.3`) are left to the
+  `.par` adapter (PLAN D5).
