@@ -111,6 +111,7 @@ built from the kriging weights (negative `koption`). It belongs to the
 | D-064 | API | `Kriging { estimator, support, quantity, policies }`, built valid, policies placed by type where they apply; `kriging::kt3d` drivers | (n/a) |
 | D-065 | CLI | `krige points|grid|cross-validate|jackknife`; full-precision GSLIB files | `--gslib-compat` |
 | D-066 | Tolerance | `100·cond(A)·ε` with gslib-rs's cond(A), not the larger of both (supersedes part of D-035) | (n/a) |
+| D-067 | Condition number | 1-norm, LAPACK's estimate, exact within 1000× of the threshold | (n/a) |
 
 ## Notes for implementers
 
@@ -235,7 +236,7 @@ mutation checks on the new comparisons (PLAN §6).
 
 | # | Work | Tests | Depends on |
 |---|---|---|---|
-| 1 | **Done** (F-028). **Solve and variance.** `SingularTest::Rank` (rcond < n·ε) in `linalg`; unclamped variance with `Error::NegativeVariance` (D-063); `lagrange: Vec<f64>`; OK bordered by the model's scale; docs of `simple_kriging`, `ordinary_kriging`, `simple_cokriging`. `VarianceReport::Raw` moved to step 2. **Open:** the SVD costs ~1.85× in `sgsim_stats`; a cheaper exact cond₂ for SPD systems (symmetric eigenvalues) or a 1-norm estimate is a candidate follow-up, with benchmark evidence | K1, K3, K20; all nine existing `kt3d` fixtures still pass | — |
+| 1 | **Done** (F-028). **Solve and variance.** `SingularTest::Rank` (rcond < n·ε) in `linalg`; unclamped variance with `Error::NegativeVariance` (D-063); `lagrange: Vec<f64>`; OK bordered by the model's scale; docs of `simple_kriging`, `ordinary_kriging`, `simple_cokriging`. `VarianceReport::Raw` moved to step 2. **Resolved by D-067 (F-034):** the SVD (~1.85× in `sgsim_stats`) is replaced by LAPACK's 1-norm estimate, exact within 1000× of the threshold (1.13×) | K1, K3, K20; all nine existing `kt3d` fixtures still pass | — |
 | 2 | **Done** (F-029; `Support`, `Quantity` and the `secondary` slice deferred to steps 3, 6 and 5). **`Kriging` configuration** (D-064) with `Simple`, `Ordinary`, `Support::Point`, `Quantity::Value`, `OnSingular` (D-056), `VarianceReport::Raw` (D-063, from step 1); the old functions become wrappers; `kriging::kt3d::estimate_grid` over a `Grid` and over points | K4, K20 (`Raw`), K21 (the parts that exist), K22 | 1 |
 | 3 | **Done** (F-030). **Block support** (D-057), `BlockCoincidence`; recipe: discretisation; fixtures 4×4×1 and 3×3×3 (SK, OK) and a near-coincident datum | K7, K8, K9, K10 | 2 |
 | 4 | **Done** (F-031; KT folded into `Estimator::Ordinary`, column scaling instead of the radius, `duplicates.dat` for coincident data). **Polynomial drift** (D-058, D-056): `DriftBasis` with the closure check, the centred frame, `DriftDataRule`; `DriftFrame::GslibLocal` and `SingularTest::GslibPivot` (GSLIB's scaled matrix, `ktsol`'s pivot test); recipe: `ktype`, `idrif`; fixtures: linear, full quadratic, an incomplete basis, `mdt = na`, `ties.dat`, tiny-unit data | K2, K5, K6, K11, K12, K13 | 2 (3 for block KT) |

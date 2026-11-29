@@ -10,8 +10,9 @@
 //!
 //! # Singular systems and variances
 //!
-//! - A system is singular when its reciprocal condition number is below
-//!   `n·ε` (D-055, see `linalg`): [`Error::SingularSystem`]. Ordinary
+//! - A system is singular when its reciprocal condition number (1-norm,
+//!   estimated, exact near the threshold) is below `n·ε` (D-055, D-067, see
+//!   `linalg`): [`Error::SingularSystem`]. Ordinary
 //!   kriging borders its variogram matrix with the model's scale (the sill,
 //!   or the largest γ in the system for a model without one) rather than 1,
 //!   so the test does not depend on the data's units.
@@ -64,8 +65,9 @@ pub struct Solution {
     /// covariance form reports −μ, D-063); then one per drift term, in
     /// `idrif` order, for the drift's frame.
     pub lagrange: Vec<f64>,
-    /// cond₂ of the system as solved (D-055): at most `1/(n·ε)` under the
-    /// default rank test.
+    /// cond₁ of the system as solved (D-055, D-067): LAPACK's estimate, a
+    /// lower bound, except within 1000× of the singular threshold, where it
+    /// is exact; at most `1/(n·ε)` under the default rank test.
     pub condition: f64,
 }
 

@@ -2246,7 +2246,8 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
   lands; this spec does not finish `kt3d` parity on its own.
 
 ## D-055: When a kriging system is singular
-- Status: decided (owner, 2026-11-28)
+- Status: decided (owner, 2026-11-28); the condition number's norm and its
+  computation refined by D-067 (1-norm, estimated, exact near the threshold)
 - Topic: kt3d.md
 - Question: GSLIB's `ktsol` calls a system singular when a pivot has
   `|p| < 1e-11` (`KTSOL.FOR`, `tol = 0.1e-10`), an absolute test on its
@@ -2834,8 +2835,9 @@ gfortran 13.3.0.
   same for systems with drift rows only; (C) keep D-035 and rely on mutation
   checks.
 - Decision: **A.** The bound is `100 · cond(A) · ε · scale` with cond(A) the
-  2-norm condition number of gslib-rs's system as solved
-  (`Solution::condition`); GSLIB's is printed as a diagnostic.
+  condition number of gslib-rs's system as solved (`Solution::condition`;
+  2-norm when decided, the 1-norm estimate since D-067); GSLIB's is printed
+  as a diagnostic.
 - Rationale: the compared quantities (weights, estimate, variance) do not
   depend on how a formulation scales or frames its constraint rows, so the
   problem's sensitivity is measured by a well-scaled formulation, not by
@@ -2851,4 +2853,77 @@ gfortran 13.3.0.
     this bound, that is a finding about GSLIB's precision, explained case by
     case with a derived override, never a blanket loosening;
   - F-031's and F-032's open tolerance note is resolved.
+
+## D-067: The condition number is the 1-norm, estimated, exact near the threshold
+- Status: decided (owner, 2026-11-29); refines D-055, and the cond(A) D-066
+  uses
+- Topic: kt3d.md, `linalg`
+- Question: D-055's rank test computed cond₂ by an SVD per system, which
+  made kriging and `sgsim` about 2× slower (F-028). How should the condition
+  number be computed?
+- Options (benchmarked and checked for parity, F-034): (A) LAPACK's 1-norm
+  estimate from the factorisation, exact within a margin of the threshold;
+  (B) the exact 1-norm from the factor's inverse; (C) keep the SVD.
+- Decision: **A, with two hardenings** (owner):
+  - cond₁ = `‖A‖₁·‖A⁻¹‖₁`, with `‖A⁻¹‖₁` from a port of LAPACK's `DLACN2`
+    (Hager's method, Higham's stopping rules and alternating-sign vector;
+    keeping the larger of the last two values, as Higham's Algorithm 4.1);
+  - where the estimated reciprocal condition number is within **1000×** of
+    `n·ε` (or the estimate fails), `‖A⁻¹‖₁` is computed exactly from the
+    factor's inverse;
+  - the test is unchanged otherwise: singular when rcond₁ < `n·ε`;
+  - `Solution::condition` reports the value used: the estimate (a lower
+    bound) away from the threshold, exact near it.
+- Rationale:
+  - the estimate costs a few extra solves on the factorisation the solve
+    already has, so the check costs 1.13–1.22× instead of 1.9–2.3× (F-034);
+  - the estimator never overestimates `‖A⁻¹‖₁`, so it can only make a
+    system look better conditioned; the fallback makes every decision whose
+    estimate is within 1000× of the threshold exact. The worst measured
+    underestimate is 16× (0.060), so the margin is about 60×;
+  - an underestimated cond(A) makes D-066's tolerance tighter, never looser
+    (`AGENTS.md`, *Never weaken a … tolerance*).
+- Consequences:
+  - the 1-norm and 2-norm condition numbers differ by at most a factor n;
+    measured 0.91–1.71 on near-singular kriging systems, which moved 44 of
+    53 280 decisions (0.08%, all Gaussian-model systems with a pair 10⁻⁷
+    to 10⁻⁵ apart);
+  - the benchmark is `gslib_rs/examples/kriging_bench.rs`.
+
+## Finding F-034: Condition-number variants benchmarked (D-067)
+Measured 2026-11-29 on the session's 4-core container, release builds,
+sequential, through the public API (`examples/kriging_bench.rs`; times
+include the search and covariance evaluation). Best of two interleaved
+rounds of the final code, the SVD (as merged in step 1) and no check at all
+(the reference: `main` before step 1).
+
+| Workload | no check | SVD (cond₂) | A (final) | A / none | SVD / none |
+|---|---|---|---|---|---|
+| W1 OK, 2 000 data, 100×100, ndmax 24 | 0.371 s | 0.763 s | 0.454 s | 1.22 | 2.06 |
+| W2 KT quadratic, ndmax 32 (n = 38) | 0.676 s | 1.534 s | 0.817 s | 1.21 | 2.27 |
+| W3 3-D OK, 5 000 data, 50×50×10, ndmax 48 | 3.476 s | 7.852 s | 4.002 s | 1.15 | 2.26 |
+| W4 `sgsim` 100×100, 5 realizations (n ≤ 24) | 1.417 s | 3.082 s | 1.698 s | 1.20 | 2.17 |
+| `harness` `sgsim_stats` (release, 3 runs) | 0.96–1.00 s | 1.80–1.90 s | 1.09–1.16 s | 1.13 | 1.87 |
+
+The variants measured first (a scratch prototype, not kept): B, the exact
+1-norm from the factor's inverse, 1.5–1.7×; an early estimator, 1.0–1.3×.
+
+- **Parity, final code:** all 233 library tests; all 66 `kt3d` fixtures
+  (worst `|Δ|/(cond·ε·scale)` 10.4, unchanged; worst KT 0.22, was 0.39);
+  the same singular counts (`ok_duplicates` 33, `ok_tiny_units` 0 for the
+  rank test, `kt_few_data` 17); `sgsim` statistics pass.
+- **Decisions near the threshold:** 53 280 systems (OK and SK, n = 3 to 32,
+  Gaussian, spherical and exponential models, a pair 10⁻¹² to 10⁻¹ apart):
+  the final code's decisions equal the exact 1-norm's in every case, and
+  differ from the SVD's in 44 (the norm, D-067).
+- **The estimate:** between 0.060 and 1 of the exact `‖A⁻¹‖₁` (exact in
+  18 222 of 37 555 solvable systems, by the fallback or by the estimator).
+  The low cases are near-duplicate pairs: the inverse is dominated by the
+  antisymmetric vector (e₀ − eₙ)/√2, which the start vector 1/n misses and
+  Higham's alternating vector catches only at about 1/n of its size. A
+  faithful port of `DLACN2` behaves the same, so it is the method, not the
+  port; `linalg`'s tests pin the lower-bound property and the 20× bound.
+- **The benchmark lives in `gslib_rs/examples/`, not `cargo xtask bench`:**
+  `xtask/` is part of the fixture recipe (D-014), and changing it would mark
+  every fixture as generated by an older recipe.
 
