@@ -2608,3 +2608,33 @@ Found while implementing `docs/spec/kt3d.md` step 1 (2026-11-29).
 - **Deferred:** `VarianceReport::Raw` moves to step 2, where the policy
   struct it belongs to (D-064) is built; step 1 always checks.
 
+## Finding F-029: kt3d spec step 2 (the `Kriging` configuration)
+Found while implementing `docs/spec/kt3d.md` step 2 (2026-11-29).
+
+- **Built:** `kriging::{Kriging, Estimator, Policies, OnSingular,
+  VarianceReport}` and `kriging::kt3d::{Estimation, estimate_at,
+  estimate_points, estimate_grid}`. The models live in the estimator
+  (`Simple { mean, model: CovarianceModel }`, `Ordinary { model:
+  VariogramModel }`), so SK cannot be given a model without a sill.
+  `simple_kriging`/`ordinary_kriging` are `solve` with the default
+  policies, bit for bit. The `krige` CLI now runs through `Kriging` and
+  `estimate_at` (no behaviour change).
+- **Left for later steps, to avoid single-variant types now:**
+  `Support` (step 3), `Quantity` (step 6) and the `secondary` slice of
+  `solve` (step 5) are added with the variants that need them. So K21's
+  invalid combinations do not exist yet; its wrapper half is tested.
+  `Error::SingularSystem` naming the target is left to the CLI step (8).
+- **`OnSingular::Unestimated`** skips only `Error::SingularSystem`; a
+  negative variance stays an error (tested).
+- **`VarianceReport::Raw`** cannot change the result of a valid SK or OK
+  model (their variances are never negative beyond rounding); it is tested
+  on the variance check directly. It matters for GSLIB-compatible output of
+  inconsistent models.
+- **Grid conventions confirmed for `kt3d`:** nodes are x fastest and node
+  `ix` is at `xmn + (ix−1)·xsiz` (`KT3D.FOR`, lines 636–641), with blocks
+  centred on it (lines 541–556, 691), so `xmn` is the first cell's centre.
+  `estimate_grid` relies on this; `sgsim` is still to be checked.
+- **Mutation checks** (4 planted, 4 caught): `Unestimated` swallowing every
+  error; `solve` ignoring `OnSingular`; the grid in reverse order; `Raw`
+  ignored by the check (caught only after adding the direct test).
+

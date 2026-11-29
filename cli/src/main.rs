@@ -18,7 +18,8 @@ use std::num::NonZeroUsize;
 
 use gslib_rs::geometry::{Angles, Point3, Ranges};
 use gslib_rs::io::{Extraction, GslibData, MissingCode, PresentSamples, read_gslib, write_gslib};
-use gslib_rs::kriging::{Estimate, ordinary_kriging, simple_kriging};
+use gslib_rs::kriging::kt3d::{Estimation, estimate_at};
+use gslib_rs::kriging::{Estimate, Estimator, Kriging, Policies};
 use gslib_rs::model::{CovarianceModel, Structure, VariogramModel};
 use gslib_rs::parallel::{realizations, try_map};
 use gslib_rs::random::Seed;
@@ -502,34 +503,30 @@ fn krige(args: &KrigeArgs) -> AppResult {
     // parallel, with results independent of the thread count (D-030).
     let index = SuperBlock::new(&samples);
 
-    let policy = match args.on_too_few {
+    let on_too_few = match args.on_too_few {
         TooFew::Error => OnTooFewData::Error,
         TooFew::Unestimated => OnTooFewData::Unestimated,
     };
-    let estimates: Vec<Option<Estimate>> = match args.kind {
-        KrigingType::Ordinary => {
-            let model = args.model.variogram()?;
-            try_map(&targets, |&t| {
-                policy
-                    .resolve(search.select_samples(&index, t))?
-                    .map(|near| ordinary_kriging(&near, t, &model))
-                    .transpose()
-            })?
-        }
-        KrigingType::Simple => {
-            let model = args.model.covariance()?;
-            let mean = match args.mean {
+    let estimator = match args.kind {
+        KrigingType::Ordinary => Estimator::Ordinary {
+            model: args.model.variogram()?,
+        },
+        KrigingType::Simple => Estimator::Simple {
+            mean: match args.mean {
                 Some(m) => m,
                 None => mean_value(&samples).ok_or("no data to compute the mean from")?,
-            };
-            try_map(&targets, |&t| {
-                policy
-                    .resolve(search.select_samples(&index, t))?
-                    .map(|near| simple_kriging(&near, t, &model, mean))
-                    .transpose()
-            })?
-        }
+            },
+            model: args.model.covariance()?,
+        },
     };
+    let kriging = Kriging::new(estimator, Policies::default())?;
+    let estimation = Estimation {
+        kriging: &kriging,
+        search: &search,
+        on_too_few,
+    };
+    let estimates: Vec<Option<Estimate>> =
+        try_map(&targets, |&t| estimate_at(estimation, &index, t))?;
     let code = MissingCode::new(args.unest)?;
     let value: Vec<Option<f64>> = estimates.iter().map(|e| e.map(|e| e.value)).collect();
     let variance: Vec<Option<f64>> = estimates.iter().map(|e| e.map(|e| e.variance)).collect();

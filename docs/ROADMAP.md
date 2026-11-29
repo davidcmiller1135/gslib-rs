@@ -44,7 +44,7 @@ Status key: ✅ done · 🟡 partial · ⬜ missing.
 
 | GSLIB | Status | gslib-rs | Missing for parity |
 |---|---|---|---|
-| `kb2d` / `kt3d` | 🟡 | `kriging::{simple_kriging, ordinary_kriging}` (with weights: `*_solution`), `krige` CLI; point SK/OK parity fixtures with search and weights (F-015) | **block kriging** (discretisation); **kriging with a trend** (KT, `ktsol`) and **external drift**; cross-validation / jackknife; gridded output; locally varying mean (`docs/spec/kt3d.md`); the undocumented IK-type distribution from the weights (negative `koption`; deferred to the `ik3d` spec, D-054) |
+| `kb2d` / `kt3d` | 🟡 | `kriging::{Kriging, simple_kriging, ordinary_kriging}` (with weights: `*_solution`), `kriging::kt3d` drivers (points, grid), `krige` CLI; point SK/OK parity fixtures with search and weights (F-015) | **block kriging** (discretisation); **kriging with a trend** (KT, `ktsol`) and **external drift**; cross-validation / jackknife; gridded output; locally varying mean (`docs/spec/kt3d.md`); the undocumented IK-type distribution from the weights (negative `koption`; deferred to the `ik3d` spec, D-054) |
 | search (`setsupr`/`srchsupr`) | 🟡 | `search::{DataSearch, SearchEllipsoid, BruteForce, SuperBlock, NodeSearch}`: anisotropic ellipsoid, `ndmin`/`ndmax`, octants, an exact super-block, `sgsim`'s node search; `kt3d` parity fixtures (F-015) and the two-part search (`assign_to_nodes`, `DataConditioning::AssignToNodes`) (`docs/spec/search.md` steps 1–5), with CLI flags | k-d tree (ROADMAP §5) |
 | `cokb3d` | 🟡 | `kriging::simple_cokriging` | ordinary cokriging (both constraint forms); collocated cokriging; check the linear model of coregionalisation |
 | `ik3d` | ⬜ | (single threshold via `sisim`'s kriging) | multiple thresholds; median IK; **order-relation corrections**; categorical variables; soft data |
@@ -250,7 +250,8 @@ reference run, and say which.
   `lusim`, `ellipsim`, `draw`, …; 69069 in `SGSIM.PAR` and `SISIM.PAR`).
   F-016. §2, `cli/src/main.rs`
 - [ ] Grid conventions: `xmn` is the first cell's centre, x-fastest order:
-  `simulation/grid.rs`
+  `simulation/grid.rs`. Confirmed for `kt3d` (`KT3D.FOR` lines 636–641,
+  F-029); `sgsim` not yet checked
 - [x] Search parameter names (`ndmax`, `nodmax`, `radius`): `ndmin, ndmax`,
   `noct`, `radius radius1 radius2`, `sang1..3` in `KT3D.FOR`; `nodmax`,
   `sstrat` in `SGSIM.FOR`. F-012.

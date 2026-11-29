@@ -1,7 +1,12 @@
 //! Kriging estimators: simple, ordinary, and simple cokriging.
 //!
-//! Each function estimates one target location from the samples it is given;
-//! choosing a search neighbourhood is the caller's job.
+//! [`Kriging`] is a kriging configuration, an [`Estimator`] with its model
+//! and the [`Policies`] that replace GSLIB's silent coercions (D-064);
+//! [`Kriging::solve`] estimates one target from the samples it is given.
+//! Choosing a search neighbourhood is the caller's job; [`kt3d`] runs the
+//! search and the solve over many targets, as GSLIB's `kt3d` does.
+//! [`simple_kriging`] and [`ordinary_kriging`] are the same solves with the
+//! default policies.
 //!
 //! # Singular systems and variances
 //!
@@ -22,6 +27,8 @@ use crate::geometry::Point3;
 use crate::linalg::{solve_general, solve_spd, symmetric_matrix};
 use crate::model::{CovarianceModel, VariogramModel};
 use crate::sample::Sample;
+
+pub mod kt3d;
 
 /// `k` in the rounding bound `k·cond(A)·ε·scale` for variances (D-035, D-063).
 const VARIANCE_K: f64 = 100.0;
@@ -53,16 +60,18 @@ fn dot(a: &DVector<f64>, b: impl IntoIterator<Item = f64>) -> f64 {
     a.iter().zip(b).map(|(w, v)| w * v).sum()
 }
 
-/// The variance if it is not negative beyond rounding (D-063).
+/// The variance, unless it is negative beyond rounding and `report` checks
+/// it (D-063).
 fn checked_variance(
     variance: f64,
     cond: f64,
     scale: f64,
     target: Point3,
     system: &'static str,
+    report: VarianceReport,
 ) -> Result<f64> {
     let bound = VARIANCE_K * cond * f64::EPSILON * scale.abs();
-    if variance >= -bound {
+    if report == VarianceReport::Raw || variance >= -bound {
         Ok(variance)
     } else {
         Err(Error::NegativeVariance {
@@ -71,6 +80,130 @@ fn checked_variance(
             variance,
             bound,
         })
+    }
+}
+
+/// The estimator and its model.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Estimator {
+    /// Simple kriging around a known stationary mean (GSLIB `ktype = 0`).
+    Simple {
+        /// The known mean (GSLIB `skmean`).
+        mean: f64,
+        /// The covariance model.
+        model: CovarianceModel,
+    },
+    /// Ordinary kriging: an unknown constant mean (GSLIB `ktype = 1` with
+    /// no drift terms). Written in variograms, so models without a sill
+    /// work.
+    Ordinary {
+        /// The variogram model.
+        model: VariogramModel,
+    },
+}
+
+/// What happens to a target whose system is singular (D-056).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnSingular {
+    /// Fail with [`Error::SingularSystem`].
+    #[default]
+    Error,
+    /// Report the target as unestimated, as GSLIB's `kt3d` writes `UNEST`
+    /// (`KT3D.FOR`, line 968).
+    Unestimated,
+}
+
+impl OnSingular {
+    /// Apply the policy to a solve: under [`OnSingular::Unestimated`],
+    /// [`Error::SingularSystem`] becomes `None`.
+    ///
+    /// # Errors
+    /// Any other error, and [`Error::SingularSystem`] under
+    /// [`OnSingular::Error`].
+    pub fn resolve<T>(self, result: Result<T>) -> Result<Option<T>> {
+        match (self, result) {
+            (_, Ok(v)) => Ok(Some(v)),
+            (Self::Unestimated, Err(Error::SingularSystem { .. })) => Ok(None),
+            (_, Err(e)) => Err(e),
+        }
+    }
+}
+
+/// How a computed kriging variance is reported (D-063).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum VarianceReport {
+    /// As computed, but one below `−100·cond(A)·ε·scale` is
+    /// [`Error::NegativeVariance`].
+    #[default]
+    Checked,
+    /// Any value, as GSLIB reports it.
+    Raw,
+}
+
+/// The policies that apply to every estimator (D-064). The defaults fail
+/// explicitly; GSLIB's behaviour is opt-in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Policies {
+    /// Singular systems (D-056).
+    pub on_singular: OnSingular,
+    /// Negative variances (D-063).
+    pub variance: VarianceReport,
+}
+
+/// A kriging configuration: an estimator with its model, and the policies
+/// (D-064). It can only be built valid.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Kriging {
+    estimator: Estimator,
+    policies: Policies,
+}
+
+impl Kriging {
+    /// # Errors
+    /// [`Error::InvalidInput`] if a simple-kriging mean is not finite.
+    pub fn new(estimator: Estimator, policies: Policies) -> Result<Self> {
+        if let Estimator::Simple { mean, .. } = estimator
+            && !mean.is_finite()
+        {
+            return Err(Error::invalid(
+                "mean",
+                format!("simple kriging needs a finite mean, got {mean}"),
+            ));
+        }
+        Ok(Self {
+            estimator,
+            policies,
+        })
+    }
+
+    /// The estimator and its model.
+    #[must_use]
+    pub const fn estimator(&self) -> &Estimator {
+        &self.estimator
+    }
+
+    /// The policies.
+    #[must_use]
+    pub const fn policies(&self) -> Policies {
+        self.policies
+    }
+
+    /// Estimate `target` from `samples`, or `None` if
+    /// [`OnSingular::Unestimated`] skips its singular system.
+    ///
+    /// # Errors
+    /// - [`Error::InvalidInput`] for ordinary kriging without samples;
+    /// - [`Error::SingularSystem`] under [`OnSingular::Error`];
+    /// - [`Error::NegativeVariance`] under [`VarianceReport::Checked`].
+    pub fn solve(&self, samples: &[Sample], target: Point3) -> Result<Option<Solution>> {
+        let report = self.policies.variance;
+        let solved = match &self.estimator {
+            Estimator::Simple { mean, model } => {
+                simple_solution(samples, target, model, *mean, report)
+            }
+            Estimator::Ordinary { model } => ordinary_solution(samples, target, model, report),
+        };
+        self.policies.on_singular.resolve(solved)
     }
 }
 
@@ -103,6 +236,16 @@ pub fn simple_kriging_solution(
     model: &CovarianceModel,
     mean: f64,
 ) -> Result<Solution> {
+    simple_solution(samples, target, model, mean, VarianceReport::Checked)
+}
+
+fn simple_solution(
+    samples: &[Sample],
+    target: Point3,
+    model: &CovarianceModel,
+    mean: f64,
+    report: VarianceReport,
+) -> Result<Solution> {
     let a = symmetric_matrix(samples, |p, q| model.covariance(p.location(), q.location()));
     let c = DVector::from_iterator(
         samples.len(),
@@ -118,6 +261,7 @@ pub fn simple_kriging_solution(
         model.sill(),
         target,
         "simple",
+        report,
     )?;
     Ok(Solution {
         estimate: Estimate {
@@ -157,6 +301,15 @@ pub fn ordinary_kriging_solution(
     target: Point3,
     model: &VariogramModel,
 ) -> Result<Solution> {
+    ordinary_solution(samples, target, model, VarianceReport::Checked)
+}
+
+fn ordinary_solution(
+    samples: &[Sample],
+    target: Point3,
+    model: &VariogramModel,
+    report: VarianceReport,
+) -> Result<Solution> {
     if samples.is_empty() {
         return Err(Error::invalid(
             "samples",
@@ -194,6 +347,7 @@ pub fn ordinary_kriging_solution(
         border,
         target,
         "ordinary",
+        report,
     )?;
     Ok(Solution {
         estimate: Estimate {
@@ -273,6 +427,7 @@ pub fn simple_cokriging(
         model.primary.sill(),
         target,
         "cokriging",
+        VarianceReport::Checked,
     )?;
     let residuals = all.iter().map(|&(v, s)| match v {
         Var::Primary => s.value() - means.primary,
@@ -521,6 +676,32 @@ mod tests {
             }
             other => panic!("expected NegativeVariance, got {other:?}"),
         }
+    }
+
+    /// K20 (`Raw`, D-063): the legacy report passes any value; the default
+    /// rejects one beyond the bound and keeps one within it.
+    #[test]
+    fn variance_report_policies() {
+        let t = at(0.0);
+        let check = |v, report| checked_variance(v, 10.0, 2.0, t, "t", report);
+        let bound = 100.0 * 10.0 * f64::EPSILON * 2.0;
+        assert!(
+            matches!(
+                check(-1.0, VarianceReport::Checked),
+                Err(Error::NegativeVariance { .. })
+            ),
+            "beyond the bound"
+        );
+        assert_abs_diff_eq!(check(-1.0, VarianceReport::Raw).unwrap(), -1.0);
+        assert_abs_diff_eq!(
+            check(-0.5 * bound, VarianceReport::Checked).unwrap(),
+            -0.5 * bound
+        );
+        assert!(
+            check(-2.0 * bound, VarianceReport::Checked).is_err(),
+            "just beyond"
+        );
+        assert!(check(f64::NAN, VarianceReport::Checked).is_err(), "NaN");
     }
 
     /// Rounding noise is reported as computed, not clamped and not an error.
