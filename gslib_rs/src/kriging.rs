@@ -1960,6 +1960,29 @@ mod tests {
         );
     }
 
+    /// GSLIB's external-drift row: `s(xᵢ)·resce`, `resce = cmax/max(s(x₀), 1e-4)`
+    /// (`KT3D.FOR` lines 669, 921–929), so a negative `s(x₀)` gives
+    /// `cmax/1e-4`.
+    #[test]
+    fn gslib_matrix_external_row() {
+        let data = &data_2d()[..3];
+        let target = Point3::new(6.0, 6.0, 0.0);
+        let model = nugget_model();
+        let drift = Drift::NONE.with_external(OnMissingSecondary::Error);
+        let system = GslibSystem::new([2.0, 4.0, 1.0], 10.0).unwrap();
+        for (at_target, resce) in [(2.0, 0.5), (-3.0, 1e4)] {
+            let ext: External = (vec![1.0, 2.0, 4.0], at_target);
+            let matrix =
+                gslib_matrix(data, target, &model, Some(&drift), Some(&ext), system).unwrap();
+            assert_eq!(matrix.shape(), (5, 5));
+            for (i, v) in ext.0.iter().enumerate() {
+                assert_abs_diff_eq!(matrix[(i, 4)], v * resce, epsilon = 1e-9);
+                assert_abs_diff_eq!(matrix[(4, i)], v * resce, epsilon = 1e-9);
+            }
+            assert_abs_diff_eq!(matrix[(3, 4)], 0.0);
+        }
+    }
+
     /// External drift: the weights reproduce the secondary variable at the
     /// target as well as the constant (KT3D.FOR lines 921–929).
     #[test]

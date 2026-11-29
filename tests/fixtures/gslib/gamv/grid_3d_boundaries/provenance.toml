@@ -5,7 +5,7 @@ compiler = "GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
 compiler_flags = ["-fdefault-real-8", "-fdefault-double-8", "-std=legacy", "-fno-automatic", "-O0", "-ffp-contract=off", "-ffixed-line-length-none"]
 rewrite_rules_version = 1
 case_sha256 = "80968dcd52c314f02b8b6c5be10485d54b72117902e97b1e440a8a5a97441170"
-recipe_sha256 = "b327b1df418acf8c2f32c95ec6d402bc034b494206cbb1b06e169d22b58c7142"
-recipe_commit = "a3026e0fc79e73f6179fcbe8603a5bf7cb492568"
-generated_utc = "2026-11-29T15:04:57Z"
+recipe_sha256 = "3d0dcbd6431c42217ab016fac51d63f644fc02b8789eac5a9f2721b0a723121b"
+recipe_commit = "c7d96cb27dfbf6a9ed57c14b4fed2a9d217d964e"
+generated_utc = "2026-11-29T19:16:08Z"
 command_line = ["target/debug/xtask", "oracle", "generate"]

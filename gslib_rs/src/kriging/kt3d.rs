@@ -159,8 +159,8 @@ mod tests {
     use super::*;
     use crate::error::Error;
     use crate::kriging::{
-        Estimator, OnSingular, Policies, Support, VarianceReport, ordinary_kriging,
-        ordinary_kriging_solution, simple_kriging_solution,
+        Drift, Estimator, OnMissingSecondary, OnSingular, Policies, Support, VarianceReport,
+        ordinary_kriging, ordinary_kriging_solution, simple_kriging_solution,
     };
     use crate::model::{CovarianceModel, Kind, Structure, VariogramModel};
     use crate::sample::Sample;
@@ -347,6 +347,83 @@ mod tests {
         assert!(
             sparse.iter().any(Option::is_none),
             "short search leaves nodes unestimated"
+        );
+    }
+
+    fn external(on_missing: OnMissingSecondary) -> Kriging {
+        Kriging::new(
+            Estimator::Ordinary {
+                model: model(),
+                drift: Drift::NONE.with_external(on_missing),
+            },
+            Support::Point,
+            Policies::default(),
+        )
+        .unwrap()
+    }
+
+    /// D-060: a target without its secondary value is resolved before the
+    /// search, as kt3d tests `extest` first (lines 659–667): an error by
+    /// default even where the search would find too few data.
+    #[test]
+    fn missing_target_value_comes_before_the_search() {
+        let data = field();
+        let index = SuperBlock::new(&data);
+        let secondary: Vec<Option<f64>> = data.iter().map(|s| Some(s.location().x)).collect();
+        let short = DataSearch::new(SearchEllipsoid::isotropic(0.5).unwrap(), 3, 12).unwrap();
+        let far = Point3::new(-500.0, -500.0, 0.0);
+        let strict = external(OnMissingSecondary::Error);
+        let est = Estimation {
+            kriging: &strict,
+            search: &short,
+            on_too_few: OnTooFewData::Unestimated,
+        };
+        let r = estimate_at_with(est, &index, &secondary, far, None);
+        assert!(
+            matches!(
+                r,
+                Err(Error::InvalidInput {
+                    what: "secondary",
+                    ..
+                })
+            ),
+            "{r:?}"
+        );
+        assert_eq!(
+            estimate_at_with(est, &index, &secondary, far, Some(1.0)).unwrap(),
+            None
+        );
+        let lenient = external(OnMissingSecondary::Unestimated);
+        let est = Estimation {
+            kriging: &lenient,
+            ..est
+        };
+        assert_eq!(
+            estimate_at_with(est, &index, &secondary, far, None).unwrap(),
+            None
+        );
+        // The grid driver checks its lengths and solves node by node.
+        let g = grid();
+        let nodes: Vec<Option<f64>> = g.nodes().iter().map(|p| Some(p.x)).collect();
+        let full = Estimation {
+            search: &search(3),
+            ..est
+        };
+        let got = estimate_grid_with(full, &index, &secondary, &g, &nodes).unwrap();
+        assert!(got.iter().all(Option::is_some), "every node estimated");
+        assert!(
+            matches!(
+                estimate_grid_with(full, &index, &secondary, &g, &nodes[1..]),
+                Err(Error::LengthMismatch { .. })
+            ),
+            "grid lengths"
+        );
+        assert!(
+            matches!(
+                estimate_at_with(full, &index, &secondary[1..], far, Some(1.0)),
+                Err(Error::LengthMismatch { .. })
+            ),
+            "data lengths"
         );
     }
 
