@@ -54,7 +54,7 @@ Status key: ✅ done · 🟡 partial · ⬜ missing.
 | GSLIB | Status | gslib-rs | Missing for parity |
 |---|---|---|---|
 | `sgsim` | 🟡 | `simulation::sgsim` on a `Grid` with separate data and node searches (`search::NodeSearch`, GSLIB's covariance-ranked "spiral" table), `sgsim` CLI; statistical parity fixtures (F-018) and GSLIB's random stream reproduced bit for bit (F-017) | **covariance lookup table** for the kriging matrices; multiple-grid refinement; assigning data to grid nodes; locally varying mean; collocated cokriging with a secondary variable |
-| `sisim` | 🟡 | `simulation::sisim` | multiple thresholds; categorical; soft data; Markov–Bayes; order-relation corrections |
+| `sisim` | 🟡 | `simulation::sisim` (one threshold); spec `docs/spec/sisim.md` (D-068…D-077), also covering `sisim_gs` and `sisim_lm` | multiple thresholds; categorical; full and median IK; OK; soft data; Markov–Bayes; gridded secondary; prior means; order-relation corrections; `beyond` tails; covariance table; plan/pass kernel |
 | `sasim` | 🟡 | `simulation::sasim` | conditional-distribution objective; **incremental objective updates** (currently a full recompute per perturbation); variogram objectives in several directions; CLI subcommand |
 | `anneal` | ⬜ | | post-processing of an existing realization by annealing |
 | `lusim` | ⬜ | | LU (Cholesky) simulation for small grids |
@@ -131,6 +131,15 @@ behaviour in this table are recalled from memory until checked off in §6.
 | π in angle conversion | `3.141592654` (`setrot`), `3.14159265` (`cova3`, `gamv`) | exact `π` | `PiConstant::Gslib`: planned for exact-stream parity, and needed for exact `gamv` pair counts at tolerance edges (F-020, D-046). Flagged: a symmetric boundary rule |
 | Coincident points (`cova3`) | squared anisotropic distance < `1e-10` | Euclidean distance < `1e-10` | planned: GSLIB coincidence policy |
 | Power model range | range slot holds ω | `Kind::Power { exponent }`; range is a unit distance | range 1 reproduces GSLIB |
+| Hard data at a sisim threshold | `I = 1` iff `z ≤ z_k` (F-037) | same (D-071); the earlier `z < z_k` was a bug | n/a |
+| sisim global distribution and categories | unchecked cdf/pdf; categories by `int(v + 0.5)` (F-037) | validated; exact integer categories (D-071) | `CategoryMatch::GslibRounded` |
+| Singular indicator system (sisim) | probability 0 at that threshold, also for an empty SK system (`ksol` pivot `< 1e-7`, F-037) | `Error::SingularSystem`; SK with no data gives the prior mean (D-072) | `OnSingular::GslibZero` with `SingularTest::GslibKsol` |
+| All-zero categorical pdf (sisim) | −99 written as the simulated value; the node stays uninformed (F-037) | error naming the node (D-073) | `OnEmptyPdf::GslibUnest` (fused loop) |
+| `beyond` middle option 3 | the guarded inverse is overwritten by an unguarded one (`BEYOND.FOR` l. 242–246) | guarded value kept (D-073) | none (a defect) |
+| Soft data without Markov–Bayes (sisim) | each soft value drawn once per run: every realization agrees there (F-037) | drawn per realization (D-074) | `SoftDraw::OncePerRun` |
+| Soft datum at a hard datum (sisim) | dropped silently (F-037) | error (D-074) | `SoftAtHard::Drop` |
+| Missing gridded secondary (sisim_gs) | −99 falls in calibration class 1 and conditions the node (F-038) | no soft datum at that node (D-074) | none (a defect) |
+| Invalid prior mean (sisim_lm) | replaced by a path-dependent value that persists across realizations (F-038) | error (D-074) | none (not reproducible) |
 | Power model nugget | **defect:** the nugget cancels out of γ (`cova3` puts `c0` in `cmax`, F-006) | the nugget applies at every h > 0 | not planned (GSLIB defect) |
 
 ## 3. Validation strategy
@@ -210,6 +219,11 @@ Once parity is solid:
   and no GPU to test on. Each kernel must be checked against the CPU result.
 - **Automatic variogram fitting** (weighted least squares with constraints).
   GSLIB leaves this to the user.
+- **Faster sequential simulation** (enabled by the plan/pass kernel,
+  D-069): weights planned in parallel, a GPU benchmark of the batched
+  solves, and, as opt-in extensions that change the statistics or the
+  path, one path shared across realizations or a conflict-free parallel
+  path schedule.
 - **Fast neighbourhoods:** a k-d tree as a third exact `Neighbourhood`, and
   streaming over large grids. (The exact super-block is done, about 48×
   faster than brute force on 20 000 data. An *approximate* search would
@@ -258,6 +272,9 @@ reference run, and say which.
 - [x] GSLIB's super-block selection (`picksup`) can miss data inside the
   search ellipsoid under a rotated anisotropic search: confirmed by the
   `kt3d/picksup_probe` fixture (150 of 1 764 nodes). F-015.
+- [ ] `sisim_lm` calls `setsupr` with `nsec = 1` where `sisim` uses 0
+  (F-038): its effect on the data search's order is unchecked;
+  `docs/spec/sisim.md` (blocks the `sisim_lm` fixture with `sstrat = 0`)
 - [ ] `sasim` schedule parameters (`t0, redfac, ka, k, num, Omin`) and
   objective normalisation by initial values: `simulation/sasim.rs`
 - [x] `gamv` lag definition: centres `(il−2)·xlag`, inclusive `±xltol`

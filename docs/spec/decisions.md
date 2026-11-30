@@ -3020,3 +3020,455 @@ Found while implementing `docs/spec/kt3d.md` step 8 (2026-11-30).
   allowed with `--kind ordinary`; compat keeping the rank test (caught only
   after adding the tiny-units test).
 
+
+## Finding F-037: sisim's algorithm, read from the source (2026-11-30)
+Read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR` (`readparm`, `sisim`,
+`ctable`, `srchnd`, `krige`), `SISIM.INC`, and `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`,
+line numbers as in the vendored files. Nothing here is checked against a run
+yet; the spec's fixtures will.
+
+- **Dimensions** (`SISIM.INC` l. 40–44): `MAXZ = 1`, so the stock build is
+  2-D, as `sgsim` (F-017); `MAXCUT = 11` thresholds, `MAXNOD = 25` nodes
+  (a larger `nodmax` is reset with a debug-file note only, `ctable`),
+  `MAXSAM = 16`, `MAXCTX = MAXCTY = 71`, `MAXCTZ = 1`; `UNEST = −99`,
+  `EPSLON = 1e-20`.
+- **Indicators of hard data** (l. 334–345): continuous `I_k = 1` iff
+  `z ≤ z_k`; categorical `I_k = 1` iff `int(z + 0.5) = int(c_k + 0.5)`.
+  The current `simulation::sisim` uses `z < z_k`, which disagrees at a
+  datum equal to a threshold.
+- **Global cdf/pdf** is read from the parameter file (`cdf(i)`), not
+  computed from the data. It is the SK mean of each threshold and the
+  distribution drawn from when no data or nodes are found (l. 790–793).
+- **Gaussian structures are refused** (l. 255: `stop`).
+- **Soft data** (l. 432–508): indicator columns per threshold, a negative
+  value meaning *missing at that threshold* (excluded from that threshold's
+  system, l. 1158–1160). A soft datum at the same location as a hard datum
+  (L1 ≤ `EPSLON`, effectively equal) is dropped silently (l. 461). Each soft
+  datum's value is **drawn once, in `readparm`** (l. 484–491, one `acorni`
+  each, after the 1 000 warm-up draws, in file order), so without
+  Markov–Bayes every realization holds **the same value** at a node holding
+  a soft datum (l. 743–746).
+- **Markov–Bayes** (l. 1314–1336): with `imbsim = 1` and soft data in the
+  system, soft–hard covariances are multiplied by `B(z_k)`, soft–soft
+  off-diagonal ones by `B²`, the soft diagonal by `B`, and soft right-hand
+  sides by `B`.
+- **Random path** (l. 631–659): as `sgsim` (RN5), one `acorni` per node,
+  then `sortem`; the multiple grid adds `imult` at every `4·imult`-th node.
+- **Data at nodes** (l. 679–717): with `sstrat = 1` every datum, and with
+  `sstrat = 0` a datum within L1 `0.0001` of its node, is assigned to the
+  node (`atnode`), keeping the closer of two (L1, the later on a tie). A hard
+  datum's node holds its value; a soft datum's node is marked in `tmp`. A
+  datum `atnode` is then **excluded from the data search** (l. 1158) and
+  enters systems only through the node search, counting against `nodmax`.
+- **Data search** (l. 765–772): `srchsupr` (same as `kt3d`, with `picksup`'s
+  misses, F-015), truncated to `ndmax` **before** `atnode` and
+  missing-at-threshold data are removed, so a system can hold fewer than
+  `ndmax` data while others in range are left out. There is no `ndmin`.
+- **Node search** (`ctable`, `srchnd`): the spiral table is ranked with the
+  covariance of threshold `max(ncut/2, 1)` (integer division, l. 956), with
+  `−C + 1e-10·h²` as `sgsim` (D-026, F-012), over `±min(35, n−1)` nodes in x
+  and y and none in z (F-013's cap). Soft-data nodes are accepted up to
+  `maxsec` of them (l. 1088–1092).
+- **One `acorni` per simulated node** (l. 786), drawn after the searches
+  and before kriging, even when no data or nodes are found. Nodes holding
+  data, or soft data without Markov–Bayes, draw nothing.
+- **Kriging per threshold** (`krige`): SK (`ktype = 0`) around `cdf(k)`, or
+  OK (`ktype = 1`, plain 1/0 unbiasedness row). Node–node covariances come
+  from the table `covtab` (single per-threshold values at lattice offsets),
+  everything else from `cova3`. **Median IK** (`mik = 1`): the variogram of
+  the threshold closest to `cutmik` is copied into slot 1 (l. 511–536); the
+  system is solved once (threshold 1) and its weights reused for every
+  threshold (l. 1153). Solved by `ksol` (no pivoting, packed symmetric):
+  singular if `neq ≤ 1` or a pivot `|p| < 1e-7` absolute (`KSOL.FOR`
+  l. 46–53); SK with one equation bypasses it (l. 1370).
+- **A singular system gives probability 0** (l. 1380–1387), not the SK mean,
+  silently (a debug message at `idbg ≥ 1`). A threshold whose data are all
+  missing gives `neq = 0` (SK) or 1 (OK), hence singular, hence 0.
+- **Order relations** (`ORDREL.FOR`): clamp to [0, 1]; continuous: the
+  average of an upward pass (running max) and a downward pass (running min);
+  categorical: divide by the sum, and an all-zero pdf is divided by 1 and
+  stays zero. Violations (count, mean, max per threshold) are reported per
+  realization on screen and in the debug file.
+- **Drawing** (`BEYOND.FOR`): categorical: the first category whose
+  cumulative pdf reaches `p` (l. 54–61); if none does (an all-zero pdf, or
+  a sum below `p` from rounding), `zval` stays `UNEST` and **−99 is written
+  as the simulated value**. Continuous: lower tail 1 (linear), 2 (power),
+  3 (tabulated); middle 1, 2, 3; upper 1, 2, 3, 4 (hyperbolic); `zval`
+  clamped to `[zmin, zmax]` (l. 357–358). **Middle option 3 defect:**
+  the inverse path computes a guarded value and then overwrites it
+  unconditionally with an unguarded `powint` (l. 242–246), which can index
+  outside the table.
+- **Tabulated values** (l. 386–429): read with trimming, sorted, the cdf of
+  each value at the midpoint of its weight step.
+- **Output** (l. 838): one column, format `f8.4`, x fastest, realizations
+  appended.
+
+## Finding F-038: How sisim_gs and sisim_lm differ from sisim (2026-11-30)
+Read by diffing `SISIM_GS/SISIM_GS.FOR` and `SISIM_LM/SISIM_LM.FOR` against
+`SISIM/SISIM.FOR` (both "Modified: Phaedon C. Kyriakidis, November 1996");
+line numbers are in the variant's file. Everything not listed is as F-037.
+
+- **`sisim_gs`, gridded secondary data with a calibration table:**
+  - **Inputs:** one secondary value per grid node (file in node order,
+    `nds = nxyz` checked, l. 471–500), trimmed by `v < tmin or v > tmax`
+    (closed at `tmax`, unlike the data's `≥ tmax`) to `UNEST`; a
+    `bicalib` calibration file with `ncutv` secondary thresholds, an
+    `(ncutv + 1) × ncut` table of prior probabilities, and `B(z)` per
+    threshold, each checked to lie in [0, 1] (l. 288–321). There are no
+    point soft data, no `imbsim` switch and no `maxsec`.
+  - **Every node without a hard datum is soft** (l. 706–716): its `sim` holds
+    the secondary value and `tmp` a marker, so the node search accepts it as
+    a soft node with no limit on how many (the `maxsec` test is removed,
+    l. 1081). Its indicator at threshold k is `calib(class, k)`, the class
+    from the secondary thresholds (`≤ vcut(1)` → 1, `> vcut(ncutv)` →
+    `ncutv + 1`, l. 1199–1211). A **trimmed secondary (−99) is not
+    excluded**: it falls in class 1 and enters the system as data.
+  - **Markov–Bayes is always applied** when soft nodes are present
+    (l. 1314); the node being simulated finds its own secondary at offset 0,
+    so the collocated secondary always conditions it.
+  - Only nodes without a hard datum are simulated (`tmp < 0.5`, l. 740).
+  - The covariance table is not capped at `nx − 1`, `ny − 1` (l. 938).
+- **`sisim_lm`, a locally varying prior mean:**
+  - **Inputs:** a gridded file with `ncut` columns, the prior mean of each
+    indicator at each node, in node order (l. 407–451); no soft data, no
+    `ktype` (SK only), no `maxsec`.
+  - **SK around each node's prior** (l. 749–755, `krige` l. 1310): the
+    residuals of all data and nodes are taken from the **target's** prior,
+    as `kt3d`'s locally varying mean (F-032, D-059).
+  - **Invalid priors** (`< EPSLON` or `> 1`) are meant to be replaced by
+    the global cdf (comment, l. 743–746), but that `cdf` array is
+    **overwritten** with the local priors whenever a node has no data or
+    nodes (l. 735–737), so the replacement takes the priors of the last such
+    node, or the global cdf if none yet: path-dependent. The replacement is
+    written back into `primn` and so carries over to later realizations.
+    In the no-data branch an invalid prior is drawn from unreplaced.
+  - Data under `sstrat = 0` use `nsec = 1` in `setsupr` (l. 556), unlike
+    `sisim`'s 0. TODO(parity-verify): what the extra sorted array does there.
+  - The covariance table is not capped at `nx − 1`, `ny − 1` (l. 899).
+- **Shared:** all three keep `ksol`, `ordrel`, `beyond`, the single
+  `acorni` per simulated node, the random path and `MAXZ = 1`.
+
+## D-068: Scope of the sisim spec
+- Status: decided
+- Topic: sisim.md
+- Question: Which of GSLIB's sequential indicator programs does the spec
+  cover?
+- Options: all of `SISIM.FOR`; `SISIM.FOR` with hard data only (soft data
+  and Markov–Bayes later, with `bicalib`); `SISIM.FOR` plus `sisim_gs`
+  and `sisim_lm`.
+- Decision: **`SISIM.FOR` plus `sisim_gs` and `sisim_lm`** (owner). In
+  scope: continuous and categorical variables, many thresholds, full and
+  median IK, SK and OK, order-relation corrections, every tail and middle
+  option including tabulated values, point soft data with Markov–Bayes,
+  gridded secondary data with a calibration table (`sisim_gs`), locally
+  varying prior means (`sisim_lm`), the multiple grid, both search
+  strategies. Deferred: 3-D fixtures (the stock builds have `MAXZ = 1`;
+  they need a recorded source patch, as for `sgsim`), the `.par` adapter
+  (D5), the exact-stream mode, and `bicalib` itself (its output is an
+  input here).
+- Rationale: the owner wants the indicator family closed in one spec.
+  The variants are small diffs of one program (F-038), so they share one
+  kernel; `AGENTS.md` *scoped edits* is kept by the plan's step sizes.
+- Consequences: the library needs one configurable kernel with three kinds
+  of secondary information (none, point soft data, gridded secondary with
+  a calibration), not three programs. The variants' own defects (F-038)
+  need decisions.
+
+## D-069: Kernel shape: a pure plan, then a sequential pass
+- Status: decided
+- Topic: sisim.md (and parallelism.md)
+- Question: How should the `sisim` kernel be shaped so that parallel and
+  GPU execution can be added without rewriting the algorithm?
+- Options: plan then pass; the fused loop as now (parallel only across
+  realizations); plan/pass plus reuse of one path across realizations; a
+  parallel, conflict-free path schedule.
+- Decision: **plan, then pass.**
+  - **Plan** (pure, value-free): for one realization, the random path, the
+    uniforms (one per *simulated* path position, in path order, drawn up
+    front from the realization's stream; nodes holding data draw none, as
+    GSLIB, F-037; amended while writing the requirements), and for every simulated node its neighbourhood (data rows,
+    node indices, soft flags) and its weights for every threshold (or one
+    set under median IK), or its typed failure. Computed over **fixed
+    chunks of path positions**, fixed by the algorithm, not the thread
+    count, so a chunk can be planned in parallel and handed to the pass
+    while the next is planned; memory stays bounded.
+  - **Pass** (sequential): in path order, each node's ccdf from its weights
+    and the indicators of its neighbours, the order-relation correction,
+    the draw.
+  - The fused loop is kept as a test reference, as the pair loop was for
+    D-032.
+- Rationale:
+  - in all three programs (F-037, F-038) the weights depend only on the
+    geometry, the models, the data and soft-data sets, and which nodes are
+    informed; that last depends only on path order, never on simulated
+    values. Only the dot products, `ordrel` and the draw need earlier
+    results;
+  - the solves, O(m³) per threshold, dominate; the pass is O(m·K) per node;
+  - each node's plan is computed by the same arithmetic as in the fused
+    loop, so results are bit-identical and independent of the thread
+    count (`AGENTS.md` precedence 1; P1);
+  - drawing the uniforms up front keeps ACORN's order (the path's draws,
+    then one per simulated node in path order, F-037), so the exact-stream
+    mode stays possible;
+  - the plan is a batch of small dense SPD solves in flat arrays, which is
+    the shape a GPU kernel would take later (D-033: only with evidence).
+- Consequences:
+  - a node that GSLIB leaves at −99 (an all-zero categorical pdf, F-037)
+    stays uninformed for later nodes, so it depends on values; this happens
+    only under a legacy policy, and that policy uses the fused loop;
+  - path reuse across realizations and parallel path schedules are
+    recorded as possible extensions (ROADMAP §5), off by default, since
+    they change the statistics or the path;
+  - `sgsim` has the same structure (its weights and variances are
+    value-free too) and can adopt the plan later; out of scope here.
+
+## D-070: Hard data at nodes follow SISIM.FOR exactly
+- Status: decided
+- Topic: sisim.md
+- Question: How does a hard datum at (or assigned to) a node enter `sisim`'s
+  systems?
+- Options: GSLIB's rule exactly; GSLIB's rule with held data dropped
+  before the `ndmax` truncation (a divergence); today's `sequential()` rule
+  (the datum stays in the data search, its node is not informed).
+- Decision: **GSLIB's rule, exactly** (F-037, `SISIM.FOR` l. 679–717, 772,
+  1158). A datum within L1 `0.0001` of its node (`sstrat = 0`), or every
+  datum (`sstrat = 1`), is held by its node, keeping the closer of two (the
+  later on a tie; under `sstrat = 1`, D-028's `OnSharedNode` still applies,
+  and the default stays an error). A held datum is an informed node, found
+  only by the node search, and is never in a system as a datum. Under
+  `sstrat = 0` the data search keeps its nearest `ndmax` **before** held
+  data and data missing at the threshold are removed.
+- Rationale: this is what `sisim` does, not a coercion: it decides which
+  neighbours enter the system, so it matters for statistical parity
+  (`AGENTS.md` precedence 3). Truncating first is wasteful but harmless: no
+  value is changed or invented.
+- Consequences:
+  - the `sisim` kernel does not reuse `sequential()`'s data-at-node rule;
+  - the L1 `0.0001` threshold is an absolute length, as in GSLIB, and is
+    documented as such;
+  - with soft data, the removal "missing at this threshold" is per
+    threshold, so the systems of one node can differ in size between
+    thresholds (full IK).
+
+## D-071: Indicator coding and input validation
+- Status: decided
+- Topic: sisim.md
+- Question: How are hard data coded as indicators, where does the global
+  distribution come from, and what is validated?
+- Options: strict validation (below); strict with a pdf rescaled to sum
+  to 1; permissive, as GSLIB.
+- Decision:
+  - **Indicators** (settled by F-037 and D-050, not asked): continuous
+    `I_k = 1` iff `z ≤ z_k`. The current `simulation::sisim` uses `z < z_k`;
+    that is a bug, fixed with a regression test at a datum equal to a
+    threshold.
+  - **Global distribution:** a required input (GSLIB's `cdf`), the SK mean
+    of each threshold and the distribution drawn from where nothing is
+    found. Nothing is computed from the data unless asked: the CLI may offer
+    an explicit "from the data" option.
+  - **Validation**, each failure `Error::InvalidInput` naming the item:
+    - at least one threshold; thresholds strictly increasing and finite;
+    - continuous: each cdf value in [0, 1], non-decreasing;
+    - categorical: each probability in [0, 1], their sum within `1e-6` of 1
+      (a tolerance for values typed by hand, not a numerical bound);
+    - categorical: categories are distinct exact integers, and each hard
+      datum equals one of them exactly. GSLIB's `int(v + 0.5)` matching is
+      the legacy policy `CategoryMatch::GslibRounded` (a datum matching no
+      category then has every indicator 0, as in GSLIB);
+    - one model per threshold (full IK) or one model (median IK), each a
+      valid covariance (`CovarianceModel`).
+- Rationale: GSLIB checks none of these, and a short pdf can leave a node
+  at −99 (F-037); `AGENTS.md` *explicit failure over silent coercion*
+  (precedence 2) and D-050's exact categories.
+- Consequences: `CategoryMatch` joins the policies the compatibility mode
+  selects (D5). GSLIB's refusal of the Gaussian structure is a separate
+  question.
+
+## D-072: Unsolvable and empty systems; the Gaussian structure
+- Status: decided
+- Topic: sisim.md
+- Question: What happens when a threshold's system is singular or empty,
+  which GSLIB turns into probability 0 silently (F-037)?
+- Options: an error, with SK on no data giving the prior mean; an error
+  for both singular and empty systems; a fallback to the prior mean.
+- Decision:
+  - **Singular:** `Error::SingularSystem` by D-055's rcond test, naming
+    the node, the threshold and the realization. Legacy:
+    `OnSingular::GslibZero` with `SingularTest::GslibKsol` (`ksol`'s
+    absolute pivot `< 1e-7`, and `neq ≤ 1` except SK with one equation),
+    giving probability 0 as GSLIB.
+  - **Empty threshold** (every neighbour missing at that threshold): SK
+    returns the prior mean (`cdf(k)`, or the node's prior under
+    `sisim_lm`), which *is* SK with no data. OK with no data is
+    `Error::TooFewData`. Under the legacy policy both give 0, as GSLIB.
+  - **Gaussian structures** (settled by the source, not asked): refused
+    as `Error::InvalidInput`, as GSLIB's `stop` (l. 255).
+- Rationale: `AGENTS.md` *explicit failures*, never swallow singular
+  systems; precedence 2. GSLIB's 0 is not a fallback but a wrong answer
+  (for SK, the prior mean is the estimate).
+- Consequences: errors are found in the plan (D-069), before any value
+  is drawn; the first error in path order is reported (P2's rule).
+  `GslibZero` is a new `OnSingular` variant, selected by `--gslib-compat`.
+
+## D-073: Order relations and drawing from the ccdf
+- Status: decided
+- Topic: sisim.md
+- Question: How are GSLIB's drawing edge cases handled (F-037)?
+- Options: as below; as below plus a legacy policy for middle option 3;
+  reproduce GSLIB in every case.
+- Decision:
+  - **Order relations** (not asked, the algorithm itself): `ordrel` as
+    written: clamp to [0, 1]; continuous, the mean of the upward
+    running-max and downward running-min passes; categorical, divided by
+    the sum. Per realization the count, mean and maximum correction per
+    threshold are returned as diagnostics (GSLIB's report).
+  - **(a) An all-zero categorical pdf** after correction:
+    `Error::InvalidInput` naming the node and realization. Legacy
+    `OnEmptyPdf::GslibUnest`: the node is unestimated (`None`, written as
+    the missing code) and stays uninformed; this policy runs the fused
+    loop, since it depends on values (D-069).
+  - **(b) A draw above the cumulative sum:** if the excess is within
+    `K·ε` (K categories), the last category with positive probability;
+    beyond that, an error (it cannot happen after a successful
+    normalisation).
+  - **(c) `beyond`'s middle option 3** overwrites its guarded inverse with
+    an unguarded one (`BEYOND.FOR` l. 242–246): a defect, fixed (the
+    guarded value is kept) and listed in ROADMAP §2, with no legacy
+    policy, as `picksup` (D-025).
+  - Tails and middle options are those of `beyond` (lower 1–3, middle 1–3,
+    upper 1–4), with the final clamp to `[zmin, zmax]`, which is part of
+    the options' definition.
+- Rationale: precedence 2; −99 written as a simulated value is a
+  fabricated datum. (b) is rounding, not a coercion of the model.
+- Consequences: `beyond` becomes a pure library function shared with the
+  `nscore`/`backtr` work (PLAN D2) and `postik`; its forward direction
+  (z → p) is specified too, as those programs need it.
+
+## D-074: Soft and secondary data: the defects
+- Status: decided
+- Topic: sisim.md
+- Question: What is done about the four soft-data defects of F-037 and
+  F-038?
+- Options: as below; as below but co-located soft data dropped by
+  default; GSLIB's once-per-run draw kept as the default.
+- Decision:
+  1. **A soft datum held by a node, without Markov–Bayes, is drawn per
+     realization**: from its order-corrected soft ccdf, with the uniform of
+     its node's path position (D-069), when the pass reaches it. Legacy
+     `SoftDraw::OncePerRun`: GSLIB's draws (one per soft datum, in file
+     order, before the first realization), for exact-stream work and for
+     the fixtures that compare against it.
+  2. **A soft datum at the location of a hard datum** is
+     `Error::InvalidInput` naming both rows. Legacy
+     `SoftAtHard::Drop` (GSLIB's L1 ≤ `1e-20` test).
+  3. **`sisim_gs`: a missing (trimmed) secondary** means no soft datum at
+     that node. A defect fix, no legacy policy, listed in ROADMAP §2.
+  4. **`sisim_lm`: a prior outside (0, 1]** is `Error::InvalidInput`
+     naming the node and threshold. No legacy policy: GSLIB's replacement
+     is path-dependent and persists across realizations (F-038), so it
+     cannot be reproduced statistically. Missing priors are `None` in
+     memory and also an error.
+- Rationale: (1) GSLIB's single draw makes every realization agree at
+  soft nodes, understating uncertainty: a known defect is fixed, not taken
+  as proof (`AGENTS.md`, *Legacy behaviour*). (2)–(4) precedence 2.
+- Consequences: soft-data fixtures without Markov–Bayes are compared under
+  `SoftDraw::OncePerRun`; the default is checked against invariants (each
+  soft node's value distribution over realizations follows its ccdf).
+
+## D-075: Covariance lookup table and node-search ranking
+- Status: decided
+- Topic: sisim.md (shared with `sgsim`'s open table item)
+- Question: Are node covariances tabulated, and which covariance ranks
+  the node search?
+- Options: a per-threshold flat table with GSLIB's ranking threshold; a
+  table with a node search ranked per threshold; no table.
+- Decision:
+  - **Table:** per threshold, a flat contiguous array of `C(i·xsiz,
+    j·ysiz, k·zsiz)` over the node search's offsets, by the same
+    `CovarianceModel` arithmetic as direct evaluation; node–node and
+    node–target covariances read it, anything involving a datum is
+    evaluated directly (F-037). Its extent is the node search's (S10;
+    `TableExtent::Gslib` as legacy). The same table serves `sgsim`
+    later (ROADMAP §1, "covariance lookup table").
+  - **Node ranking:** by the covariance of threshold `max(⌊K/2⌋, 1)`
+    (1-based, as GSLIB), so all thresholds share one node neighbourhood
+    per node; D-026's total order breaks ties.
+- Rationale: GSLIB's algorithm (precedence 3); one neighbourhood per node
+  keeps the plan small (D-069); a flat table is the array a GPU kernel
+  would read (D-033).
+- Consequences: a property test checks the table against direct
+  evaluation within rounding (`4ε·C(0)`); a stated requirement that the
+  ranking threshold is GSLIB's, tested with thresholds of different
+  ranges.
+
+## D-076: Parity evidence for sisim
+- Status: decided
+- Topic: sisim.md (harness.md)
+- Question: Which fixtures and statistics show `sisim` parity?
+- Options: exact plus nine statistical cases at N = 100; the same with
+  five cases; the same with N = 400.
+- Decision:
+  - **(A) Exact fixtures:** unconditional, search radius below the node
+    spacing, so nothing is found and each node is `beyond(global cdf, u)`
+    with `u` GSLIB's ACORN draw along GSLIB's path (`random::Acorn`,
+    `random::gslib_path`, as RN7). Values are compared bit for bit after the
+    recipe widens `f8.4`. One case per lower, middle and upper option,
+    tabulated values included, and a categorical case. Where middle option
+    3's overwrite (D-073) changes a value, the harness reproduces GSLIB's
+    arithmetic to explain the difference (D-016) and counts the cases.
+  - **(B) Statistical fixtures:** 2-D, 16 × 16 nodes, N = 100. Per
+    realization: the proportion at or below each threshold (each category's
+    proportion); indicator semivariograms along x and y at lags 1–6 for each
+    threshold; the order-relation violation rate per threshold. Ensemble
+    means compared within 5 combined standard errors (D-040); hard data
+    reproduced exactly at their nodes in every realization of both.
+    Cases: continuous SK full IK; OK; median IK; categorical; soft data with
+    Markov–Bayes; soft data without (under `SoftDraw::OncePerRun`,
+    `SoftAtHard::Drop`); multiple grid; `sisim_gs`; `sisim_lm`.
+  - **Mutation checks** for each new comparison, counts recorded in the
+    finding (PLAN §6).
+- Rationale: D-011 and D-040 as for `sgsim`; (A) checks the path, draws and
+  `beyond` with no kriging in the way, so the statistical cases need only
+  test the kriging and the order relations.
+- Consequences: the oracle recipe gains a `sisim` (and `sisim_gs`,
+  `sisim_lm`) case generator; every legacy policy a fixture needs is
+  named in its `case.toml`.
+
+## D-077: Library API and CLI
+- Status: decided
+- Topic: sisim.md
+- Question: What do the library and CLI look like, and does today's
+  `sisim --threshold` survive?
+- Options: extend and keep the old form; replace it; deprecate it.
+- Decision:
+  - **Library:** one configuration, built only valid (D-064, D-071),
+    with the variants as types rather than flags (PLAN D7):
+    - `Variable::{Continuous { thresholds, cdf }, Categorical { categories,
+      pdf }}`;
+    - `IndicatorModels::{Full(per threshold), Median { model, threshold }}`;
+    - `IndicatorKriging::{Simple, Ordinary, SimpleWithPrior(per node and
+      threshold)}` (`sisim_lm`: SK only, as GSLIB);
+    - `Secondary::{None, Soft { data, markov_bayes: Option<B per
+      threshold> }, Gridded { values, calibration }}`;
+    - `Tails` (D-073), searches (`Searches`), and the legacy policies of
+      D-070 to D-074.
+    A pure plan function and a pass function (D-069), and a convenience
+    that runs both for one realization. The result: `Vec<Option<f64>>` in
+    node order (`None` only under `OnEmptyPdf::GslibUnest`) and the
+    order-relation statistics.
+  - **CLI:** `sisim --threshold T` is **kept** with the same flags and
+    `ind_i` output, run by the new kernel as one continuous threshold with
+    the data proportion as its cdf (the explicit "from the data" choice of
+    D-071, implied by that form and documented). Its only change is the
+    `z ≤ t` fix, noted in the changelog. The full form adds `--thresholds`
+    with `--cdf` (or `--categories` with `--pdf`, or `--cdf-from-data`),
+    a model per threshold or `--median-ik`, `--kriging`, soft or gridded
+    secondary inputs, tails, and `--gslib-compat`, and writes `sim_i`
+    values. The two forms are mutually exclusive.
+- Rationale: existing invocations keep working (backward compatibility),
+  with the same kernel underneath; domain types instead of a bag of flags.
+- Consequences: `--gslib-compat` for `sisim` selects `OnSingular::GslibZero`
+  with `SingularTest::GslibKsol`, `CategoryMatch::GslibRounded`,
+  `OnEmptyPdf::GslibUnest`, `SoftDraw::OncePerRun`, `SoftAtHard::Drop`,
+  `TableExtent::Gslib` and the two-part search's legacy policies.
+  Fixed-format output waits for the `.par` adapter (D5).
