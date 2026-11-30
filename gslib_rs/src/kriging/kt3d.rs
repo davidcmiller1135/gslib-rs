@@ -19,13 +19,15 @@
 //! whose value is missing is resolved before the search, as `kt3d` does
 //! (`KT3D.FOR`, lines 659–667).
 //!
-//! Not yet ported (`docs/spec/kt3d.md`): trend estimation,
-//! cross-validation and jackknife.
+//! [`cross_validate`] and [`jackknife`] estimate known values (GSLIB
+//! `koption = 1, 2`) and [`summarize`] their errors (D-062).
 
 use crate::error::{Result, check_lengths};
 use crate::geometry::Point3;
 use crate::kriging::{Estimate, Kriging, target_value};
-use crate::search::{DataSearch, Neighbourhood, OnTooFewData};
+use crate::num::to_f64;
+use crate::sample::Sample;
+use crate::search::{Candidate, DataSearch, Neighbourhood, OnTooFewData};
 use crate::simulation::Grid;
 
 /// The search and the kriging configuration used at every target.
@@ -77,13 +79,33 @@ pub fn estimate_at_with(
         data.samples().len(),
         secondary.len(),
     )?;
+    estimate_excluding(
+        estimation,
+        data,
+        secondary,
+        target,
+        target_secondary,
+        |_| false,
+    )
+}
+
+/// The search and solve at one target, without the candidates `exclude`
+/// rejects. `secondary` is per datum (missing entries read as `None`).
+fn estimate_excluding(
+    estimation: Estimation<'_>,
+    data: &impl Neighbourhood,
+    secondary: &[Option<f64>],
+    target: Point3,
+    target_secondary: Option<f64>,
+    exclude: impl Fn(&Candidate) -> bool,
+) -> Result<Option<Estimate>> {
     if let (Some(policy), None) = (estimation.kriging.on_missing_target(), target_secondary) {
         target_value(None, policy, target)?;
         return Ok(None);
     }
     let Some(rows) = estimation
         .on_too_few
-        .resolve(estimation.search.select(data, target))?
+        .resolve(estimation.search.select_excluding(data, target, exclude))?
     else {
         return Ok(None);
     };
@@ -99,6 +121,176 @@ pub fn estimate_at_with(
         .kriging
         .solve_with(&near, &values, target, target_secondary)?
         .map(|s| s.estimate))
+}
+
+/// Which data a cross-validation or jackknife target leaves out of its
+/// search (D-062).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CrossValidationExclusion {
+    /// Cross-validation leaves out the target's own row; a jackknife leaves
+    /// out nothing (its targets are not data).
+    #[default]
+    OwnRow,
+    /// GSLIB's: every datum within L1 distance `< 1e-6` of the target, in
+    /// raw units, for cross-validation and jackknife alike (`KT3D.FOR`,
+    /// lines 685–688). With an octant search, GSLIB applies the octant quota
+    /// before dropping them, which this does not reproduce.
+    GslibCoincident,
+}
+
+/// `kt3d`'s `EPSLON` for the coincidence of a datum and a target (L1, raw).
+const GSLIB_COINCIDENT_L1: f64 = 1e-6;
+
+impl CrossValidationExclusion {
+    fn excludes(
+        self,
+        own_row: Option<usize>,
+        data: &[Sample],
+        c: &Candidate,
+        target: Point3,
+    ) -> bool {
+        match self {
+            Self::OwnRow => own_row == Some(c.row),
+            Self::GslibCoincident => data.get(c.row).is_some_and(|d| {
+                let l = d.location();
+                (l.x - target.x).abs() + (l.y - target.y).abs() + (l.z - target.z).abs()
+                    < GSLIB_COINCIDENT_L1
+            }),
+        }
+    }
+}
+
+/// One cross-validated or jackknifed target (D-062).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Validated {
+    /// The target's location.
+    pub location: Point3,
+    /// Its true value, if known.
+    pub truth: Option<f64>,
+    /// The estimate, or `None` if unestimated.
+    pub estimate: Option<Estimate>,
+}
+
+impl Validated {
+    /// `estimate − truth`, if both are known.
+    #[must_use]
+    pub fn error(&self) -> Option<f64> {
+        Some(self.estimate?.value - self.truth?)
+    }
+}
+
+/// The errors of a validation over the targets with both an estimate and a
+/// true value (D-062; GSLIB's screen summary also adds UNEST errors).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Summary {
+    /// Targets with an error.
+    pub count: usize,
+    /// Mean error (bias).
+    pub mean_error: f64,
+    /// Mean absolute error.
+    pub mean_absolute_error: f64,
+    /// Mean squared error.
+    pub mean_squared_error: f64,
+}
+
+/// The [`Summary`] of `results`, or `None` if no target has an error.
+#[must_use]
+pub fn summarize(results: &[Validated]) -> Option<Summary> {
+    let errors: Vec<f64> = results.iter().filter_map(Validated::error).collect();
+    let count = errors.len();
+    if count == 0 {
+        return None;
+    }
+    let n = to_f64(count);
+    Some(Summary {
+        count,
+        mean_error: errors.iter().sum::<f64>() / n,
+        mean_absolute_error: errors.iter().map(|e| e.abs()).sum::<f64>() / n,
+        mean_squared_error: errors.iter().map(|e| e * e).sum::<f64>() / n,
+    })
+}
+
+/// Leave-one-out cross-validation (GSLIB `koption = 1`, D-062).
+///
+/// Every datum of `data`, in order, is estimated without the data
+/// `exclusion` leaves out. `secondary` holds one value per datum for an
+/// estimator that uses one (the datum's own value is the target's), and may
+/// be empty otherwise.
+///
+/// # Errors
+/// The first error, in data order; [`Error::LengthMismatch`](crate::Error::LengthMismatch)
+/// if the estimator needs `secondary` and it does not match the data.
+pub fn cross_validate(
+    estimation: Estimation<'_>,
+    data: &impl Neighbourhood,
+    secondary: &[Option<f64>],
+    exclusion: CrossValidationExclusion,
+) -> Result<Vec<Validated>> {
+    let samples = data.samples();
+    if estimation.kriging.needs_secondary() {
+        check_lengths("data and secondary values", samples.len(), secondary.len())?;
+    }
+    samples
+        .iter()
+        .enumerate()
+        .map(|(row, s)| {
+            let target = s.location();
+            let target_secondary = secondary.get(row).copied().flatten();
+            let estimate =
+                estimate_excluding(estimation, data, secondary, target, target_secondary, |c| {
+                    exclusion.excludes(Some(row), samples, c, target)
+                })?;
+            Ok(Validated {
+                location: target,
+                truth: Some(s.value()),
+                estimate,
+            })
+        })
+        .collect()
+}
+
+/// A jackknife target: a location not among the data, its true value if
+/// known, and its secondary value for an estimator that uses one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JackknifeTarget {
+    /// The location.
+    pub location: Point3,
+    /// The true value, if known.
+    pub truth: Option<f64>,
+    /// The secondary value (local mean or external drift), if any.
+    pub secondary: Option<f64>,
+}
+
+/// Jackknife (GSLIB `koption = 2`, D-062): every target estimated from
+/// `data`; a target without a true value is still estimated.
+///
+/// # Errors
+/// As [`cross_validate`].
+pub fn jackknife(
+    estimation: Estimation<'_>,
+    data: &impl Neighbourhood,
+    secondary: &[Option<f64>],
+    targets: &[JackknifeTarget],
+    exclusion: CrossValidationExclusion,
+) -> Result<Vec<Validated>> {
+    let samples = data.samples();
+    if estimation.kriging.needs_secondary() {
+        check_lengths("data and secondary values", samples.len(), secondary.len())?;
+    }
+    targets
+        .iter()
+        .map(|t| {
+            let estimate =
+                estimate_excluding(estimation, data, secondary, t.location, t.secondary, |c| {
+                    exclusion.excludes(None, samples, c, t.location)
+                })?;
+            Ok(Validated {
+                location: t.location,
+                truth: t.truth,
+                estimate,
+            })
+        })
+        .collect()
 }
 
 /// [`estimate_grid`] with a secondary variable: `secondary` per datum and
@@ -425,6 +617,104 @@ mod tests {
             ),
             "data lengths"
         );
+    }
+
+    /// K17 (D-062): leave-one-out equals kriging the data with that row
+    /// deleted; GSLIB's rule also drops a coincident duplicate.
+    #[test]
+    fn cross_validation_leaves_out_the_row() {
+        let mut data = field();
+        let first = data[0];
+        // A duplicate of datum 0 with another value, at the end.
+        data.push(s(
+            first.location().x,
+            first.location().y,
+            first.value() + 1.0,
+        ));
+        let index = SuperBlock::new(&data);
+        // Targets near the pair see both copies: singular, so unestimated.
+        let k = ordinary(Policies {
+            on_singular: OnSingular::Unestimated,
+            ..Policies::default()
+        });
+        let est = Estimation {
+            kriging: &k,
+            search: &search(3),
+            on_too_few: OnTooFewData::Unestimated,
+        };
+        let own = cross_validate(est, &index, &[], CrossValidationExclusion::OwnRow).unwrap();
+        assert_eq!(own.len(), data.len());
+        for row in [5, 17, 60] {
+            let mut without = data.clone();
+            without.remove(row);
+            let direct =
+                estimate_at(est, &SuperBlock::new(&without), data[row].location()).unwrap();
+            assert_eq!(own[row].estimate, direct, "row {row}");
+            assert_eq!(own[row].truth, Some(data[row].value()));
+        }
+        // OwnRow keeps the duplicate: datum 0 is estimated from its partner
+        // (exact interpolation at a datum's location).
+        let e0 = own[0].estimate.unwrap();
+        assert!((e0.value - (first.value() + 1.0)).abs() < 1e-9, "{e0:?}");
+        // GSLIB's rule drops both.
+        let gslib =
+            cross_validate(est, &index, &[], CrossValidationExclusion::GslibCoincident).unwrap();
+        let mut without = data.clone();
+        without.remove(data.len() - 1);
+        without.remove(0);
+        let direct = estimate_at(est, &SuperBlock::new(&without), first.location()).unwrap();
+        assert_eq!(gslib[0].estimate, direct);
+        assert_eq!(gslib[5].estimate, own[5].estimate, "no duplicate at row 5");
+    }
+
+    /// K19 (D-062): a jackknife target without a true value is estimated, has
+    /// no error, and the summary leaves it out.
+    #[test]
+    fn jackknife_and_summary() {
+        let data = field();
+        let index = SuperBlock::new(&data);
+        let k = ordinary(Policies::default());
+        let est = Estimation {
+            kriging: &k,
+            search: &search(3),
+            on_too_few: OnTooFewData::Unestimated,
+        };
+        let at = |x, y| Point3::new(x, y, 0.0);
+        let targets = [
+            JackknifeTarget {
+                location: at(40.0, 40.0),
+                truth: Some(1.0),
+                secondary: None,
+            },
+            JackknifeTarget {
+                location: at(60.0, 20.0),
+                truth: None,
+                secondary: None,
+            },
+            JackknifeTarget {
+                location: at(-900.0, 0.0),
+                truth: Some(2.0),
+                secondary: None,
+            },
+        ];
+        let got = jackknife(est, &index, &[], &targets, CrossValidationExclusion::OwnRow).unwrap();
+        assert!(
+            got[1].estimate.is_some() && got[1].error().is_none(),
+            "{:?}",
+            got[1]
+        );
+        assert!(got[2].estimate.is_none(), "too few data far away");
+        assert_eq!(
+            got[0].estimate,
+            estimate_at(est, &index, at(40.0, 40.0)).unwrap()
+        );
+        let summary = summarize(&got).unwrap();
+        let e = got[0].error().unwrap();
+        assert_eq!(summary.count, 1);
+        assert!((summary.mean_error - e).abs() < 1e-15);
+        assert!((summary.mean_absolute_error - e.abs()).abs() < 1e-15);
+        assert!(e.mul_add(-e, summary.mean_squared_error).abs() < 1e-15);
+        assert_eq!(summarize(&got[1..]), None);
     }
 
     /// K22 (D-030): the parallel map of `estimate_at` equals the sequential

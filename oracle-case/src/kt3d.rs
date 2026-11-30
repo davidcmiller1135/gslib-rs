@@ -47,6 +47,19 @@ pub enum Kriging {
     ExternalDrift,
 }
 
+/// What `kt3d` estimates (`koption`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Targets {
+    /// The grid's nodes (`koption = 0`).
+    #[default]
+    Grid,
+    /// Every row of the data file, cross-validated (`koption = 1`).
+    CrossValidation,
+    /// Every row of `jackknife_data` (`koption = 2`).
+    Jackknife,
+}
+
 /// Parameters of a `kt3d` case (`[parameters]` in `case.toml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -57,6 +70,17 @@ pub struct Params {
     pub coordinate_columns: [u32; 3],
     /// 1-based column of the variable.
     pub variable_column: u32,
+    /// Grid, cross-validation or jackknife (`koption`).
+    #[serde(default)]
+    pub targets: Targets,
+    /// The jackknife file (`jackfl`), for `targets = "jackknife"`; must be
+    /// listed in the case's `inputs`.
+    #[serde(default)]
+    pub jackknife_data: Option<String>,
+    /// Its columns `x y z variable secondary` (`ixlj iylj izlj ivrlj
+    /// iextvj`; 0: none).
+    #[serde(default = "default_jackknife_columns")]
+    pub jackknife_columns: [u32; 5],
     /// `[tmin, tmax]`; absent: no trimming.
     #[serde(default)]
     pub trimming_limits: Option<[f64; 2]>,
@@ -118,6 +142,10 @@ pub struct Params {
 /// The drift terms' names, in `idrif` order.
 pub const DRIFT_TERMS: [&str; 9] = ["x", "y", "z", "xx", "yy", "zz", "xy", "xz", "yz"];
 
+const fn default_jackknife_columns() -> [u32; 5] {
+    [1, 2, 0, 3, 0]
+}
+
 const fn default_grid_column() -> u32 {
     4
 }
@@ -150,6 +178,66 @@ impl Params {
             .map_err(|e: toml::de::Error| e.to_string())?;
         p.validate()?;
         Ok(p)
+    }
+
+    /// `kt3d`'s `ktype`.
+    const fn ktype(&self) -> u8 {
+        match self.kriging {
+            Kriging::Simple => 0,
+            Kriging::Ordinary => 1,
+            Kriging::LocalMean => 2,
+            Kriging::ExternalDrift => 3,
+        }
+    }
+
+    /// `kt3d`'s `koption`.
+    const fn koption(&self) -> u8 {
+        match self.targets {
+            Targets::Grid => 0,
+            Targets::CrossValidation => 1,
+            Targets::Jackknife => 2,
+        }
+    }
+
+    /// The checks on targets, secondary files, drift and trend.
+    fn validate_files(&self) -> Result<(), String> {
+        match (&self.jackknife_data, self.targets) {
+            (None, Targets::Jackknife) => {
+                return Err("targets = \"jackknife\" needs jackknife_data".to_owned());
+            }
+            (Some(_), Targets::Grid | Targets::CrossValidation) => {
+                return Err("jackknife_data is only read for targets = \"jackknife\"".to_owned());
+            }
+            (Some(f), Targets::Jackknife) if f.trim().is_empty() || f.len() > 40 => {
+                return Err("jackknife_data must be a file name of 1-40 characters".to_owned());
+            }
+            _ => {}
+        }
+        if self.estimate_trend && matches!(self.kriging, Kriging::Simple | Kriging::LocalMean) {
+            return Err("estimate_trend needs ordinary kriging or external drift (the SK trend is the known mean)".to_owned());
+        }
+        let secondary = matches!(self.kriging, Kriging::LocalMean | Kriging::ExternalDrift);
+        match (&self.secondary_grid, secondary) {
+            (None, true) => {
+                return Err("local_mean and external_drift need secondary_grid".to_owned());
+            }
+            (Some(_), false) => {
+                return Err(
+                    "secondary_grid is only read for local_mean and external_drift".to_owned(),
+                );
+            }
+            (Some(f), true) if f.trim().is_empty() || f.len() > 40 => {
+                return Err("secondary_grid must be a file name of 1-40 characters".to_owned());
+            }
+            _ => {}
+        }
+        if self.kriging == Kriging::ExternalDrift && self.secondary_column == 0 {
+            return Err("external_drift needs secondary_column (kt3d stops without it)".to_owned());
+        }
+        if self.secondary_grid_column == 0 {
+            return Err("secondary_grid_column is 1-based".to_owned());
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -192,30 +280,7 @@ impl Params {
                     .to_owned(),
             );
         }
-        if self.estimate_trend && matches!(self.kriging, Kriging::Simple | Kriging::LocalMean) {
-            return Err("estimate_trend needs ordinary kriging or external drift (the SK trend is the known mean)".to_owned());
-        }
-        let secondary = matches!(self.kriging, Kriging::LocalMean | Kriging::ExternalDrift);
-        match (&self.secondary_grid, secondary) {
-            (None, true) => {
-                return Err("local_mean and external_drift need secondary_grid".to_owned());
-            }
-            (Some(_), false) => {
-                return Err(
-                    "secondary_grid is only read for local_mean and external_drift".to_owned(),
-                );
-            }
-            (Some(f), true) if f.trim().is_empty() || f.len() > 40 => {
-                return Err("secondary_grid must be a file name of 1-40 characters".to_owned());
-            }
-            _ => {}
-        }
-        if self.kriging == Kriging::ExternalDrift && self.secondary_column == 0 {
-            return Err("external_drift needs secondary_column (kt3d stops without it)".to_owned());
-        }
-        if self.secondary_grid_column == 0 {
-            return Err("secondary_grid_column is 1-based".to_owned());
-        }
+        self.validate_files()?;
         if self.max_data == 0 || self.max_data > MAX_DATA || self.min_data > self.max_data {
             return Err(format!(
                 "need 0 <= min_data <= max_data <= {MAX_DATA}, max_data >= 1"
@@ -261,12 +326,7 @@ impl Params {
         let [r0, r1, r2] = self.search_radii;
         let [s1, s2, s3] = self.search_angles;
         let [dx, dy, dz] = self.discretisation;
-        let ktype = match self.kriging {
-            Kriging::Simple => 0,
-            Kriging::Ordinary => 1,
-            Kriging::LocalMean => 2,
-            Kriging::ExternalDrift => 3,
-        };
+        let ktype = self.ktype();
         let mut par = String::new();
         // Writing to a String cannot fail.
         let mut line = |text: String| {
@@ -285,9 +345,18 @@ impl Params {
             "{}   \\trimming limits",
             crate::trimming_line(self.trimming_limits)
         ));
-        line("0   \\option: 0=grid, 1=cross, 2=jackknife".to_owned());
-        line("none.dat   \\file with jackknife data".to_owned());
-        line("1 2 0 3 0   \\columns for X,Y,Z,vr and sec var".to_owned());
+        let koption = self.koption();
+        line(format!(
+            "{koption}   \\option: 0=grid, 1=cross, 2=jackknife"
+        ));
+        line(format!(
+            "{}   \\file with jackknife data",
+            self.jackknife_data.as_deref().unwrap_or("none.dat")
+        ));
+        let [jx, jy, jz, jv, je] = self.jackknife_columns;
+        line(format!(
+            "{jx} {jy} {jz} {jv} {je}   \\columns for X,Y,Z,vr and sec var"
+        ));
         line("2   \\debugging level: 0,1,2,3".to_owned());
         line(format!("{DEBUG_FILE}   \\file for debugging output"));
         line(format!("{OUTPUT_FILE}   \\file for kriged output"));
@@ -460,6 +529,38 @@ structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50
                 "{lvm}secondary_grid = \"g.dat\"\ndrift_terms = [\"x\"]\n"
             )),
             "LVM drift"
+        );
+    }
+
+    #[test]
+    fn targets_lines() {
+        let jk = format!(
+            "{PARAMS}targets = \"jackknife\"\njackknife_data = \"jk.dat\"\njackknife_columns = [1, 2, 0, 4, 0]\n"
+        );
+        let p = Params::from_table(&jk.parse().unwrap()).unwrap();
+        let par = p.to_par();
+        let lines: Vec<&str> = par.lines().collect();
+        assert!(lines[7].starts_with("2 "), "koption: {par}");
+        assert!(lines[8].starts_with("jk.dat "), "{par}");
+        assert!(lines[9].starts_with("1 2 0 4 0 "), "{par}");
+        let bad = |t: &str| Params::from_table(&t.parse().unwrap()).is_err();
+        assert!(
+            bad(&format!("{PARAMS}targets = \"jackknife\"\n")),
+            "no file"
+        );
+        assert!(
+            bad(&format!("{PARAMS}jackknife_data = \"jk.dat\"\n")),
+            "file for a grid"
+        );
+        let xv = format!("{PARAMS}targets = \"cross_validation\"\n");
+        assert!(
+            Params::from_table(&xv.parse().unwrap())
+                .unwrap()
+                .to_par()
+                .lines()
+                .nth(7)
+                .unwrap()
+                .starts_with("1 ")
         );
     }
 

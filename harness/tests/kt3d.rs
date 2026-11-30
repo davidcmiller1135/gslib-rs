@@ -46,6 +46,9 @@ mod kt3d {
     use gslib_rs::error::Error;
     use gslib_rs::geometry::Point3;
     use gslib_rs::io::{Extraction, GslibData, Trimming, parse_gslib};
+    use gslib_rs::kriging::kt3d::{
+        CrossValidationExclusion, Estimation, JackknifeTarget, cross_validate, jackknife,
+    };
     use gslib_rs::kriging::{
         BlockCoincidence, BlockSupport, Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm,
         Estimator, GslibSystem, Kriging, LocalMeanResiduals, OnMissingSecondary, OnSingular,
@@ -53,7 +56,9 @@ mod kt3d {
     };
     use gslib_rs::model::{CovarianceModel, VariogramModel};
     use gslib_rs::sample::Sample;
-    use gslib_rs::search::{BruteForce, DataSearch, SearchEllipsoid};
+    use gslib_rs::search::{
+        BruteForce, Candidate, DataSearch, OnTooFewData, SearchEllipsoid, SuperBlock,
+    };
     use harness::compare::{Comparison, DIRECT, Tolerance};
     use harness::kt3d::{
         Block, GslibSuperBlocks, ellipsoid, model, node, parse_block_covariance, parse_debug,
@@ -61,7 +66,7 @@ mod kt3d {
     };
     use nalgebra::DMatrix;
     use oracle_case::Fixture;
-    use oracle_case::kt3d::{DEBUG_FILE, Kriging as Kriging3d, OUTPUT_FILE, Params};
+    use oracle_case::kt3d::{DEBUG_FILE, Kriging as Kriging3d, OUTPUT_FILE, Params, Targets};
 
     /// GSLIB's unestimated code (`KT3D.INC`).
     const UNEST: f64 = -999.0;
@@ -584,6 +589,243 @@ mod kt3d {
         });
     }
 
+    /// A target of a cross-validation or jackknife case, as `kt3d` reads it:
+    /// every row of the file, untrimmed (`KT3D.FOR` lines 643–653).
+    struct ValidationTarget {
+        location: Point3,
+        /// The raw value (`-999` included).
+        truth: f64,
+        /// The sample this row is, for cross-validation.
+        sample: Option<usize>,
+    }
+
+    /// The targets `kt3d` reads: the data file (cross-validation) or the
+    /// jackknife file, a coordinate column of 0 meaning the grid origin.
+    fn validation_targets(fixture: &Fixture, setup: &Setup) -> Vec<ValidationTarget> {
+        let p = &setup.p;
+        let (file, [cx, cy, cz, cv, _]) = if p.targets == Targets::Jackknife {
+            (p.jackknife_data.clone().unwrap(), p.jackknife_columns)
+        } else {
+            let [x, y, z] = p.coordinate_columns;
+            (p.data.clone(), [x, y, z, p.variable_column, 0])
+        };
+        let data = parse_gslib(&std::fs::read_to_string(fixture.dir.join(file)).unwrap()).unwrap();
+        let column = |c: u32, fallback: f64| -> Vec<f64> {
+            match c {
+                0 => vec![fallback; data.nrows()],
+                c => data.column(usize::try_from(c - 1).unwrap()).unwrap(),
+            }
+        };
+        let [x0, y0, z0] = p.grid_origin;
+        let (xs, ys, zs, vs) = (
+            column(cx, x0),
+            column(cy, y0),
+            column(cz, z0),
+            column(cv, UNEST),
+        );
+        let mut next_sample = 0;
+        (0..data.nrows())
+            .map(|r| {
+                let location = Point3::new(xs[r], ys[r], zs[r]);
+                let sample = (p.targets == Targets::CrossValidation).then(|| {
+                    let k = next_sample;
+                    next_sample += 1;
+                    k
+                });
+                ValidationTarget {
+                    location,
+                    truth: vs[r],
+                    sample,
+                }
+            })
+            .collect()
+    }
+
+    /// Compare a cross-validation or jackknife case (`docs/spec/kt3d.md` step
+    /// 7, D-062): per target, kt3d's selection under its coincidence rule,
+    /// its UNEST pattern, the solved systems (in file order), the output
+    /// columns, and the library's `cross_validate`/`jackknife` end to end.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one pass over the targets, case by case"
+    )]
+    fn check_validation(fixture: &Fixture, s: &Setup, name: &str) -> Vec<String> {
+        let read = |file: &str| std::fs::read_to_string(fixture.dir.join(file)).unwrap();
+        let out = parse_gslib(&read(OUTPUT_FILE)).unwrap();
+        let blocks = parse_debug(&read(DEBUG_FILE)).unwrap();
+        let gslib_blocks = GslibSuperBlocks::new(&s.p, &s.samples, &s.ellipsoid);
+        let brute = BruteForce::new(&s.samples);
+        let mut cmp = Comparison::new(&fixture.case);
+        let mut cal = Calibration::default();
+        let targets = validation_targets(fixture, s);
+        cmp.structure(out.nrows() == targets.len() && out.ncols() == 7, || {
+            format!(
+                "{} x {} output, expected {} x 7",
+                out.nrows(),
+                out.ncols(),
+                targets.len()
+            )
+        });
+        if s.p.targets == Targets::CrossValidation {
+            // gslib-rs cross-validates the extracted data only (D-062).
+            cmp.structure(targets.len() == s.samples.len(), || {
+                "cross-validation case with trimmed data rows: not compared".to_owned()
+            });
+        }
+        let columns: Vec<Vec<f64>> = (0..7).map(|c| out.column(c).unwrap()).collect();
+        let coincident = |t: Point3| {
+            move |c: &Candidate| {
+                let l = s.samples[c.row].location();
+                (l.x - t.x).abs() + (l.y - t.y).abs() + (l.z - t.z).abs() < 1e-6
+            }
+        };
+        // The library's drivers, end to end, with every GSLIB policy.
+        let index = SuperBlock::new(&s.samples);
+        let estimation = Estimation {
+            kriging: &s.gslib,
+            search: &s.search,
+            on_too_few: OnTooFewData::Unestimated,
+        };
+        let driven = match s.p.targets {
+            Targets::Jackknife => {
+                let jk: Vec<JackknifeTarget> = targets
+                    .iter()
+                    .map(|t| JackknifeTarget {
+                        location: t.location,
+                        truth: (t.truth.to_bits() != UNEST.to_bits()).then_some(t.truth),
+                        secondary: None,
+                    })
+                    .collect();
+                jackknife(
+                    estimation,
+                    &index,
+                    &s.secondary,
+                    &jk,
+                    CrossValidationExclusion::GslibCoincident,
+                )
+            }
+            Targets::Grid | Targets::CrossValidation => cross_validate(
+                estimation,
+                &index,
+                &s.secondary,
+                CrossValidationExclusion::GslibCoincident,
+            ),
+        }
+        .unwrap();
+        let (mut solved, mut unestimated, mut differs) = (0, 0, 0);
+        let mut next_block = blocks.iter();
+        for (k, target) in targets.iter().enumerate() {
+            let t = target.location;
+            let at = || format!("target {k} at {t:?}");
+            let row = |c: usize| columns[c][k];
+            let (est, var, err) = (row(4), row(5), row(6));
+            let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * (1.0 + b.abs());
+            cmp.structure(
+                close(row(0), t.x) && close(row(1), t.y) && close(row(2), t.z),
+                || format!("{}: kt3d wrote ({}, {}, {})", at(), row(0), row(1), row(2)),
+            );
+            cmp.structure(row(3).to_bits() == target.truth.to_bits(), || {
+                format!(
+                    "{}: true value {} written as {}",
+                    at(),
+                    target.truth,
+                    row(3)
+                )
+            });
+            let predicted = s.search.select_excluding(&gslib_blocks, t, coincident(t));
+            let own = target.sample;
+            let defaults = s.search.select_excluding(&brute, t, |c| own == Some(c.row));
+            if predicted.as_ref().ok() != defaults.as_ref().ok() {
+                differs += 1;
+                cmp.structure(
+                    cmp.is_expected_deviation("cross_validation_exclusion"),
+                    || {
+                        format!(
+                            "{}: kt3d's coincidence rule drops other data, undeclared",
+                            at()
+                        )
+                    },
+                );
+            }
+            let gslib_unest = est.to_bits() == UNEST.to_bits();
+            let lib = driven.get(k).and_then(|v| v.estimate);
+            let solution = predicted.as_ref().ok().and_then(|rows| {
+                s.run(&s.gslib, rows, t, usize::MAX)
+                    .unwrap()
+                    .map(|sol| (rows.clone(), sol))
+            });
+            let Some((rows, sol)) = solution else {
+                unestimated += 1;
+                cmp.structure(gslib_unest && var.to_bits() == UNEST.to_bits(), || {
+                    format!("{}: GSLIB's rules say UNEST, kt3d wrote {est}, {var}", at())
+                });
+                cmp.structure(lib.is_none(), || {
+                    format!("{}: the driver estimated {lib:?}", at())
+                });
+                continue;
+            };
+            solved += 1;
+            cmp.structure(lib == Some(sol.estimate), || {
+                format!("{}: driver {lib:?}, direct solve {:?}", at(), sol.estimate)
+            });
+            let Some(block) = next_block.next() else {
+                cmp.structure(false, || {
+                    format!("{}: no debug block for a solved system", at())
+                });
+                continue;
+            };
+            cmp.structure(block.estimate.to_bits() == est.to_bits(), || {
+                format!("{}: kt3d.out and kt3d.dbg disagree", at())
+            });
+            let selected = match gslib_rows(block, &s.samples) {
+                Ok(selected) => selected,
+                Err(e) => {
+                    cmp.structure(false, || format!("{}: {e}", at()));
+                    continue;
+                }
+            };
+            cmp.structure(selected == rows, || {
+                format!("{}: kt3d selected {selected:?}, predicted {rows:?}", at())
+            });
+            compare_block(
+                &mut cmp,
+                &mut cal,
+                s,
+                block,
+                &selected,
+                (t, usize::MAX),
+                &at,
+            );
+            let expected_err = if target.truth.to_bits() == UNEST.to_bits() {
+                UNEST
+            } else {
+                est - target.truth
+            };
+            cmp.value("error", err, expected_err, 1.0, DIRECT, at);
+        }
+        cmp.structure(next_block.next().is_none(), || {
+            "more debug blocks than solved systems".to_owned()
+        });
+        if cmp.is_expected_deviation("cross_validation_exclusion") {
+            cmp.structure(differs > 0, || {
+                "cross_validation_exclusion declared, but no target where the rules differ"
+                    .to_owned()
+            });
+        }
+        println!(
+            "{name}: {} targets, {solved} solved, {unestimated} unestimated, \
+             {differs} where kt3d's coincidence rule drops other data",
+            targets.len()
+        );
+        for (quantity, r) in &cal.0 {
+            println!("{name}: worst {quantity} = {r:.3e}");
+        }
+        cmp.failures()
+            .iter()
+            .map(|m| format!("{name}: {m}"))
+            .collect()
+    }
+
     /// Compare one fixture; returns its mismatches.
     #[expect(
         clippy::too_many_lines,
@@ -597,6 +839,9 @@ mod kt3d {
             .to_string_lossy()
             .into_owned();
         let s = setup(fixture);
+        if s.p.targets != Targets::Grid {
+            return check_validation(fixture, &s, &name);
+        }
         let read = |file: &str| std::fs::read_to_string(fixture.dir.join(file)).unwrap();
         let out = parse_output(&read(OUTPUT_FILE)).unwrap();
         let blocks = parse_debug(&read(DEBUG_FILE)).unwrap();

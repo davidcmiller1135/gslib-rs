@@ -62,6 +62,7 @@ fn prepare(program: &str, parameters: &toml::Table, inputs: &[String]) -> AppRes
             let p = kt3d::Params::from_table(parameters)?;
             let mut files = vec![p.data.as_str()];
             files.extend(p.secondary_grid.as_deref());
+            files.extend(p.jackknife_data.as_deref());
             require_inputs(&files, inputs)?;
             Ok(Run {
                 par: p.to_par(),

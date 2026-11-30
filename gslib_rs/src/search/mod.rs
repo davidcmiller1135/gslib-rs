@@ -668,7 +668,25 @@ impl DataSearch {
     /// [`Error::TooFewData`] if fewer than `min_data` remain; see
     /// [`OnTooFewData::resolve`] for GSLIB's alternative.
     pub fn select(&self, neighbourhood: &impl Neighbourhood, target: Point3) -> Result<Vec<usize>> {
-        let candidates = neighbourhood.candidates(&self.ellipsoid, target);
+        self.select_excluding(neighbourhood, target, |_| false)
+    }
+
+    /// [`DataSearch::select`] without the candidates `exclude` rejects,
+    /// removed before the octant rule and the `max_data` cut, as `kt3d`'s
+    /// cross-validation drops data coincident with the target before taking
+    /// the first `ndmax` (`KT3D.FOR` lines 683–697; without octants,
+    /// `srchsupr` returns every datum in range).
+    ///
+    /// # Errors
+    /// As [`DataSearch::select`], counting only the data kept.
+    pub fn select_excluding(
+        &self,
+        neighbourhood: &impl Neighbourhood,
+        target: Point3,
+        exclude: impl Fn(&Candidate) -> bool,
+    ) -> Result<Vec<usize>> {
+        let mut candidates = neighbourhood.candidates(&self.ellipsoid, target);
+        candidates.retain(|c| !exclude(c));
         let kept: Vec<usize> = self.per_octant.map_or_else(
             || {
                 candidates
