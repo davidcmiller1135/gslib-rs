@@ -3472,3 +3472,113 @@ line numbers are in the variant's file. Everything not listed is as F-037.
   `OnEmptyPdf::GslibUnest`, `SoftDraw::OncePerRun`, `SoftAtHard::Drop`,
   `TableExtent::Gslib` and the two-part search's legacy policies.
   Fixed-format output waits for the `.par` adapter (D5).
+
+## Finding F-039: beyond, locate and powint, checked by gfortran probes (2026-11-30)
+Read from `vendor/gslib-2.0/src/GSLIB/{BEYOND,LOCATE,POWINT}.FOR` and
+checked by small programs calling the vendored routines, built with the
+reference flags (gfortran 13.3.0, `-fdefault-real-8 -fdefault-double-8
+-std=legacy -fno-automatic -O0 -ffp-contract=off`). The probes are not
+committed; their inputs and outputs are below.
+
+- **`locate` is strict below:** it returns `j` with `xx(j) < x ≤ xx(j+1)`,
+  0 if `x ≤ xx(1)`, `n` if `x ≥ xx(n)` (`LOCATE.FOR`, `x.gt.xx(jm)`).
+  Probe: on `[1.5, 2.5, 3.5, 4.5, 5.5]`, `locate(2.5) = 1`,
+  `locate(2.6) = 2`.
+- **`powint`:** `ylow + (yhigh − ylow)·((x − xlow)/(xhigh − xlow))^pow`,
+  or `(yhigh + ylow)/2` when `xhigh − xlow < 1e-20`.
+- **Lower tail option 3, inverse: a defect.** When the rescaled probability
+  `temp = p·cdf(iupp)/ccdf(1)` falls at or below the table's first cdf
+  value, the fallback interpolates with `p` instead of `temp` (`BEYOND.FOR`
+  l. 140–146). Probe: threshold 3.0 with ccdf 0.5, table values
+  `1, 2, 4, 5` with cdf `0.05, 0.10, 0.6, 0.9`, `zmin = 0`: p = 0.15, 0.20,
+  0.25 give z = 3, 4, 5 (at or above the threshold, in the "lower tail"),
+  then p = 0.30 gives 1.2. The quantile function is not monotone. This is
+  the direction `sisim` draws with.
+- **Lower tail option 3, inverse, with no usable table value below the
+  first threshold** (`iupp` 0 or `ng`, l. 130–134): despite its comment
+  ("straight linear interpolation if no data") GSLIB interpolates from
+  `zmin` towards the table's *first value* with the table's *first cdf*,
+  not towards the threshold (`cut(1)`, `cdf(1)` where `ccut(1)`, `ccdf(1)`
+  fit the comment and the middle and upper fallbacks). Probe: threshold 0.5
+  with ccdf 0.345, one table value 46.839 (cdf 0.5), `zmax = 50`: p = 0.14
+  gives z = 13.114920, far above the threshold. Found by the property test,
+  confirmed by the probe.
+- **Upper tail option 3, inverse, past the table** (l. 330–332): when the
+  rescaled probability passes the table's last cdf value (always below 1,
+  a step midpoint), GSLIB restarts a straight line from the last
+  *threshold* to `zmax` with the raw probability, so the quantile drops:
+  threshold 0.5 with ccdf 0, table 34.60, 48.92 with weights 0 and 1.37
+  gives z = 45.69 at p = 0.387 and 41.12 at p = 0.82. Found by the property
+  test; the arithmetic is read from the source (no probe).
+- **Upper tail option 3, forward (z → p): a defect.** `if(cut(idat).lt.zval)
+  idat = idat + 1` after a strict `locate` always moves to the bracket
+  above z, which is then extrapolated downward. Probe: thresholds 1, 2
+  with ccdf 0.3, 0.6, table `1.5 … 5.5` with cdf `0.1, 0.3, 0.35, 0.7, 0.9`:
+  z = 3.0 (above the last threshold) gives p = 0.529, below that
+  threshold's 0.6. (With a linear table cdf the error cancels, which hid it
+  in a first probe.) The inverse is correct.
+- **The tabulated options' two directions are not inverses** near the
+  thresholds: the inverses never produce values in the gaps between a
+  threshold and the nearest table value on the inside, while the forward
+  directions extrapolate there.
+- **Out-of-bounds reads:** middle and upper option 3 read `cut(0)` when a
+  threshold is at or below the first table value (`if(cut(ilow).lt.…)`
+  after `locate` returned 0). Its value is whatever precedes `gcut` in
+  memory; the evident intent is "no table value below", i.e. −∞.
+- **Middle option 3's overwrite (D-073) is redundant in bounds:** given
+  `ilow < iupp` inside the table, `temp ∈ (cdf(ilow), cdf(iupp)]`, so the
+  located bracket satisfies `cut(idat+1) ≤ cut(iupp) < ccut(cchigh)` and
+  `0 < idat < ng`, and the guarded and the overwriting expressions are the
+  same. They differ only after an out-of-bounds `cut(0)` read. The fix of
+  D-073 therefore changes no in-bounds value; SI13's regression test
+  becomes a property test that the two agree wherever both are in bounds.
+- **Categorical draw at p = 0:** `cdfval ≤ cum` picks the first category
+  even when its probability is 0. For p > 0 a zero-probability category
+  can never be first to reach p, so only p = 0 is affected.
+
+## D-078: beyond's tabulated options
+- Status: decided
+- Topic: sisim.md (step 1)
+- Question: What is done about F-039's defects in `beyond`'s tabulated
+  options and its out-of-bounds read?
+- Options: fix lower option 3, no legacy policy; the same with GSLIB's
+  arithmetic as a legacy policy; also fix and implement the tabulated
+  forward directions now.
+- Decision:
+  1. **Lower option 3, inverse:** the fallback interpolates with the
+     rescaled probability (`temp`), so the quantile is monotone and stays
+     at or below the threshold. GSLIB's arithmetic is the legacy policy
+     `LowerTabulated::GslibRawProbability` (owner's choice), so exact
+     fixtures can match bit for bit. *Amended while implementing:* the
+     other fallback of the same option (no usable table value below the
+     threshold, F-039) has the same defect class and is fixed the same way,
+     as option 1 (linear from `zmin` to the threshold), the same legacy
+     policy reproducing GSLIB; reported to the owner for veto.
+  2. **Forward direction (z → p):** options 1, 2 and 4 now. The tabulated
+     options return `Error::InvalidInput` until the `postik` spec decides
+     them (the upper option's off-by-one, the gaps beside thresholds).
+  3. **`cut(0)`** is taken as −∞; documented, and listed in ROADMAP §2.
+  4. **Categorical draw:** the first category with positive probability
+     whose cumulative reaches p, which differs from GSLIB only at p = 0.
+- Rationale: precedence 2 and *Legacy behaviour* (fix known defects, keep
+  GSLIB's as an explicit policy where parity work needs it); `sisim` needs
+  only the inverse.
+- Consequences: `LowerTabulated` joins `--gslib-compat`'s policies (D-077).
+  SI13 is amended (F-039).
+
+## D-079: beyond's upper tabulated option past the table
+- Status: decided
+- Topic: sisim.md (step 1)
+- Question: What is done about upper option 3 restarting from the last
+  threshold past the table's last cdf value (F-039), which is not
+  monotone?
+- Options: fix with a legacy policy; fix without one; reproduce GSLIB.
+- Decision: **fix, with a legacy policy** (owner). Past the table the
+  inverse interpolates from the last table value (at its cdf) to `zmax`
+  (at 1), the counterpart of D-078's lower fix.
+  `UpperTabulated::GslibRestartAtThreshold` reproduces GSLIB.
+- Rationale: precedence 2 and *Legacy behaviour*, as D-078. With D-078 and
+  this fix, the inverse is monotone and bounded for every option on 20 000
+  random cases.
+- Consequences: `UpperTail::Tabulated` carries the policy;
+  `--gslib-compat` selects it (D-077).

@@ -8,7 +8,7 @@
 //! - **Domain types:** [`geometry::Point3`], [`sample::Sample`],
 //!   [`model::VariogramModel`], [`model::CovarianceModel`].
 //! - **Pure algorithms:** [`variogram`], [`kriging`], [`transform`],
-//!   [`simulation`]. They take their inputs, including any random number
+//!   [`ccdf`], [`simulation`]. They take their inputs, including any random number
 //!   generator, as arguments, return [`Result`] instead of panicking, and
 //!   touch no global state.
 //! - **Adapters:** [`io`] (GSLIB files; parsing itself is pure) and `plot`
@@ -32,6 +32,7 @@
 //! # }
 //! ```
 
+pub mod ccdf;
 pub mod error;
 pub mod geometry;
 pub mod io;

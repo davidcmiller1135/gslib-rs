@@ -32,11 +32,11 @@ and findings: `docs/spec/decisions.md`.
 compatibility mode (D5); then `declus` and `ik3d` (which also takes `kt3d`'s
 IK-type distribution, D-054). The `sisim` spec is written
 (`docs/spec/sisim.md`, D-068…D-077, F-037, F-038; covers `sisim_gs` and
-`sisim_lm`), not yet implemented.
+`sisim_lm`); step 1 of 10 done.
 
 **Suggested next steps:** (A) the `.par` adapter and the compatibility
-mode (D5): `--gslib-compat` already gathers kt3d's legacy policies; (B) implement `docs/spec/sisim.md`, starting with its step 1 (`beyond`
-and `ordrel`), to close M5's most visible gap; (C) a fixture with a wide dip tolerance, to confirm F-024.
+mode (D5): `--gslib-compat` already gathers kt3d's legacy policies; (B) implement `docs/spec/sisim.md`: step 1 (`ccdf`: `beyond` and
+`ordrel`) is done; next is step 2 (configuration types and validation); (C) a fixture with a wide dip tolerance, to confirm F-024.
 
 ## 2. GitHub and checks
 
@@ -142,6 +142,24 @@ relies on them:
   or a fixture.
 - Search parameter names (`ndmax`, `nodmax`, `radius`): C2.
 - `sasim` schedule parameters and objective normalisation.
+
+## 5a. Known issue: `gamv` correlogram bound (found 2026-11-30)
+
+`variogram::gamv::tests::correlogram_is_bounded` (a property test) fails
+on a rare random case: a lag whose tail and head values are nearly constant
+gives ρ = 1.0000000055, outside `1 + 1e-9`. The standard deviations, from
+`E[x²] − E[x]²`, are rounding noise there, so the ratio is ill-conditioned.
+Found while running the checks for `sisim` step 1, which does not touch
+`gamv`. The saved case (proptest seed
+`cc d309965c047142824fbcc6e4f3dc4b6bbcedb11a99004e32fc77b9e8281e8b4c`):
+points (8.36624621359452, 8.660499766754365), (19.069994583712297,
+12.390190039661174), (16.83678954547788, 4.419828295933983),
+(8.160075660255487, 14.92384968840236); values −4.68826644230146, 0.0,
+−4.689562552127666, 1.0685226896032223; `atol` 23.303465210846703.
+Needs its own decision: GSLIB computes the same way (`GAMV.FOR`), so this
+is a parity question as much as a numerical one. The regression file was
+not committed, so the suite stays as it was; the test still fails at
+random on this case until it is decided.
 
 ## 6. Rules for the next session
 

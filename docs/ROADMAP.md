@@ -140,6 +140,11 @@ behaviour in this table are recalled from memory until checked off in §6.
 | Soft datum at a hard datum (sisim) | dropped silently (F-037) | error (D-074) | `SoftAtHard::Drop` |
 | Missing gridded secondary (sisim_gs) | −99 falls in calibration class 1 and conditions the node (F-038) | no soft datum at that node (D-074) | none (a defect) |
 | Invalid prior mean (sisim_lm) | replaced by a path-dependent value that persists across realizations (F-038) | error (D-074) | none (not reproducible) |
+| `beyond` lower option 3, inverse | the fallbacks interpolate with p, not the rescaled probability, and towards the table's first value, not the threshold: non-monotone, can exceed the threshold (F-039) | rescaled probability; option 1 when no table value is below the threshold (D-078) | `LowerTabulated::GslibRawProbability` |
+| `beyond` upper option 3, inverse | past the table's last cdf, a straight line restarts at the last threshold: non-monotone (F-039) | continues from the last table value to `zmax` (D-079) | `UpperTabulated::GslibRestartAtThreshold` |
+| `beyond` tabulated options, forward | upper option 3 off by one bracket; forward and inverse disagree beside thresholds (F-039) | `InvalidInput` until the `postik` spec (D-078) | n/a |
+| `beyond` `cut(0)` | read out of bounds when a threshold is at or below the first table value (F-039) | −∞ (D-078) | none (undefined in GSLIB) |
+| Categorical draw at p = 0 | first category, even with probability 0 (F-039) | first category with positive probability (D-078) | none (measure zero) |
 | Power model nugget | **defect:** the nugget cancels out of γ (`cova3` puts `c0` in `cmax`, F-006) | the nugget applies at every h > 0 | not planned (GSLIB defect) |
 
 ## 3. Validation strategy
@@ -275,6 +280,8 @@ reference run, and say which.
 - [ ] `sisim_lm` calls `setsupr` with `nsec = 1` where `sisim` uses 0
   (F-038): its effect on the data search's order is unchecked;
   `docs/spec/sisim.md` (blocks the `sisim_lm` fixture with `sstrat = 0`)
+- [ ] `sortem`'s order of equal tabulated values with different weights
+  (`ccdf::ReferenceDistribution` keeps input order); `docs/spec/sisim.md`
 - [ ] `sasim` schedule parameters (`t0, redfac, ka, k, num, Omin`) and
   objective normalisation by initial values: `simulation/sasim.rs`
 - [x] `gamv` lag definition: centres `(il−2)·xlag`, inclusive `±xltol`

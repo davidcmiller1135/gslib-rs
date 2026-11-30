@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
-Status: **specified** (grill session 2026-11-30, decisions D-068 to D-077,
-findings F-037 and F-038); not implemented. GSLIB facts are in
+Status: **specified** (grill session 2026-11-30, decisions D-068 to D-079,
+findings F-037 to F-039); step 1 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -81,6 +81,12 @@ the `.par` adapter (D5), the exact-stream mode, `bicalib`.
   `OnEmptyPdf::GslibUnest`, fused loop); a draw above the sum by `≤ K·ε`
   takes the last positive category; `beyond`'s middle-3 overwrite is a
   fixed defect; all `beyond` options, as a shared pure function.
+- **`beyond`'s tabulated options** (D-078, F-039): lower option 3's
+  fallback uses the rescaled probability (legacy
+  `LowerTabulated::GslibRawProbability`); the tabulated forward direction
+  waits for `postik`; `cut(0)` is −∞. Upper option 3 continues past the
+  table from its last value to `zmax` (D-079; legacy
+  `UpperTabulated::GslibRestartAtThreshold`).
 - **Soft-data defects** (D-074): soft nodes without Markov–Bayes are drawn
   per realization (legacy `SoftDraw::OncePerRun`); soft at hard is an error
   (legacy `SoftAtHard::Drop`); a missing gridded secondary is no soft
@@ -182,11 +188,17 @@ within 5 combined standard errors (D-011, D-040).
   mean, max per threshold) equal GSLIB's definitions. Property: the output
   is a valid cdf (non-decreasing, in [0, 1]) or a pdf summing to 1 within
   `K·ε`, or the input has every value ≤ 0 (categorical).
-- **SI13 `beyond`.** Pure function, both directions, every option;
-  inverse then forward round-trips within `1e-12` relative where both are
-  defined; the result lies in `[zmin, zmax]`; middle option 3 returns the
-  guarded value (a regression test at an input where GSLIB's overwrite
-  differs).
+- **SI13 `beyond`.** Pure function. The inverse (p → z) for every
+  option, the forward (z → p) for options 1, 2 and 4, the tabulated
+  forward an error until `postik` (D-078). The inverse is non-decreasing in
+  p and lies in `[zmin, zmax]` (property tests, every option, the fixed
+  lower option 3 included); inverse then forward round-trips within
+  `1e-12` relative for options 1, 2 and 4. Lower option 3 under
+  `LowerTabulated::GslibRawProbability` reproduces F-039's probe values,
+  and `UpperTabulated::GslibRestartAtThreshold` GSLIB's restart (D-079);
+  middle option 3's guarded and overwriting expressions agree wherever both
+  are in bounds (F-039); a threshold at or below the first table value
+  reads `cut(0)` as −∞.
 - **SI14 Empty pdf.** An all-zero corrected pdf is `Error::InvalidInput`
   naming the node; under `OnEmptyPdf::GslibUnest` the node is `None` and
   no later system contains it.
@@ -242,8 +254,25 @@ within 5 combined standard errors (D-011, D-040).
 
 Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
 
-1. **`beyond` and `ordrel` as pure functions** (`transform` or a new
-   `ccdf` module). Tests: SI12, SI13, SI15. No dependencies.
+1. **`beyond` and `ordrel` as pure functions** (done: `gslib_rs::ccdf`:
+   `correct_cdf`, `correct_pdf`, `OrderViolations`, `draw_category`, `Ccdf`,
+   `ReferenceDistribution`, `Tails` with every lower, middle and upper
+   option, the inverse for all and the forward for options 1, 2 and 4).
+   - Evidence:
+     - GSLIB's values from F-039's gfortran probes reproduced: lower
+       option 3 under the legacy policy (nine draws and the no-table case)
+       and upper option 3's inverse;
+     - property tests: corrected cdfs valid and pdfs summing to 1; the
+       inverse monotone and in `[zmin, zmax]` for every option combination
+       (also at 20 000 cases); options 1, 2, 4 round-trip within `1e-12`;
+       middle option 3's overwrite equal to the guarded value in bounds;
+     - the property test found two more defects, lower option 3's no-table
+       fallback and upper option 3 past the table (F-039, D-078 amended,
+       D-079), both now fixed with legacy policies;
+     - 8 planted bugs, 8 caught (`ordrel` up-pass only, `locate`
+       non-strict, each of the three tabulated fixes reverted, a strict
+       categorical draw, no step midpoint, `cut(0)` as +∞).
+   - Tests: SI12, SI13, SI15.
 2. **Configuration types and validation** (`Variable`, `IndicatorModels`,
    `IndicatorKriging`, `Secondary`, `Tails`, policies). Tests: SI1, SI2.
    The `z ≤ t` fix lands here with its regression test.
