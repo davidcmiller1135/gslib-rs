@@ -9,17 +9,22 @@ mod grid;
 mod indicator;
 mod sasim;
 mod sequential;
+mod sis;
 mod table;
 
 pub use grid::{Axis, Grid};
 pub use indicator::{
     Calibration, CategoryMatch, GriddedSecondary, IndicatorConfig, IndicatorKriging,
-    IndicatorModels, OnEmptyPdf, PDF_SUM_TOLERANCE, PriorMeans, Secondary, SisimPolicies,
-    SoftAtHard, SoftData, SoftDraw, Variable,
+    IndicatorModels, IndicatorSingular, OnEmptyPdf, PDF_SUM_TOLERANCE, PriorMeans, Secondary,
+    SisimPolicies, SoftAtHard, SoftData, SoftDraw, Variable,
 };
 pub use sasim::{
     Conditioning, CorrelationObjective, HistogramObjective, IndicatorVariogramObjective,
     Objectives, Schedule, VariogramObjective, sasim,
 };
 pub use sequential::{DataConditioning, Searches, sgsim, sisim};
+pub use sis::{
+    GSLIB_AT_NODE, IndicatorConditioning, IndicatorRealization, IndicatorSearch,
+    IndicatorSimulation,
+};
 pub use table::CovarianceTable;

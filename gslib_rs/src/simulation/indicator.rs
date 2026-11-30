@@ -617,6 +617,22 @@ pub enum OnEmptyPdf {
     GslibUnest,
 }
 
+/// A singular or empty indicator system (D-072).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum IndicatorSingular {
+    /// The rank test (D-055): a singular system is
+    /// [`Error::SingularSystem`]; simple kriging with no usable neighbour
+    /// gives the prior mean, ordinary kriging [`Error::TooFewData`].
+    #[default]
+    Error,
+    /// GSLIB: `ksol`'s pivot test (`|p| < 1e-7`, or fewer than two
+    /// equations except simple kriging with one), and probability 0 for a
+    /// singular or empty system (`SISIM.FOR` l. 1370–1387). D-072 names this
+    /// `OnSingular::GslibZero` with `SingularTest::GslibKsol`; for `sisim`
+    /// the two always go together, so they are one policy.
+    GslibZero,
+}
+
 /// The legacy policies of indicator simulation that are not part of
 /// another type (the tails carry their own, [`crate::ccdf`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -629,6 +645,8 @@ pub struct SisimPolicies {
     pub soft_at_hard: SoftAtHard,
     /// All-zero pdfs (D-073).
     pub empty_pdf: OnEmptyPdf,
+    /// Singular and empty systems (D-072).
+    pub singular: IndicatorSingular,
 }
 
 impl SisimPolicies {
@@ -640,6 +658,7 @@ impl SisimPolicies {
             soft_draw: SoftDraw::OncePerRun,
             soft_at_hard: SoftAtHard::Drop,
             empty_pdf: OnEmptyPdf::GslibUnest,
+            singular: IndicatorSingular::GslibZero,
         }
     }
 }

@@ -204,6 +204,38 @@ pub(crate) fn gslib_pivot_singular(mut a: DMatrix<f64>) -> bool {
     false
 }
 
+/// GSLIB's singularity test of `ksol` (`KSOL.FOR`), as `sisim` uses it:
+/// Gaussian elimination **without** pivoting on the symmetric matrix,
+/// singular when `n ≤ 1` or a pivot has `|p| < 1e-7` (absolute).
+///
+/// The arithmetic is `ksol`'s: each row's multiplier is `a(k, i)·(1/p)`, and
+/// updates are `a(i, j) − m·a(k, j)` on the upper triangle, unfused.
+pub(crate) fn gslib_ksol_singular(mut a: DMatrix<f64>) -> bool {
+    const TOL: f64 = 0.1e-6;
+    let n = a.nrows();
+    if n <= 1 {
+        return true;
+    }
+    for k in 0..n {
+        let p = a.get((k, k)).copied().unwrap_or(0.0);
+        if p.abs() < TOL || p.is_nan() {
+            return true;
+        }
+        let piv = 1.0 / p;
+        for i in k + 1..n {
+            let m = a.get((k, i)).copied().unwrap_or(0.0) * piv;
+            for j in i..n {
+                let akj = a.get((k, j)).copied().unwrap_or(0.0);
+                if let Some(aij) = a.get_mut((i, j)) {
+                    // ksol's unfused a − m·b.
+                    *aij -= m * akj;
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Build the symmetric `n × n` matrix `f(items[i], items[j])`.
 pub(crate) fn symmetric_matrix<T, F>(items: &[T], f: F) -> DMatrix<f64>
 where

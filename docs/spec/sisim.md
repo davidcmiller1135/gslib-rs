@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
 Status: **specified** (grill session 2026-11-30, decisions D-068 to D-079,
-findings F-037 to F-040); steps 1–3 done. GSLIB facts are in
+findings F-037 to F-040); steps 1–4 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -316,10 +316,36 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
      spacing swapped, an off-by-one bound, the table not doubled, a missing
      stride, a shifted ranking slot, median IK ranked by its own model).
    - Tests: SI7.
-4. **Fused reference loop, hard data only** (continuous and categorical,
-   full and median IK, SK and OK, data at nodes, singular and empty
-   systems, empty pdf). Tests: SI6, SI8, SI9, SI10, SI11, SI14. Depends on
-   1–3.
+4. **Fused reference loop, hard data only** (done: `simulation::sis`:
+   `IndicatorSimulation::new(config, data, grid, &IndicatorSearch)` holds
+   the data at nodes, the node search ranked by GSLIB's threshold and the
+   covariance table; `realization(&mut uniform)` returns
+   `IndicatorRealization { values, violations }`. Each simulated node is
+   planned from which nodes are informed, then estimated and drawn from the
+   current values, interleaved: the fused loop. Supporting changes:
+   `Error::AtNode`, `linalg::gslib_ksol_singular`,
+   `random::gslib_path_with`).
+   - Settled while implementing, within the decisions:
+     - D-072's `OnSingular::GslibZero` with `SingularTest::GslibKsol` is
+       one policy, `IndicatorSingular::GslibZero`, since `sisim` always
+       uses the two together; `kt3d`'s enums are unchanged;
+     - errors name the node and threshold (`Error::AtNode`); the
+       realization is named by the caller that runs realizations (step 10);
+     - the categorical global pdf, typed within `1e-6` of 1 (D-071), is
+       normalised before drawing from it, so a draw cannot fall past it;
+     - uniforms are accepted in [0, 1];
+     - the node search's ellipsoid is its own parameter (GSLIB uses the
+       data search's), and an ordinary system is bordered by the sill, as
+       `kriging` does, so the rank test stays unit-free;
+     - soft and gridded secondary data and prior means are rejected with a
+       clear error until steps 8 and 9.
+   - Evidence: hand-computed two-datum SK, OK and median-IK systems; each
+     threshold kriged with its own model; GSLIB's at-node distance and tie
+     rule; truncation before removal; singular, empty and all-zero cases
+     under both policies; the global branch, also under OK; order
+     violations counted; 11 planted bugs, 11 caught (2 only after adding
+     the global-branch-under-OK and order-violation tests they exposed).
+   - Tests: SI6, SI8, SI9, SI10, SI11, SI14.
 5. **Plan and pass** (chunks of path positions, pre-drawn uniforms,
    `parallel` planning). Tests: SI3, SI4, SI5. Depends on 4.
 6. **Exact fixtures** (recipe case generator; harness). Tests: SI22.
