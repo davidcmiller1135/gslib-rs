@@ -12,7 +12,7 @@ and findings: `docs/spec/decisions.md`.
   parity) and PR #5 (directional `gamv`, F-027) were merged on 2026-11-28.
 - **Checks are local** (D-053): there is no CI. Every check in `AGENTS.md`
   passes, with 70 reference fixtures, decisions D-001…D-067 and findings
-  F-001…F-035.
+  F-001…F-036.
 
 ### Milestones
 
@@ -22,18 +22,18 @@ and findings: `docs/spec/decisions.md`.
 | M1 | Merged on GitHub | done (PRs #4 and #5); no CI, by decision (D-053) |
 | M2 | Missing values handled correctly | done (F-011) |
 | M3 | Variograms match GSLIB | `gamv` done on PR #5: directions, every variogram type, several variables, indicators, 17 fixtures (F-027). `gam` and `varmap` remain (no spec yet) |
-| M4 | Kriging matches GSLIB | search (steps 1–5, CLI flags) and point SK/OK done (F-015); the rest of `kt3d` specified (`docs/spec/kt3d.md`, D-054…D-065), not implemented |
+| M4 | Kriging matches GSLIB | `kt3d` done (`docs/spec/kt3d.md`, F-015, F-028…F-036): point and block SK/OK/KT, external drift, local mean, trend, cross-validation, jackknife, the CLI. Left: the IK-type distribution (with `ik3d`), `cokb3d` (D4), fixed-format output (with the `.par` adapter, D5) |
 | M5 | Simulation matches statistically | RNG spec; ACORN, path and `gauinv` bit for bit (F-017); `sgsim` statistical parity (F-018); parallel realizations. Open: `sisim` parity, transformed `sgsim` cases, the covariance lookup table, 3-D `sgsim` (the stock build is 2-D only; needs a recorded patch), the optional exact-stream mode |
 | M6 | Drop-in for GSLIB users | not started: `.par` files and a compatibility mode, `declus`, finishing `nscore`/`backtr` |
 | M7 | Every GSLIB program | not started: `ik3d`, multi-threshold `sisim`, `cokb3d`, the rest |
 | M8 | Beyond GSLIB | parallelism done; optional GPU benchmark and roadmap §5 remain |
 
 **Specs still to write (grill sessions):** `.par` files and the
-compatibility mode; then `declus` and `ik3d` (which also takes `kt3d`'s
+compatibility mode (D5); then `declus` and `ik3d` (which also takes `kt3d`'s
 IK-type distribution, D-054).
 
-**Suggested next steps:** (A) `kt3d` spec step 8 (the `krige` CLI
-subcommands; steps 1–7 done, F-028 to F-035); (B) a `sisim` spec, to close M5's
+**Suggested next steps:** (A) the `.par` adapter and the compatibility
+mode (D5): `--gslib-compat` already gathers kt3d's legacy policies; (B) a `sisim` spec, to close M5's
 most visible gap; (C) a fixture with a wide dip tolerance, to confirm F-024.
 
 ## 2. GitHub and checks
@@ -104,7 +104,7 @@ and acceptance tests named in it.
 | C1 | **Done** on PR #5 (F-027): directional `gamv` and the other nine variogram types, with fixtures. | `docs/spec/gamv.md` | A2 |
 | C2 | **Done** (`docs/spec/search.md`, D-024…D-028, all six steps, with CLI flags). Search neighbourhood: data search with brute force and an exact super-block, `kt3d` debug fixtures, `sgsim` node search and two-part search (plan steps 1–6) | `docs/spec/search.md` | A2 |
 | C3 | **Done** (F-015, D-035): `kt3d` harness step 7, simple and ordinary point kriging, with the search checked through `kt3d`'s debug output; the `picksup` miss confirmed | `harness.md` step 7 | — |
-| C4 | **Spec done** (`docs/spec/kt3d.md`, D-054…D-065): block support, polynomial and external drift, LVM SK, trend estimation, cross-validation and jackknife, `OnSingular` and the other UNEST paths, the CLI. Eight implementation steps in the spec; steps 1–7 done (F-028 to F-035) | `docs/spec/kt3d.md` | C3 |
+| C4 | **Done** (`docs/spec/kt3d.md`, D-054…D-067, F-028…F-036): block support, polynomial and external drift, LVM SK, trend estimation, cross-validation and jackknife, `OnSingular` and the other UNEST paths, the `krige` CLI subcommands with `--gslib-compat`. Deferred: the IK-type distribution (to D3) | `docs/spec/kt3d.md` | C3 |
 | C5 | **Spec done** (`docs/spec/rng.md`, D-036…D-039); **steps 1–4 done** (F-017: ACORN, path and `gauinv` bit for bit against GSLIB): ChaCha8 by default with realization k on stream k; ACORN, GSLIB's path and `gauinv` as checked building blocks; an `sgsim` exact mode after harness step 8 | `docs/spec/rng.md` | A2 |
 | C6 | **Done** (F-018, D-040): `sgsim` statistical parity (harness step 8), unconditional and conditional, within 5 SE of GSLIB and of the model | `harness.md` step 8 | — |
 | C7 | **Spec done** (`docs/spec/parallelism.md`, D-029…D-033); **steps 1–4 done**: `rayon` in an opt-in `parallel` module; parallel kriging over targets; exact pair pruning and a fixed-block parallel variogram; parallel realizations after C5; GPU only with evidence | `docs/spec/parallelism.md` | C2 step 2 (done); realizations also need C5 |

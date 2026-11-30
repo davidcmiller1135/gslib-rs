@@ -1,7 +1,9 @@
 # Spec: kt3d completeness (block kriging, drift, cross-validation)
 
-Status: **specified, not implemented** (grill session, 2026-11-28/29;
-decisions D-054 to D-065 in `decisions.md`). GSLIB facts are read from
+Status: **implemented** (grill session 2026-11-28/29, decisions D-054 to
+D-067 in `decisions.md`; steps 1–8 in findings F-028 to F-036). The
+IK-type distribution (D-054) is deferred to the `ik3d` spec.
+GSLIB facts are read from
 `vendor/gslib-2.0/src/KT3D/KT3D.FOR` (`readparm`, `kt3d`),
 `KT3D.INC` and `vendor/gslib-2.0/src/GSLIB/KTSOL.FOR`, cited by line.
 
@@ -243,7 +245,7 @@ mutation checks on the new comparisons (PLAN §6).
 | 5 | **Done** (F-032; `solve_with` beside `solve`, external drift inside `Drift`, `OnMissingSecondary` inside the variants). **Secondary data:** external drift and LVM SK (D-059, D-060), `LocalMeanResiduals`, `OnMissingSecondary`; recipe: the gridded secondary file; fixtures for `ktype = 2` and `3`, one with a trimmed value at a node | K14, K15 | 4 |
 | 6 | **Done** (F-033; `Quantity` inside `Drift`). **Trend estimation** (D-061), `Quantity::Trend`, `TrendVariance`; recipe: `itrend`; fixture with linear drift | K16 | 4 |
 | 7 | **Done** (F-035; `duplicates.dat` for coincident data). **Cross-validation and jackknife** (D-062), `CrossValidationExclusion`; recipe: `koption`, jackknife file, widened write; fixtures on `smooth.dat`, `ties.dat` and a jackknife file with a missing true value | K17, K18, K19 | 2 |
-| 8 | **CLI** (D-065): `krige points/grid/cross-validate/jackknife`, `--gslib-compat`; ROADMAP §1 `kt3d` row updated | K23 | 3–7 |
+| 8 | **Done** (F-036; grid output with X, Y, Z; `--block` on `grid` only; see the finding). **CLI** (D-065): `krige points/grid/cross-validate/jackknife`, `--gslib-compat`; ROADMAP §1 `kt3d` row updated | K23 | 3–7 |
 
 Nothing is blocked on `parity-verify`: every GSLIB fact above is read from
 the source. D-061's variance derivation and the 1×1×1 mapping are confirmed

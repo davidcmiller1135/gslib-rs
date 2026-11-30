@@ -226,27 +226,41 @@ pub fn cross_validate(
     secondary: &[Option<f64>],
     exclusion: CrossValidationExclusion,
 ) -> Result<Vec<Validated>> {
+    (0..data.samples().len())
+        .map(|row| cross_validate_row(estimation, data, secondary, row, exclusion))
+        .collect()
+}
+
+/// [`cross_validate`] for the one datum `row`; for parallel maps.
+///
+/// # Errors
+/// As [`cross_validate`], and [`Error::InvalidInput`](crate::Error::InvalidInput)
+/// if `row` is not a datum.
+pub fn cross_validate_row(
+    estimation: Estimation<'_>,
+    data: &impl Neighbourhood,
+    secondary: &[Option<f64>],
+    row: usize,
+    exclusion: CrossValidationExclusion,
+) -> Result<Validated> {
     let samples = data.samples();
     if estimation.kriging.needs_secondary() {
         check_lengths("data and secondary values", samples.len(), secondary.len())?;
     }
-    samples
-        .iter()
-        .enumerate()
-        .map(|(row, s)| {
-            let target = s.location();
-            let target_secondary = secondary.get(row).copied().flatten();
-            let estimate =
-                estimate_excluding(estimation, data, secondary, target, target_secondary, |c| {
-                    exclusion.excludes(Some(row), samples, c, target)
-                })?;
-            Ok(Validated {
-                location: target,
-                truth: Some(s.value()),
-                estimate,
-            })
-        })
-        .collect()
+    let s = samples
+        .get(row)
+        .ok_or_else(|| crate::Error::invalid("row", format!("no datum {row}")))?;
+    let target = s.location();
+    let target_secondary = secondary.get(row).copied().flatten();
+    let estimate =
+        estimate_excluding(estimation, data, secondary, target, target_secondary, |c| {
+            exclusion.excludes(Some(row), samples, c, target)
+        })?;
+    Ok(Validated {
+        location: target,
+        truth: Some(s.value()),
+        estimate,
+    })
 }
 
 /// A jackknife target: a location not among the data, its true value if
@@ -273,24 +287,36 @@ pub fn jackknife(
     targets: &[JackknifeTarget],
     exclusion: CrossValidationExclusion,
 ) -> Result<Vec<Validated>> {
+    targets
+        .iter()
+        .map(|t| jackknife_target(estimation, data, secondary, *t, exclusion))
+        .collect()
+}
+
+/// [`jackknife`] for one target; for parallel maps.
+///
+/// # Errors
+/// As [`jackknife`].
+pub fn jackknife_target(
+    estimation: Estimation<'_>,
+    data: &impl Neighbourhood,
+    secondary: &[Option<f64>],
+    target: JackknifeTarget,
+    exclusion: CrossValidationExclusion,
+) -> Result<Validated> {
     let samples = data.samples();
     if estimation.kriging.needs_secondary() {
         check_lengths("data and secondary values", samples.len(), secondary.len())?;
     }
-    targets
-        .iter()
-        .map(|t| {
-            let estimate =
-                estimate_excluding(estimation, data, secondary, t.location, t.secondary, |c| {
-                    exclusion.excludes(None, samples, c, t.location)
-                })?;
-            Ok(Validated {
-                location: t.location,
-                truth: t.truth,
-                estimate,
-            })
-        })
-        .collect()
+    let t = target.location;
+    let estimate = estimate_excluding(estimation, data, secondary, t, target.secondary, |c| {
+        exclusion.excludes(None, samples, c, t)
+    })?;
+    Ok(Validated {
+        location: t,
+        truth: target.truth,
+        estimate,
+    })
 }
 
 /// [`estimate_grid`] with a secondary variable: `secondary` per datum and

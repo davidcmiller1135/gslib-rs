@@ -252,7 +252,7 @@ mod cli {
         let targets = write(&dir, "t.dat", "targets\n3\nX\nY\nZ\n0 0 0\n5 5 0\n");
         let out = dir.path().join("k.dat");
         bin()
-            .args(["krige", "--kind", "ordinary"])
+            .args(["krige", "points", "--kind", "ordinary"])
             .arg("--data")
             .arg(&data)
             .arg("--targets")
@@ -279,7 +279,7 @@ mod cli {
         let targets = write(&dir, "t.dat", "targets\n3\nX\nY\nZ\n1e6 0 0\n");
         let out = dir.path().join("k.dat");
         bin()
-            .args(["krige", "--kind", "simple", "--mean", "7.5"])
+            .args(["krige", "points", "--kind", "simple", "--mean", "7.5"])
             .arg("--data")
             .arg(&data)
             .arg("--targets")
@@ -468,7 +468,7 @@ mod cli {
                 .map(str::to_owned)
                 .to_vec(),
             [
-                ["krige".to_owned()].as_slice(),
+                ["krige".to_owned(), "points".to_owned()].as_slice(),
                 &file("--targets", &nodes),
                 &file("--out", &out),
             ]
@@ -604,7 +604,7 @@ mod cli {
         let targets = write(&dir, "t.dat", "targets\n3\nX\nY\nZ\n0 0 0\n");
         let out = dir.path().join("k.dat");
         let result = bin()
-            .args(["krige", "--structure", "sph:1:50"])
+            .args(["krige", "points", "--structure", "sph:1:50"])
             .arg("--data")
             .arg(&data)
             .arg("--targets")

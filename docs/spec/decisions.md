@@ -2967,3 +2967,56 @@ gfortran 13.3.0.
   dropping a datum as its "own row" (caught only after adding a jackknife
   target on a datum).
 
+## Finding F-036: kt3d spec step 8 (the `krige` CLI)
+Found while implementing `docs/spec/kt3d.md` step 8 (2026-11-30).
+
+- **Built:** `krige points | grid | cross-validate | jackknife`
+  (`cli/src/krige.rs`) with shared flags `--kind
+  simple|local-mean|ordinary|trend|external-drift`, `--mean`, `--drift`,
+  `--estimate-trend`, `--secondary-column`, the model, search and
+  missing-value flags, `--on-too-few`, `--unest` and `--gslib-compat`;
+  `grid` adds the grid flags, `--block`, `--secondary-grid` and its column;
+  `points` adds `--targets` and `--targets-secondary-column`; `jackknife`
+  adds `--jackknife`. Cross-validation and jackknife print D-062's summary
+  to stderr. The library gains `kt3d::{cross_validate_row,
+  jackknife_target}`, so the CLI maps targets in parallel and every error
+  names its target (D-056): `target 2 at (1, 0, 0): … singular …`.
+- **`--gslib-compat`** selects, at once: `OnSingular::Unestimated`,
+  `SingularTest::GslibPivot` (with `--radius` as kt3d's radius, which must
+  then be finite), `VarianceReport::Raw`, `DriftFrame::GslibLocal`,
+  `DriftDataRule::GslibUnestimated`, `OnMissingSecondary::Unestimated`,
+  `LocalMeanResiduals::GslibTargetMean`, `TrendVariance::Gslib`,
+  `BlockCoincidence::Gslib`, `CrossValidationExclusion::GslibCoincident` and
+  `OnTooFewData::Unestimated`.
+- **Departures from D-065, decided while implementing:**
+  - `grid` writes X, Y, Z before `estimate` and `variance` (D-065 listed
+    the two values only), as `sgsim`'s grid output already does; GSLIB's
+    two-column layout is left to the `.par` adapter with its fixed formats;
+  - `--block` exists for `grid` only: GSLIB's block is the grid cell, and
+    the other modes have no cell;
+  - `jackknife` reads its file with the data's column flags, not separate
+    jackknife columns;
+  - `points` gains `--targets-secondary-column`, and modes other than `grid`
+    take `--cell-size` for GSLIB's drift frame and pivot test under
+    `--gslib-compat` with drift terms (GSLIB's `xsiz`, which those modes
+    have no grid to take it from);
+  - the combinations clap cannot express declaratively (`--drift` with
+    `--kind ordinary`, `--estimate-trend` with SK or the local mean, a
+    secondary kind without its target source, …) are checked right after
+    parsing and reported as clap usage errors (exit code 2), before any file
+    is read; `--secondary-grid` outside `grid` is rejected by clap itself.
+- **Unchanged:** ordinary kriging with no data in range and the default
+  `--min-samples 0` is an error (`InvalidInput`), as before this step.
+- **Tests (K23):** each mode end to end on fixture data, output parsed back
+  and compared **bit for bit** with the library: `grid` (block KT,
+  quadratic drift), `cross-validate --gslib-compat` on `duplicates.dat`
+  (unestimated targets written as −999), `jackknife` with `--tmin` (a −999
+  truth written as the code, its error too), `points --estimate-trend`;
+  usage errors; a singular system naming its target; `--gslib-compat`
+  switching to the pivot test (tiny units: all unestimated, all solved
+  without it). The existing integration tests use `krige points`.
+- **Mutation checks** (5 planted, 5 caught): compat keeping the own-row
+  exclusion; `--block` ignored; targets named by a 0-based index; `--drift`
+  allowed with `--kind ordinary`; compat keeping the rank test (caught only
+  after adding the tiny-units test).
+
