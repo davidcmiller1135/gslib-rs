@@ -32,12 +32,12 @@ and findings: `docs/spec/decisions.md`.
 compatibility mode (D5); then `declus` and `ik3d` (which also takes `kt3d`'s
 IK-type distribution, D-054). The `sisim` spec is written
 (`docs/spec/sisim.md`, D-068…D-077, F-037, F-038; covers `sisim_gs` and
-`sisim_lm`); steps 1–2 of 10 done (PR #9, kept open).
+`sisim_lm`); steps 1–3 of 10 done (PR #9, kept open).
 
 **Suggested next steps:** (A) the `.par` adapter and the compatibility
-mode (D5): `--gslib-compat` already gathers kt3d's legacy policies; (B) implement `docs/spec/sisim.md`: steps 1 (`ccdf`) and 2
-(`simulation::indicator`, configuration and validation) are done; next is
-step 3 (the covariance table); (C) a fixture with a wide dip tolerance, to confirm F-024.
+mode (D5): `--gslib-compat` already gathers kt3d's legacy policies; (B) implement `docs/spec/sisim.md`: steps 1 (`ccdf`), 2
+(`simulation::indicator`) and 3 (`simulation::CovarianceTable`) are done;
+next is step 4 (the fused reference loop, hard data only); (C) a fixture with a wide dip tolerance, to confirm F-024.
 
 ## 2. GitHub and checks
 

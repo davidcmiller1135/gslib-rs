@@ -9,6 +9,7 @@ mod grid;
 mod indicator;
 mod sasim;
 mod sequential;
+mod table;
 
 pub use grid::{Axis, Grid};
 pub use indicator::{
@@ -21,3 +22,4 @@ pub use sasim::{
     Objectives, Schedule, VariogramObjective, sasim,
 };
 pub use sequential::{DataConditioning, Searches, sgsim, sisim};
+pub use table::CovarianceTable;

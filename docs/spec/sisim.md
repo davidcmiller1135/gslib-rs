@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
 Status: **specified** (grill session 2026-11-30, decisions D-068 to D-079,
-findings F-037 to F-039); steps 1 and 2 done. GSLIB facts are in
+findings F-037 to F-040); steps 1–3 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -155,8 +155,11 @@ within 5 combined standard errors (D-011, D-040).
   a system as a datum, appears as a node, and counts against `nodmax`. With
   `ndmax = 2` and three data in range of which the nearest is held, the
   system holds one datum (truncation before removal, D-070).
-- **SI7 Covariance table.** Table entries equal direct evaluation within
-  `4ε·C(0)` (property test over models and grids); the node search is
+- **SI7 Covariance table.** Table entries equal direct evaluation between
+  node coordinates within `4ε·C(0) + L·4√3·ε·M`, with `M` the coordinates'
+  magnitude and `L = 3·C(0)/a_min` the model's largest slope (property test
+  over models and grids; the first bound, `4ε·C(0)` alone, ignored the
+  rounding of the coordinates themselves and failed far from the origin); the node search is
   ranked by threshold `max(⌊K/2⌋, 1)`: with thresholds of different
   ranges, swapping the ranking threshold's model changes the neighbourhood,
   swapping another does not.
@@ -296,8 +299,23 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
      `SoftAtHard::Drop` ignored, the last tie for the median threshold, the
      calibration class boundary).
    - Tests: SI1, SI2.
-3. **Covariance table** (per threshold, flat; node-search ranking by a
-   given threshold). Tests: SI7. Shared with `sgsim` later.
+3. **Covariance table** (done: `simulation::CovarianceTable`, flat blocks
+   x fastest, one per kriging model, spanning twice the node search's
+   reach (`NodeSearch::reach`) capped by the grid, `None` outside, where the
+   caller evaluates the model as GSLIB falls back to `cova3`;
+   `IndicatorModels::ranking` gives GSLIB's ranking model;
+   `IndicatorModels::Median` holds a separate ranking model, built by
+   `median_gslib` (F-040)).
+   - SI7's tolerance was corrected while implementing: `4ε·C(0)` alone
+     ignored the rounding of node coordinates far from the origin (a
+     property-test case at −990 with 0.1 spacing differed by 5e-14); the
+     bound now adds the model's slope times that rounding.
+   - Evidence: the property test at 5 000 cases; GSLIB's slot for K = 1…7
+     and for median IK; a ranking-threshold swap changes the node search's
+     order and any other swap does not; 6 planted bugs, 6 caught (an axis
+     spacing swapped, an off-by-one bound, the table not doubled, a missing
+     stride, a shifted ranking slot, median IK ranked by its own model).
+   - Tests: SI7.
 4. **Fused reference loop, hard data only** (continuous and categorical,
    full and median IK, SK and OK, data at nodes, singular and empty
    systems, empty pdf). Tests: SI6, SI8, SI9, SI10, SI11, SI14. Depends on

@@ -237,18 +237,74 @@ pub enum IndicatorModels {
     /// threshold.
     Full(Vec<CovarianceModel>),
     /// Median IK: one model and one system per node, its weights reused at
-    /// every threshold. The CLI picks GSLIB's model with
-    /// [`Variable::nearest_cutoff`].
-    Median(CovarianceModel),
+    /// every threshold, and the model that ranks the node search (D-075).
+    /// [`IndicatorModels::median_gslib`] builds both as GSLIB does.
+    Median {
+        /// The kriging model.
+        model: CovarianceModel,
+        /// The model ranking the node search.
+        ranking: CovarianceModel,
+    },
 }
 
 impl IndicatorModels {
-    fn models(&self) -> &[CovarianceModel] {
+    /// Median IK as GSLIB sets it up from all `K` models (F-040): `chosen`
+    /// (e.g. [`Variable::nearest_cutoff`] of `cutmik`) is copied into slot
+    /// 1 and krigs every threshold, while the node search is ranked by slot
+    /// `max(⌊K/2⌋, 1)`, which holds that threshold's own model unless it is
+    /// slot 1.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if `chosen` is not a model.
+    pub fn median_gslib(models: &[CovarianceModel], chosen: usize) -> Result<Self> {
+        let model = models
+            .get(chosen)
+            .ok_or_else(|| Error::invalid("median IK", format!("no model {chosen}")))?
+            .clone();
+        let slot = ranking_slot(models.len());
+        let ranking = if slot == 0 {
+            model.clone()
+        } else {
+            models
+                .get(slot)
+                .ok_or_else(|| Error::invalid("median IK", format!("no model {slot}")))?
+                .clone()
+        };
+        Ok(Self::Median { model, ranking })
+    }
+
+    /// Every model held, for validation.
+    fn all(&self) -> Vec<&CovarianceModel> {
         match self {
-            Self::Full(models) => models,
-            Self::Median(model) => std::slice::from_ref(model),
+            Self::Full(models) => models.iter().collect(),
+            Self::Median { model, ranking } => vec![model, ranking],
         }
     }
+
+    /// The models the systems are kriged with: one per threshold (full IK)
+    /// or the one (median IK). Their order is the covariance table's.
+    #[must_use]
+    pub fn kriging(&self) -> &[CovarianceModel] {
+        match self {
+            Self::Full(models) => models,
+            Self::Median { model, .. } => std::slice::from_ref(model),
+        }
+    }
+
+    /// The model ranking the node search (D-075): threshold
+    /// `max(⌊K/2⌋, 1)` (1-based) under full IK, as GSLIB's `ctable`.
+    #[must_use]
+    pub fn ranking(&self) -> Option<&CovarianceModel> {
+        match self {
+            Self::Full(models) => models.get(ranking_slot(models.len())),
+            Self::Median { ranking, .. } => Some(ranking),
+        }
+    }
+}
+
+/// GSLIB's `ilooku = max(ncut/2, 1)`, 0-based.
+fn ranking_slot(k: usize) -> usize {
+    k.div_euclid(2).max(1) - 1
 }
 
 /// How each threshold's probability is kriged (GSLIB `ktype`, and
@@ -617,7 +673,7 @@ impl IndicatorConfig {
         if let IndicatorModels::Full(m) = &models {
             check_lengths("indicator models and thresholds", k, m.len())?;
         }
-        for (i, model) in models.models().iter().enumerate() {
+        for (i, model) in models.all().into_iter().enumerate() {
             if model
                 .variogram()
                 .structures()
@@ -643,7 +699,7 @@ impl IndicatorConfig {
             Secondary::None => {}
             Secondary::Soft(soft) => {
                 check_lengths("soft data and thresholds", k, soft.thresholds)?;
-                if matches!(models, IndicatorModels::Median(_)) && soft.any_missing() {
+                if matches!(models, IndicatorModels::Median { .. }) && soft.any_missing() {
                     return Err(Error::invalid(
                         "soft data",
                         "median IK allows no soft indicator missing at a threshold",
@@ -790,6 +846,13 @@ mod tests {
             VariogramModel::new(0.1, vec![Structure::isotropic(kind, 0.9, 10.0).unwrap()]).unwrap(),
         )
         .unwrap()
+    }
+
+    fn median(model: CovarianceModel) -> IndicatorModels {
+        IndicatorModels::Median {
+            ranking: model.clone(),
+            model,
+        }
     }
 
     fn indicators(v: &Variable, z: f64, m: CategoryMatch) -> Result<Vec<f64>> {
@@ -942,7 +1005,7 @@ mod tests {
             new(two, IndicatorKriging::Simple, Secondary::None).is_err(),
             "model count"
         );
-        let gaussian = IndicatorModels::Median(model(Kind::Gaussian));
+        let gaussian = median(model(Kind::Gaussian));
         assert!(
             new(gaussian, IndicatorKriging::Ordinary, Secondary::None).is_err(),
             "Gaussian"
@@ -956,7 +1019,7 @@ mod tests {
         .unwrap();
         assert!(
             new(
-                IndicatorModels::Median(model(Kind::Spherical)),
+                median(model(Kind::Spherical)),
                 IndicatorKriging::Simple,
                 Secondary::Soft(soft_missing.clone())
             )
@@ -997,6 +1060,111 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn ranged(range: f64) -> CovarianceModel {
+        CovarianceModel::try_from(
+            VariogramModel::new(
+                0.0,
+                vec![Structure::isotropic(Kind::Spherical, 1.0, range).unwrap()],
+            )
+            .unwrap(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn the_ranking_model_is_gslibs_slot() {
+        // ilooku = max(K/2, 1): K = 1, 2, 3 → slot 1; K = 4, 5 → 2; K = 7 → 3.
+        let models: Vec<_> = (1..=7).map(|r| ranged(f64::from(r))).collect();
+        for (k, slot) in [(1, 0), (2, 0), (3, 0), (4, 1), (5, 1), (7, 2)] {
+            let full = IndicatorModels::Full(models[..k].to_vec());
+            assert_eq!(full.ranking(), Some(&models[slot]), "K = {k}");
+        }
+        // Median IK (F-040): the chosen model krigs; the node search is
+        // ranked by slot max(K/2, 1), which is the chosen model only when
+        // that slot is 1.
+        let five = &models[..5];
+        let m = IndicatorModels::median_gslib(five, 3).unwrap();
+        assert_eq!(m.kriging(), std::slice::from_ref(&models[3]));
+        assert_eq!(m.ranking(), Some(&models[1]), "K = 5: slot 2's own model");
+        let three = IndicatorModels::median_gslib(&models[..3], 2).unwrap();
+        assert_eq!(
+            three.ranking(),
+            Some(&models[2]),
+            "K = 3: slot 1, the chosen model"
+        );
+        assert!(IndicatorModels::median_gslib(five, 9).is_err());
+        let gaussian = IndicatorModels::Median {
+            model: ranged(2.0),
+            ranking: model(Kind::Gaussian),
+        };
+        assert!(
+            IndicatorConfig::new(
+                continuous(),
+                gaussian,
+                IndicatorKriging::Simple,
+                Secondary::None,
+                SisimPolicies::default()
+            )
+            .is_err(),
+            "a Gaussian ranking model is refused too"
+        );
+    }
+
+    #[test]
+    fn only_the_ranking_threshold_shapes_the_node_search() {
+        // SI7: thresholds with different (anisotropic) models; the node
+        // search's order follows threshold max(K/2, 1) = 2 of K = 5.
+        use crate::search::{NodeSearch, SearchEllipsoid, TableExtent};
+        use crate::simulation::Axis;
+        let aniso = |azimuth: f64| {
+            let s = Structure::new(
+                Kind::Spherical,
+                1.0,
+                crate::geometry::Angles {
+                    azimuth,
+                    dip: 0.0,
+                    plunge: 0.0,
+                },
+                crate::geometry::Ranges {
+                    major: 8.0,
+                    minor: 2.0,
+                    vertical: 2.0,
+                },
+            )
+            .unwrap();
+            CovarianceModel::try_from(VariogramModel::new(0.0, vec![s]).unwrap()).unwrap()
+        };
+        let axis = Axis {
+            count: 9,
+            first_center: 0.5,
+            spacing: 1.0,
+        };
+        let one = Axis {
+            count: 1,
+            first_center: 0.5,
+            spacing: 1.0,
+        };
+        let grid = Grid::new(axis, axis, one).unwrap();
+        let ellipsoid = SearchEllipsoid::isotropic(4.0).unwrap();
+        let order = |models: Vec<CovarianceModel>| {
+            let ranking = IndicatorModels::Full(models).ranking().unwrap().clone();
+            NodeSearch::new(&grid, &ellipsoid, &ranking, 8, None, TableExtent::Ellipsoid)
+                .unwrap()
+                .offsets()
+        };
+        let base: Vec<_> = (0..5).map(|_| aniso(0.0)).collect();
+        let mut other = base.clone();
+        other[3] = aniso(90.0);
+        assert_eq!(
+            order(base.clone()),
+            order(other),
+            "another threshold's model"
+        );
+        let mut ranking = base.clone();
+        ranking[1] = aniso(90.0);
+        assert_ne!(order(base), order(ranking), "the ranking threshold's model");
     }
 
     #[test]
@@ -1134,7 +1302,7 @@ mod tests {
         let config = |p| {
             IndicatorConfig::new(
                 continuous(),
-                IndicatorModels::Median(model(Kind::Spherical)),
+                median(model(Kind::Spherical)),
                 IndicatorKriging::SimpleWithPrior(p),
                 Secondary::None,
                 SisimPolicies::default(),

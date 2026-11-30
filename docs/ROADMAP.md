@@ -53,7 +53,7 @@ Status key: ✅ done · 🟡 partial · ⬜ missing.
 
 | GSLIB | Status | gslib-rs | Missing for parity |
 |---|---|---|---|
-| `sgsim` | 🟡 | `simulation::sgsim` on a `Grid` with separate data and node searches (`search::NodeSearch`, GSLIB's covariance-ranked "spiral" table), `sgsim` CLI; statistical parity fixtures (F-018) and GSLIB's random stream reproduced bit for bit (F-017) | **covariance lookup table** for the kriging matrices; multiple-grid refinement; assigning data to grid nodes; locally varying mean; collocated cokriging with a secondary variable |
+| `sgsim` | 🟡 | `simulation::sgsim` on a `Grid` with separate data and node searches (`search::NodeSearch`, GSLIB's covariance-ranked "spiral" table), `sgsim` CLI; statistical parity fixtures (F-018) and GSLIB's random stream reproduced bit for bit (F-017) | **covariance lookup table** for the kriging matrices (built: `simulation::CovarianceTable`, used by `sisim` from its step 4; `sgsim` to adopt it); multiple-grid refinement; assigning data to grid nodes; locally varying mean; collocated cokriging with a secondary variable |
 | `sisim` | 🟡 | `simulation::sisim` (one threshold); spec `docs/spec/sisim.md` (D-068…D-077), also covering `sisim_gs` and `sisim_lm` | multiple thresholds; categorical; full and median IK; OK; soft data; Markov–Bayes; gridded secondary; prior means; order-relation corrections; `beyond` tails; covariance table; plan/pass kernel |
 | `sasim` | 🟡 | `simulation::sasim` | conditional-distribution objective; **incremental objective updates** (currently a full recompute per perturbation); variogram objectives in several directions; CLI subcommand |
 | `anneal` | ⬜ | | post-processing of an existing realization by annealing |

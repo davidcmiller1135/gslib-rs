@@ -3623,3 +3623,19 @@ committed; their inputs and outputs are below.
     hold), and PLAN §5a's case becomes a regression test;
   - the zero-variance rule changes what is reported for a constant lag;
     listed in ROADMAP §2.
+
+## Finding F-040: Median IK ranks the node search by threshold max(K/2, 1)'s own model (2026-11-30)
+Read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR` (no run).
+
+- `readparm` (l. 511–536) reads all `K` variograms, then under median IK
+  copies the one nearest `cutmik` into **slot 1 only**.
+- `ctable` (l. 956–982), called afterwards from `sisim` (l. 624), ranks
+  the spiral node search with slot `ilooku = max(ncut/2, 1)`. For `K ≥ 4`
+  that slot still holds its own threshold's model, not the median one; for
+  `K ≤ 3` it is slot 1, the median model.
+- Kriging under median IK uses slot 1 only (`krige` with `icut = 1`).
+
+Consequence, within D-075 (not a new decision): `IndicatorModels::Median`
+holds the kriging model and the ranking model separately;
+`IndicatorModels::median_gslib` builds them by GSLIB's rule from all `K`
+models. The covariance table needs only the kriging model under median IK.

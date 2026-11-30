@@ -17,6 +17,14 @@ pub(crate) const fn to_f64(n: usize) -> f64 {
     n as f64
 }
 
+/// Convert a signed count or offset to `f64`, exact for magnitudes up to
+/// 2^53.
+#[must_use]
+pub(crate) fn to_f64_signed(n: i64) -> f64 {
+    let magnitude = to_f64(usize::try_from(n.unsigned_abs()).unwrap_or(usize::MAX));
+    if n < 0 { -magnitude } else { magnitude }
+}
+
 /// `floor(x)` as an index, or `None` if `x` is negative, NaN, infinite, or too
 /// large for `usize`.
 #[must_use]
