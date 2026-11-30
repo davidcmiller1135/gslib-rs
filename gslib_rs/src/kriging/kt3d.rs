@@ -715,6 +715,31 @@ mod tests {
         assert!((summary.mean_absolute_error - e.abs()).abs() < 1e-15);
         assert!(e.mul_add(-e, summary.mean_squared_error).abs() < 1e-15);
         assert_eq!(summarize(&got[1..]), None);
+        // A jackknife leaves out nothing by default: a target on a datum
+        // reproduces it (exact interpolation), unlike GSLIB's rule.
+        let on = data[0];
+        let target = [JackknifeTarget {
+            location: on.location(),
+            truth: Some(on.value()),
+            secondary: None,
+        }];
+        let kept = jackknife(est, &index, &[], &target, CrossValidationExclusion::OwnRow).unwrap();
+        let on_datum = kept[0].estimate.unwrap();
+        assert!((on_datum.value - on.value()).abs() < 1e-9, "{on_datum:?}");
+        let dropped = jackknife(
+            est,
+            &index,
+            &[],
+            &target,
+            CrossValidationExclusion::GslibCoincident,
+        )
+        .unwrap();
+        assert!(
+            dropped[0]
+                .estimate
+                .is_some_and(|d| (d.value - on.value()).abs() > 1e-6),
+            "{dropped:?}"
+        );
     }
 
     /// K22 (D-030): the parallel map of `estimate_at` equals the sequential

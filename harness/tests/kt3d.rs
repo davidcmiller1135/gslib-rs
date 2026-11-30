@@ -818,7 +818,11 @@ mod kt3d {
             targets.len()
         );
         for (quantity, r) in &cal.0 {
-            println!("{name}: worst {quantity} = {r:.3e}");
+            if quantity.ends_with("cond(A)") {
+                println!("{name}: largest {quantity} = {r:.3e}");
+            } else {
+                println!("{name}: worst {quantity} |Δ| / (cond·ε·scale) = {r:.3e}");
+            }
         }
         cmp.failures()
             .iter()
