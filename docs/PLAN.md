@@ -145,24 +145,13 @@ relies on them:
 - Search parameter names (`ndmax`, `nodmax`, `radius`): C2.
 - `sasim` schedule parameters and objective normalisation.
 
-## 5a. Known issue: `gamv` correlogram bound (found 2026-11-30)
+## 5a. Resolved: `gamv` correlogram bound (2026-11-30)
 
-`variogram::gamv::tests::correlogram_is_bounded` (a property test) fails
-on a rare random case: a lag whose tail and head values are nearly constant
-gives ρ = 1.0000000055, outside `1 + 1e-9`. The standard deviations, from
-`E[x²] − E[x]²`, are rounding noise there, so the ratio is ill-conditioned.
-Found while running the checks for `sisim` step 1, which does not touch
-`gamv`. The saved case (proptest seed
-`cc d309965c047142824fbcc6e4f3dc4b6bbcedb11a99004e32fc77b9e8281e8b4c`):
-points (8.36624621359452, 8.660499766754365), (19.069994583712297,
-12.390190039661174), (16.83678954547788, 4.419828295933983),
-(8.160075660255487, 14.92384968840236); values −4.68826644230146, 0.0,
-−4.689562552127666, 1.0685226896032223; `atol` 23.303465210846703.
-**Decided** (D-080): stable co-moments, with GSLIB's one-pass arithmetic
-as the legacy policy `MomentArithmetic::GslibOnePass`; planned as
-`docs/spec/gamv.md` step 7, which makes this case a regression test. The
-regression file was not committed, so until then the test still fails at
-random on this case. It hit again on another case (seed `cc 7372ed5f…`) while running the checks for `sisim` step 4, so it is not rare enough to leave long: `gamv.md` step 7 should come soon.
+`correlogram_is_bounded` failed on rare random cases where a lag's values
+are nearly equal: GSLIB's one-pass moments cancel there. Fixed by D-080
+(`gamv.md` step 7): centred co-moments by default, GSLIB's arithmetic as
+`MomentArithmetic::GslibOnePass`. Both saved cases are committed as
+regressions.
 
 ## 6. Rules for the next session
 

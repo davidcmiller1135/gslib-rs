@@ -35,8 +35,8 @@ mod indicator;
 
 pub use directional::{Direction, DirectionWindow, PairOrder, Separation};
 pub use gamv::{
-    Data, DirectionalVariogram, GamvLag, GamvPolicies, GamvRequest, OmniRelativeLog, VariogramKind,
-    VariogramSpec, gamv,
+    Data, DirectionalVariogram, GamvLag, GamvPolicies, GamvRequest, MomentArithmetic,
+    OmniRelativeLog, VariogramKind, VariogramSpec, gamv,
 };
 pub use indicator::{Indicator, indicator_categorical, indicator_continuous};
 

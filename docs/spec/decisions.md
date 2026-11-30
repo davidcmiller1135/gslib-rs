@@ -3607,6 +3607,10 @@ committed; their inputs and outputs are below.
     quantities. A variance within `k·n·ε·E[x²]` of 0 is undefined for the
     correlogram (`gamma: None`, D-049) instead of a ratio of rounding
     noise; `k` is fixed in the implementation step, with the evidence.
+    *Amended in the implementation step (F-041):* that bound is the
+    one-pass formula's and would discard correct centred variances; a
+    correlogram lag is undefined when its tail or head variance is
+    **exactly 0** (all its values equal).
   - Legacy `MomentArithmetic::GslibOnePass` reproduces GSLIB's sums and
     formulas (and its `EPSLON` test and 0) for exact comparisons;
     `--gslib-compat` selects it.
@@ -3639,3 +3643,25 @@ Consequence, within D-075 (not a new decision): `IndicatorModels::Median`
 holds the kriging model and the ranking model separately;
 `IndicatorModels::median_gslib` builds them by GSLIB's rule from all `K`
 models. The covariance table needs only the kriging model under median IK.
+
+## Finding F-041: Welford's variance needs no "near zero" rule (2026-11-30)
+Measured with a scratch program (not committed): 1 000 values `{0, 0.001,
+…, 0.999}` (variance 0.08333325) shifted by a constant.
+
+| shift | Welford, relative error | one-pass `E[x²] − E[x]²` | `4·n·ε·E[x²]` |
+|---|---|---|---|
+| 0 | 6.7e-16 | 4.0e-15 | 7.4e-14 |
+| 10⁴ | 2.1e-13 | 4.9e-7 | 8.9e-5 |
+| 10⁸ | 2.6e-9 | 1.2e2 (wrong) | 8.9e3 |
+
+- At a shift of 10⁸ Welford's variance is right to the precision of the
+  shifted inputs themselves (an ulp of 10⁸ is 1.5e-8), while the one-pass
+  formula is off by a factor of 120.
+- D-080's planned rule, "undefined within `k·n·ε·E[x²]` of 0", is the
+  one-pass formula's error bound. Applied to Welford's results it would
+  call the correct variance 0.0833 undefined (it is below 8.9e3).
+- Welford's sum of squared deviations is exactly 0 when, and only when,
+  every value is equal (each deviation is then exactly 0); otherwise it is
+  positive.
+
+Consequence: D-080's zero rule is amended (below).

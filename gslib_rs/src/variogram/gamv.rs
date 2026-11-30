@@ -200,6 +200,26 @@ pub struct GamvPolicies {
     pub pi: PiConstant,
     /// Omnidirectional types 6 and 7 (D-047).
     pub omni_relative_log: OmniRelativeLog,
+    /// Lag moments for types 3, −3 and 4 (D-080).
+    pub moments: MomentArithmetic,
+}
+
+/// How the covariance (types 3, −3) and the correlogram (type 4) compute a
+/// lag's means, variances and covariance (D-080, F-041).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MomentArithmetic {
+    /// Centred co-moments, accumulated pair by pair (Welford) and merged
+    /// across row blocks in block order (the pairwise formulas of Chan et
+    /// al. and of Pébay):
+    /// accurate when a lag's values are nearly equal or far from 0. A
+    /// correlogram lag whose tail or head variance is exactly 0 (all its
+    /// values equal) is undefined.
+    #[default]
+    Centred,
+    /// GSLIB's one-pass formulas, `E[th] − E[t]E[h]` and `E[x²] − E[x]²`
+    /// (`GAMV.FOR` ll. 811–866), which cancel catastrophically there, and its
+    /// 0 when `σ_t·σ_h < 1e-20` (legacy policy).
+    GslibOnePass,
 }
 
 impl GamvPolicies {
@@ -209,6 +229,7 @@ impl GamvPolicies {
         Self {
             pi: PiConstant::Gslib,
             omni_relative_log: OmniRelativeLog::GslibDuplicate,
+            moments: MomentArithmetic::GslibOnePass,
         }
     }
 }
@@ -281,8 +302,61 @@ enum Increment {
         head: f64,
         tail_sq: f64,
         head_sq: f64,
+        /// Whether the centred moments are kept (types 3, −3, 4).
+        moments: bool,
     },
     Skip,
+}
+
+/// Centred co-moments of a lag's tail and head values (D-080): the count,
+/// the means, the sums of squared deviations and the sum of cross
+/// deviations.
+#[derive(Debug, Clone, Copy, Default)]
+struct Moments {
+    count: usize,
+    mean_tail: f64,
+    mean_head: f64,
+    m2_tail: f64,
+    m2_head: f64,
+    co: f64,
+}
+
+impl Moments {
+    /// Welford's update with one pair of values.
+    fn push(&mut self, tail: f64, head: f64) {
+        self.count += 1;
+        let n = to_f64(self.count);
+        let dt = tail - self.mean_tail;
+        let dh = head - self.mean_head;
+        self.mean_tail += dt / n;
+        self.mean_head += dh / n;
+        self.m2_tail = dt.mul_add(tail - self.mean_tail, self.m2_tail);
+        self.m2_head = dh.mul_add(head - self.mean_head, self.m2_head);
+        self.co = dt.mul_add(head - self.mean_head, self.co);
+    }
+
+    /// Merge another set (the pairwise formulas of Chan et al. and of Pébay), in a fixed
+    /// order, so the result depends only on the blocks (D-031).
+    fn merge(&mut self, other: &Self) {
+        if other.count == 0 {
+            return;
+        }
+        if self.count == 0 {
+            *self = *other;
+            return;
+        }
+        let (na, nb) = (to_f64(self.count), to_f64(other.count));
+        self.count += other.count;
+        let n = to_f64(self.count);
+        let dt = other.mean_tail - self.mean_tail;
+        let dh = other.mean_head - self.mean_head;
+        let weight = na * nb / n;
+        self.mean_tail += dt * nb / n;
+        self.mean_head += dh * nb / n;
+        self.m2_tail += (dt * dt).mul_add(weight, other.m2_tail);
+        self.m2_head += (dh * dh).mul_add(weight, other.m2_head);
+        self.co += (dt * dh).mul_add(weight, other.co);
+    }
 }
 
 /// Running sums for one lag (`np`, `dis`, `gam`, `hm`, `tm`, `hv`, `tv` in
@@ -298,6 +372,7 @@ struct Sums {
     head: f64,
     tail_sq: f64,
     head_sq: f64,
+    moments: Moments,
 }
 
 /// Sills resolved for one variogram.
@@ -320,6 +395,7 @@ impl Sums {
         self.head += other.head;
         self.tail_sq += other.tail_sq;
         self.head_sq += other.head_sq;
+        self.moments.merge(&other.moments);
     }
 
     /// Add one pair's increments (one or two orderings).
@@ -341,7 +417,11 @@ impl Sums {
                 head,
                 tail_sq,
                 head_sq,
+                moments,
             } => {
+                if moments {
+                    self.moments.push(tail, head);
+                }
                 self.orderings += 1;
                 self.distance += h;
                 self.gamma += gamma;
@@ -361,7 +441,12 @@ impl Sums {
         clippy::suspicious_operation_groupings,
         reason = "GSLIB's unfused formulas, term for term (`sq/n − mean²` is the variance)"
     )]
-    fn finish(self, kind: VariogramKind, sills: VariogramSills) -> Result<GamvLag> {
+    fn finish(
+        self,
+        kind: VariogramKind,
+        sills: VariogramSills,
+        arithmetic: MomentArithmetic,
+    ) -> Result<GamvLag> {
         let mut lag = GamvLag {
             mean_distance: None,
             gamma: None,
@@ -383,24 +468,45 @@ impl Sums {
         if let Some(sill) = sills.standardize {
             gam /= sill;
         }
+        // The lag covariance: centred co-moments, or GSLIB's `E[th] − E[t]E[h]`
+        // (D-080).
+        let covariance = || match arithmetic {
+            MomentArithmetic::Centred => {
+                let m = self.moments;
+                let c = m.co / to_f64(m.count);
+                sills.standardize.map_or(c, |sill| c / sill)
+            }
+            MomentArithmetic::GslibOnePass => gam - hm * tm,
+        };
         let gamma = match kind {
             VariogramKind::Semivariogram
             | VariogramKind::CrossSemivariogram
             | VariogramKind::PairwiseRelative
             | VariogramKind::Logarithmic
             | VariogramKind::Madogram => Some(0.5 * gam),
-            VariogramKind::Covariance => Some(gam - hm * tm),
+            VariogramKind::Covariance => Some(covariance()),
             VariogramKind::CovarianceAsVariogram => sills
                 .tail
                 .zip(sills.head)
-                .map(|(st, sh)| st.sqrt() * sh.sqrt() - (gam - hm * tm)),
-            VariogramKind::Correlogram => {
-                let sd = |sq: f64, mean: f64| (sq / n - mean * mean).max(0.0).sqrt();
-                let (hv, tv) = (sd(self.tail_sq, hm), sd(self.head_sq, tm));
-                lag.tail_variance = Some(hv * hv);
-                lag.head_variance = Some(tv * tv);
-                (hv * tv >= EPSLON).then(|| (gam - hm * tm) / (hv * tv))
-            }
+                .map(|(st, sh)| st.sqrt() * sh.sqrt() - covariance()),
+            VariogramKind::Correlogram => match arithmetic {
+                MomentArithmetic::Centred => {
+                    let m = self.moments;
+                    let count = to_f64(m.count);
+                    let (vt, vh) = (m.m2_tail / count, m.m2_head / count);
+                    lag.tail_variance = Some(vt);
+                    lag.head_variance = Some(vh);
+                    // Exactly 0 only when every value is equal (F-041).
+                    (vt > 0.0 && vh > 0.0).then(|| covariance() / (vt.sqrt() * vh.sqrt()))
+                }
+                MomentArithmetic::GslibOnePass => {
+                    let sd = |sq: f64, mean: f64| (sq / n - mean * mean).max(0.0).sqrt();
+                    let (hv, tv) = (sd(self.tail_sq, hm), sd(self.head_sq, tm));
+                    lag.tail_variance = Some(hv * hv);
+                    lag.head_variance = Some(tv * tv);
+                    (hv * tv >= EPSLON).then(|| (gam - hm * tm) / (hv * tv))
+                }
+            },
             VariogramKind::GeneralRelative => {
                 let mean = 0.5 * (hm + tm);
                 let squared = mean * mean;
@@ -469,6 +575,10 @@ fn pair_values(
 }
 
 fn plain(gamma: f64, tail: f64, head: f64, with_squares: bool) -> Increment {
+    plain_with(gamma, tail, head, with_squares, false)
+}
+
+fn plain_with(gamma: f64, tail: f64, head: f64, with_squares: bool, moments: bool) -> Increment {
     let (tail_sq, head_sq) = if with_squares {
         (tail * tail, head * head)
     } else {
@@ -480,6 +590,7 @@ fn plain(gamma: f64, tail: f64, head: f64, with_squares: bool) -> Increment {
         head,
         tail_sq,
         head_sq,
+        moments,
     }
 }
 
@@ -493,9 +604,9 @@ fn increment(kind: VariogramKind, (t, h): (f64, f64), (ft, fh): (f64, f64)) -> I
             plain(d * d, t, h, false)
         }
         VariogramKind::Covariance | VariogramKind::CovarianceAsVariogram => {
-            plain(t * h, t, h, false)
+            plain_with(t * h, t, h, false, true)
         }
-        VariogramKind::Correlogram => plain(t * h, t, h, true),
+        VariogramKind::Correlogram => plain_with(t * h, t, h, true, true),
         VariogramKind::Madogram => plain((t - h).abs(), t, h, false),
         VariogramKind::PairwiseRelative => {
             if (h + t).abs() > EPSLON {
@@ -672,7 +783,7 @@ pub fn gamv(data: &Data, request: &GamvRequest) -> Result<Vec<DirectionalVariogr
                 .map(|chunk| {
                     chunk
                         .iter()
-                        .map(|s| s.finish(spec.kind, sill))
+                        .map(|s| s.finish(spec.kind, sill, request.policies.moments))
                         .collect::<Result<Vec<_>>>()
                 })
                 .transpose()?
@@ -949,6 +1060,7 @@ mod tests {
             GamvPolicies {
                 pi: PiConstant::Gslib,
                 omni_relative_log: OmniRelativeLog::GslibDuplicate,
+                moments: MomentArithmetic::GslibOnePass,
             }
         );
         assert_eq!(
@@ -956,6 +1068,7 @@ mod tests {
             GamvPolicies {
                 pi: PiConstant::Exact,
                 omni_relative_log: OmniRelativeLog::Swapped,
+                moments: MomentArithmetic::Centred,
             }
         );
     }
@@ -1392,6 +1505,156 @@ mod tests {
                 (pts, vals)
             },
         )
+    }
+
+    // --- D-080: centred moments ------------------------------------------
+
+    fn moment_request(kind: VariogramKind, moments: MomentArithmetic) -> GamvRequest {
+        let lags = CentredLags::new(6, 2.5, 1.25).unwrap();
+        let mut r = request(lags, vec![direction(0.0, 90.0)]);
+        r.variograms = vec![VariogramSpec {
+            tail: 0,
+            head: 0,
+            kind,
+            standardize: false,
+        }];
+        r.policies.moments = moments;
+        r
+    }
+
+    fn gammas(pts: &[Point3], vals: &[f64], r: &GamvRequest) -> Vec<Option<f64>> {
+        gamv(&one_variable(pts.to_vec(), vals), r).unwrap()[0]
+            .lags
+            .iter()
+            .map(|l| l.gamma)
+            .collect()
+    }
+
+    #[test]
+    fn plan_5a_case_is_a_valid_correlation() {
+        // PLAN §5a: nearly equal tail and head values; GSLIB's one-pass
+        // formula gave ρ = 1.0000000055 here.
+        let pts = vec![
+            p(8.366_246_213_594_52, 8.660_499_766_754_365),
+            p(19.069_994_583_712_297, 12.390_190_039_661_174),
+            p(16.836_789_545_477_88, 4.419_828_295_933_983),
+            p(8.160_075_660_255_487, 14.923_849_688_402_36),
+        ];
+        let vals = [
+            -4.688_266_442_301_46,
+            0.0,
+            -4.689_562_552_127_666,
+            1.068_522_689_603_222_3,
+        ];
+        let lags = CentredLags::new(6, 2.5, 1.25).unwrap();
+        let mut r = request(lags, vec![direction(0.0, 23.303_465_210_846_703)]);
+        r.variograms = vec![VariogramSpec {
+            tail: 0,
+            head: 0,
+            kind: VariogramKind::Correlogram,
+            standardize: false,
+        }];
+        for g in gammas(&pts, &vals, &r).into_iter().flatten() {
+            assert!(g.abs() <= 1.0 + 1e-9, "{g}");
+        }
+    }
+
+    #[test]
+    fn a_constant_lag_has_no_correlogram() {
+        // Every value equal: the variances are exactly 0, so ρ is undefined
+        // (F-041); GSLIB's legacy reports 0 there (D-049 writes it at output).
+        let pts = vec![p(0.0, 0.0), p(0.0, 2.5), p(0.0, 5.0)];
+        let vals = [3.0, 3.0, 3.0];
+        let centred = moment_request(VariogramKind::Correlogram, MomentArithmetic::Centred);
+        let lag = &gamv(&one_variable(pts.clone(), &vals), &centred).unwrap()[0].lags[2];
+        assert_eq!(lag.gamma, None);
+        assert_eq!(lag.tail_variance, Some(0.0));
+        let legacy = moment_request(VariogramKind::Correlogram, MomentArithmetic::GslibOnePass);
+        assert_eq!(gammas(&pts, &vals, &legacy)[2], None, "σ_t·σ_h < 1e-20");
+    }
+
+    #[test]
+    fn moments_merge_as_if_pushed_in_one_run() {
+        let values: Vec<(f64, f64)> = (0..40)
+            .map(|i| {
+                let x = f64::from(i);
+                (1e6 + (x * 0.37).sin(), 1e6 + (x * 0.11).cos())
+            })
+            .collect();
+        let mut whole = Moments::default();
+        for &(t, h) in &values {
+            whole.push(t, h);
+        }
+        let (a, b) = values.split_at(13);
+        let (mut left, mut right) = (Moments::default(), Moments::default());
+        for &(t, h) in a {
+            left.push(t, h);
+        }
+        for &(t, h) in b {
+            right.push(t, h);
+        }
+        left.merge(&right);
+        assert_eq!(left.count, whole.count);
+        let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * y.abs().max(1.0);
+        assert!(close(left.mean_tail, whole.mean_tail));
+        assert!(
+            close(left.m2_tail, whole.m2_tail),
+            "{} vs {}",
+            left.m2_tail,
+            whole.m2_tail
+        );
+        assert!(close(left.m2_head, whole.m2_head));
+        assert!(close(left.co, whole.co), "{} vs {}", left.co, whole.co);
+        let mut empty = Moments::default();
+        empty.merge(&whole);
+        assert_eq!(
+            empty.co.to_bits(),
+            whole.co.to_bits(),
+            "merging into nothing copies"
+        );
+    }
+
+    proptest! {
+        /// D-080: covariance and correlogram do not change when every value
+        /// is shifted by a constant. Shifted by 10⁴, the inputs carry
+        /// ~1.8e-12 of absolute rounding, so the centred moments agree within
+        /// 1e-8 (relative to the variance scale); GSLIB's one-pass formula
+        /// does not (checked below on a fixed case).
+        #[test]
+        fn centred_moments_are_shift_invariant((pts, vals) in scattered()) {
+            let shifted: Vec<f64> = vals.iter().map(|v| v + 1e4).collect();
+            for kind in [VariogramKind::Covariance, VariogramKind::Correlogram] {
+                let r = moment_request(kind, MomentArithmetic::Centred);
+                let (a, b) = (gammas(&pts, &vals, &r), gammas(&pts, &shifted, &r));
+                for (x, y) in a.iter().zip(&b) {
+                    match (x, y) {
+                        (Some(x), Some(y)) => prop_assert!((x - y).abs() <= 1e-8 * 25.0, "{kind:?}: {x} vs {y}"),
+                        // A lag whose values are all equal stays undefined.
+                        (None, None) => {}
+                        _ => prop_assert!(false, "{kind:?}: {x:?} vs {y:?}"),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn one_pass_moments_are_not_shift_invariant() {
+        // The same check fails for GSLIB's arithmetic once the shift is large
+        // (10⁸): evidence that the test above has power.
+        let pts: Vec<Point3> = (0..20).map(|i| p(0.0, 2.5 * f64::from(i))).collect();
+        let vals: Vec<f64> = (0..20).map(|i| (f64::from(i) * 0.7).sin()).collect();
+        let shifted: Vec<f64> = vals.iter().map(|v| v + 1e8).collect();
+        let worst = |moments| {
+            let r = moment_request(VariogramKind::Covariance, moments);
+            gammas(&pts, &vals, &r)
+                .iter()
+                .zip(gammas(&pts, &shifted, &r))
+                .filter_map(|(x, y)| Some((x.as_ref()? - y?).abs()))
+                .fold(0.0, f64::max)
+        };
+        assert!(worst(MomentArithmetic::Centred) < 1e-6);
+        assert!(worst(MomentArithmetic::GslibOnePass) > 1e-3);
     }
 
     proptest! {

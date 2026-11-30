@@ -66,7 +66,7 @@ This finishes milestone M3 (PLAN.md).
 | D-050 | Indicators | `I = 1` if `v ≤ c`; exact integer categories; sill p(1−p) | gamv's conventions (adapter) |
 | D-051 | API | `gamv(&Data, &GamvRequest)` on PR #4's enumeration | `GamvPolicies::gslib()` |
 | D-052 | CLI | `--nlag --xlag --dir --vario`, CSV or gamv layout | `--gslib-compat` |
-| D-080 | Moments (types 3, −3, 4) | stable co-moments, merged by block; a variance indistinguishable from 0 is undefined | `MomentArithmetic::GslibOnePass` |
+| D-080 | Moments (types 3, −3, 4) | centred co-moments, merged by block; a variance of exactly 0 is undefined (F-041) | `MomentArithmetic::GslibOnePass` |
 
 ## Requirements
 
@@ -242,7 +242,19 @@ Each step is one reviewable PR (here: commits on PR #5), and every check in
    - **Status: done** (F-027). 17 fixtures pass. F-020, F-023, F-025 and
      F-026 are confirmed; F-024 is not exercised yet (it needs a wide dip
      tolerance). Mutation checks: 131 and 575 mismatches.
-7. **Stable moments** (D-080; not started).
+7. **Stable moments** (D-080; **done**: `MomentArithmetic::{Centred,
+   GslibOnePass}` in `GamvPolicies`, per-lag Welford co-moments merged in
+   block order; the zero rule amended to "exactly 0" by F-041).
+   - Evidence: PLAN §5a's two saved cases pass (kept as regressions) and the
+     bound test holds at 20 000 cases; covariance and correlogram are
+     shift-invariant to 1e-8 under a 10⁴ shift (property test), while the
+     one-pass formula fails at 10⁸ (a power check); merging two blocks
+     equals one run; the 17 fixtures pass under `GslibOnePass` as before and
+     under `Centred` at D-015's tolerance (a new harness test); 6 planted
+     bugs, 6 caught. There is still no parallel `gamv` entry point (flagged,
+     D-051); blocks are combined in a fixed order, so it will need none of
+     this to change.
+   - Original plan:
    - Work: Welford-style per-lag co-moments in each row block, merged in
      block order (Chan–Golub–LeVeque, Pébay); types 3, −3 and 4 from the
      centred quantities; the zero-variance rule; `MomentArithmetic` with
