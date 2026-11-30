@@ -3557,7 +3557,7 @@ committed; their inputs and outputs are below.
      other fallback of the same option (no usable table value below the
      threshold, F-039) has the same defect class and is fixed the same way,
      as option 1 (linear from `zmin` to the threshold), the same legacy
-     policy reproducing GSLIB; reported to the owner for veto.
+     policy reproducing GSLIB; accepted by the owner (2026-11-30).
   2. **Forward direction (z → p):** options 1, 2 and 4 now. The tabulated
      options return `Error::InvalidInput` until the `postik` spec decides
      them (the upper option's off-by-one, the gaps beside thresholds).
@@ -3586,3 +3586,40 @@ committed; their inputs and outputs are below.
   random cases.
 - Consequences: `UpperTail::Tabulated` carries the policy;
   `--gslib-compat` selects it (D-077).
+
+## D-080: gamv moments: stable co-moments, GSLIB's one-pass as legacy
+- Status: decided
+- Topic: gamv.md (raised by PLAN §5a)
+- Question: How are a lag's means, variances and covariances computed,
+  given that GSLIB's one-pass `E[x²] − E[x]²` (`GAMV.FOR` l. 811–866)
+  cancels catastrophically when a lag's values are nearly equal (PLAN §5a:
+  ρ = 1.0000000055)?
+- Options: stable co-moments with a legacy policy; one-pass shifted by
+  each variable's global mean; GSLIB's arithmetic only, with the test's
+  bound derived from the conditioning; compensated raw sums.
+- Decision: **stable co-moments, with a legacy policy** (owner).
+  - Per lag and per row block, a Welford-style accumulator of the count,
+    means, centred sums of squares and the centred co-moment. Blocks are
+    merged in block order with the pairwise formulas of Chan, Golub and
+    LeVeque and of Pébay, so the result is the same for any thread count
+    (D-031, P1).
+  - Types 3 (covariance), −3 and 4 (correlogram) use the centred
+    quantities. A variance within `k·n·ε·E[x²]` of 0 is undefined for the
+    correlogram (`gamma: None`, D-049) instead of a ratio of rounding
+    noise; `k` is fixed in the implementation step, with the evidence.
+  - Legacy `MomentArithmetic::GslibOnePass` reproduces GSLIB's sums and
+    formulas (and its `EPSLON` test and 0) for exact comparisons;
+    `--gslib-compat` selects it.
+  - The harness compares the default against GSLIB's fixtures within
+    GSLIB's own cancellation bound, about `c·cond·ε` with
+    `cond = E[x²]/var` per lag, derived and documented in the step.
+- Rationale: precedence 1 (numerical correctness) over legacy rounding,
+  which remains available as a named policy (*Legacy behaviour*). The merge
+  formulas fit the fixed-block parallel reduction already in place.
+- Consequences:
+  - a new `gamv` spec step, before any further `gamv` work; the existing
+    17 fixtures must still pass, within the derived bound;
+  - `correlogram_is_bounded` keeps its `1 + 1e-9` bound (it should then
+    hold), and PLAN §5a's case becomes a regression test;
+  - the zero-variance rule changes what is reported for a constant lag;
+    listed in ROADMAP §2.

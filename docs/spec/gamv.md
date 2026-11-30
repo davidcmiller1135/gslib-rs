@@ -66,6 +66,7 @@ This finishes milestone M3 (PLAN.md).
 | D-050 | Indicators | `I = 1` if `v ≤ c`; exact integer categories; sill p(1−p) | gamv's conventions (adapter) |
 | D-051 | API | `gamv(&Data, &GamvRequest)` on PR #4's enumeration | `GamvPolicies::gslib()` |
 | D-052 | CLI | `--nlag --xlag --dir --vario`, CSV or gamv layout | `--gslib-compat` |
+| D-080 | Moments (types 3, −3, 4) | stable co-moments, merged by block; a variance indistinguishable from 0 is undefined | `MomentArithmetic::GslibOnePass` |
 
 ## Requirements
 
@@ -241,3 +242,17 @@ Each step is one reviewable PR (here: commits on PR #5), and every check in
    - **Status: done** (F-027). 17 fixtures pass. F-020, F-023, F-025 and
      F-026 are confirmed; F-024 is not exercised yet (it needs a wide dip
      tolerance). Mutation checks: 131 and 575 mismatches.
+7. **Stable moments** (D-080; not started).
+   - Work: Welford-style per-lag co-moments in each row block, merged in
+     block order (Chan–Golub–LeVeque, Pébay); types 3, −3 and 4 from the
+     centred quantities; the zero-variance rule; `MomentArithmetic` with
+     `GslibOnePass` as the legacy policy; `--gslib-compat` selects it.
+   - Tests:
+     - PLAN §5a's case as a regression (ρ within `1 + 1e-9`);
+     - a property test against an exact rational or two-pass reference on
+       shifted data (`x + 1e8`), where the one-pass formula fails;
+     - bit-identical results for 1, 2 and 8 threads (P1);
+     - `GslibOnePass` equal, bit for bit, to the current code;
+     - all 17 fixtures pass within GSLIB's cancellation bound, derived per
+       lag and documented;
+     - mutation checks.

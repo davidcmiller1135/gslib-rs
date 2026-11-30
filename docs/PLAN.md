@@ -156,10 +156,11 @@ points (8.36624621359452, 8.660499766754365), (19.069994583712297,
 12.390190039661174), (16.83678954547788, 4.419828295933983),
 (8.160075660255487, 14.92384968840236); values −4.68826644230146, 0.0,
 −4.689562552127666, 1.0685226896032223; `atol` 23.303465210846703.
-Needs its own decision: GSLIB computes the same way (`GAMV.FOR`), so this
-is a parity question as much as a numerical one. The regression file was
-not committed, so the suite stays as it was; the test still fails at
-random on this case until it is decided.
+**Decided** (D-080): stable co-moments, with GSLIB's one-pass arithmetic
+as the legacy policy `MomentArithmetic::GslibOnePass`; planned as
+`docs/spec/gamv.md` step 7, which makes this case a regression test. The
+regression file was not committed, so until then the test still fails at
+random on this case.
 
 ## 6. Rules for the next session
 

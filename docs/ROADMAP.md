@@ -145,6 +145,7 @@ behaviour in this table are recalled from memory until checked off in §6.
 | `beyond` tabulated options, forward | upper option 3 off by one bracket; forward and inverse disagree beside thresholds (F-039) | `InvalidInput` until the `postik` spec (D-078) | n/a |
 | `beyond` `cut(0)` | read out of bounds when a threshold is at or below the first table value (F-039) | −∞ (D-078) | none (undefined in GSLIB) |
 | Categorical draw at p = 0 | first category, even with probability 0 (F-039) | first category with positive probability (D-078) | none (measure zero) |
+| Lag moments (`gamv` types 3, −3, 4) | one-pass `E[x²] − E[x]²`, which cancels when a lag's values are nearly equal; the correlogram is 0 when `σ_t·σ_h < 1e-20` | stable co-moments; a variance indistinguishable from 0 is undefined (D-080; planned, `gamv.md` step 7) | `MomentArithmetic::GslibOnePass` |
 | Power model nugget | **defect:** the nugget cancels out of γ (`cova3` puts `c0` in `cmax`, F-006) | the nugget applies at every h > 0 | not planned (GSLIB defect) |
 
 ## 3. Validation strategy
