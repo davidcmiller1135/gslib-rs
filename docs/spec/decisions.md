@@ -3532,6 +3532,10 @@ committed; their inputs and outputs are below.
   same. They differ only after an out-of-bounds `cut(0)` read. The fix of
   D-073 therefore changes no in-bounds value; SI13's regression test
   becomes a property test that the two agree wherever both are in bounds.
+- **Conditioning of the round trip** (found by the property test, not a
+  GSLIB fact): in a narrow interval with a large probability jump (width
+  5.8e-4, jump 0.61), one ulp of z moves the cdf by about 1e-11, so the
+  inverse can only be checked at z's precision, not by a bound on p.
 - **Categorical draw at p = 0:** `cdfval ≤ cum` picks the first category
   even when its probability is 0. For p > 0 a zero-probability category
   can never be first to reach p, so only p = 0 is affected.

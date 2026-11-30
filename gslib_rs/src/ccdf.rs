@@ -1474,7 +1474,7 @@ mod tests {
         }
 
         #[test]
-        fn analytic_options_round_trip(
+        fn analytic_options_invert(
             (t, f, _, _) in ccdf_and_table(),
             p in 0.0..1.0_f64,
         ) {
@@ -1488,10 +1488,23 @@ mod tests {
                 let z = tails.quantile(c, p).unwrap();
                 // A clamped quantile (hyperbolic tail at zmax) does not round-trip.
                 if z >= 50.0 { continue; }
-                // Flat parts of the cdf (equal probabilities) have no unique quantile.
-                let back = tails.cdf(c, z).unwrap();
-                let flat = f.windows(2).any(|w| same(w[0], w[1])) || f[0] <= 0.0;
-                prop_assert!(flat || (back - p).abs() <= 1e-12 * p.max(1e-3), "{tails:?}: p {p} → z {z} → {back}");
+                // z is the quantile to its own precision: p lies between the
+                // cdf 4 ulps either side (1e-12 for the cdf's own rounding).
+                // A fixed bound on p would fail where the cdf is steep (a
+                // narrow interval with a large jump amplifies z's rounding),
+                // and this also covers flat parts, where the quantile is
+                // not unique.
+                let (mut below, mut above) = (z, z);
+                for _ in 0..4 {
+                    below = below.next_down();
+                    above = above.next_up();
+                }
+                let lo = tails.cdf(c, below.max(0.0)).unwrap();
+                let hi = tails.cdf(c, above.min(50.0)).unwrap();
+                prop_assert!(
+                    lo - 1e-12 <= p && p <= hi + 1e-12,
+                    "{tails:?}: p {p} → z {z}, cdf {lo} .. {hi}"
+                );
             }}}
         }
 

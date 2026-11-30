@@ -192,8 +192,10 @@ within 5 combined standard errors (D-011, D-040).
   option, the forward (z → p) for options 1, 2 and 4, the tabulated
   forward an error until `postik` (D-078). The inverse is non-decreasing in
   p and lies in `[zmin, zmax]` (property tests, every option, the fixed
-  lower option 3 included); inverse then forward round-trips within
-  `1e-12` relative for options 1, 2 and 4. Lower option 3 under
+  lower option 3 included); for options 1, 2 and 4 the
+  inverse is the forward's inverse to z's precision: p lies within `1e-12`
+  of the forward cdf 4 ulps either side of z (a bound on p alone fails
+  where the cdf is steep, F-039's note on conditioning). Lower option 3 under
   `LowerTabulated::GslibRawProbability` reproduces F-039's probe values,
   and `UpperTabulated::GslibRestartAtThreshold` GSLIB's restart (D-079);
   middle option 3's guarded and overwriting expressions agree wherever both
@@ -264,7 +266,7 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
        and upper option 3's inverse;
      - property tests: corrected cdfs valid and pdfs summing to 1; the
        inverse monotone and in `[zmin, zmax]` for every option combination
-       (also at 20 000 cases); options 1, 2, 4 round-trip within `1e-12`;
+       (also at 20 000 cases); options 1, 2, 4 invert the forward to z's precision;
        middle option 3's overwrite equal to the guarded value in bounds;
      - the property test found two more defects, lower option 3's no-table
        fallback and upper option 3 past the table (F-039, D-078 amended,
