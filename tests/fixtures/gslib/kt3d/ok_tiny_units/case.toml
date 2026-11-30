@@ -1,0 +1,23 @@
+schema = 1
+program = "kt3d"
+description = "Ordinary kriging with a model in tiny units (nugget 1e-13, sill 1e-12): every pivot of kt3d's matrix is below ktsol's absolute 1e-11, so kt3d writes UNEST everywhere, while gslib-rs's unit-free rank test solves every system (docs/spec/kt3d.md K2, D-055)."
+inputs = ["smooth.dat"]
+
+[parameters]
+data = "smooth.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [5.0, 5.0, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+min_data = 4
+max_data = 12
+search_radii = [40.0, 40.0, 40.0]
+kriging = "ordinary"
+nugget = 1.0e-13
+structures = [{ kind = 1, cc = 9.0e-13, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50.0, 50.0] }]
+
+[[expected_deviations]]
+quantity = "singular_test"
+divergence = "Unsolvable kriging system (ROADMAP §2)"
+reason = "ktsol calls a pivot below an absolute 1e-11 singular (KTSOL.FOR), so the same configuration is solvable or not depending on units; gslib-rs's default rank test (rcond < n eps) is unit-free. The harness predicts kt3d's UNEST nodes with SingularTest::GslibPivot."

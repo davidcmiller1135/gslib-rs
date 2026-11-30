@@ -1,0 +1,33 @@
+schema = 1
+program = "kt3d"
+description = "Block (3 x 3 x 1) simple kriging with the locally varying mean of secondary_grid.dat (ktype 2): the block mean is the node's gridded value (docs/spec/kt3d.md K14)."
+inputs = ["secondary.dat", "secondary_grid.dat"]
+
+[parameters]
+data = "secondary.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+secondary_column = 5
+secondary_grid = "secondary_grid.dat"
+secondary_grid_column = 4
+trimming_limits = [-998.0, 1.0e21]
+grid_counts = [8, 8, 1]
+grid_origin = [5.0, 5.0, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+search_radii = [40.0, 40.0, 40.0]
+discretisation = [3, 3, 1]
+min_data = 4
+max_data = 12
+kriging = "local_mean"
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.3, angles = [0.0, 0.0, 0.0], ranges = [40.0, 40.0, 40.0] }]
+
+[[expected_deviations]]
+quantity = "local_mean_residuals"
+divergence = "Locally varying mean (kt3d, ktype = 2) (ROADMAP §2)"
+reason = "kt3d subtracts the target's mean from every datum (skmean = extest, KT3D.FOR lines 975-986); gslib-rs subtracts each datum's own mean (column W). The harness compares under LocalMeanResiduals::GslibTargetMean and checks that the two formulas differ on some system."
+
+[[expected_deviations]]
+quantity = "missing_secondary"
+divergence = "Missing local mean / external drift at a target (kt3d) (ROADMAP §2)"
+reason = "Node 27 of secondary_grid.dat is -999, outside the trimming limits: kt3d writes UNEST there before searching (KT3D.FOR lines 659-667); gslib-rs fails by default (OnMissingSecondary::Error). The harness checks the UNEST and that the policy reproduces it."

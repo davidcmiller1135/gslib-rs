@@ -1,0 +1,18 @@
+schema = 1
+program = "kt3d"
+description = "Ordinary kriging of 30 points plus 5 repeats at identical locations with different values (duplicates.dat): the short search (radius 9, 2 to 6 data) leaves a mix of nodes: systems holding both of a repeated pair are exactly singular for kt3d's pivot test and gslib-rs's rank test alike (docs/spec/kt3d.md K2, D-055)."
+inputs = ["duplicates.dat"]
+
+[parameters]
+data = "duplicates.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [2.5, 2.5, 0.0]
+grid_spacing = [5.0, 5.0, 1.0]
+min_data = 2
+max_data = 6
+search_radii = [9.0, 9.0, 9.0]
+kriging = "ordinary"
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [30.0, 30.0, 30.0] }]

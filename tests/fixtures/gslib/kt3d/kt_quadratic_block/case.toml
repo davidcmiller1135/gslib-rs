@@ -1,0 +1,20 @@
+schema = 1
+program = "kt3d"
+description = "Block kriging (4 x 4 x 1) with the full 2-D quadratic trend: the drift right-hand side is each term's mean over the discretisation points (kt3d's bv, lines 593-611)."
+inputs = ["smooth.dat"]
+
+[parameters]
+data = "smooth.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [5.0, 5.0, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+discretisation = [4, 4, 1]
+min_data = 8
+max_data = 16
+search_radii = [50.0, 50.0, 50.0]
+kriging = "ordinary"
+drift_terms = ["x", "y", "xx", "yy", "xy"]
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50.0, 50.0] }]

@@ -4,6 +4,7 @@
 //! and seeds the random number generator. All numerical work is done by pure
 //! library functions.
 
+mod krige;
 mod missing;
 mod spec;
 mod vario;
@@ -17,15 +18,13 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::num::NonZeroUsize;
 
 use gslib_rs::geometry::{Angles, Point3, Ranges};
-use gslib_rs::io::{Extraction, GslibData, MissingCode, PresentSamples, read_gslib, write_gslib};
-use gslib_rs::kriging::{Estimate, ordinary_kriging, simple_kriging};
+use gslib_rs::io::{Extraction, GslibData, PresentSamples, read_gslib, write_gslib};
 use gslib_rs::model::{CovarianceModel, Structure, VariogramModel};
-use gslib_rs::parallel::{realizations, try_map};
+use gslib_rs::parallel::realizations;
 use gslib_rs::random::Seed;
-use gslib_rs::sample::{Sample, mean_value};
+use gslib_rs::sample::Sample;
 use gslib_rs::search::{
-    DataSearch, NodeSearch, OnSharedNode, OnTooFewData, OutsideGrid, SearchEllipsoid, SuperBlock,
-    TableExtent,
+    DataSearch, NodeSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent,
 };
 use gslib_rs::simulation::{Axis, DataConditioning, Grid, Searches, sgsim, sisim};
 use gslib_rs::transform::{BackTransform, Tail, normal_scores};
@@ -45,8 +44,8 @@ struct Cli {
 enum Command {
     /// Experimental variogram, optionally plotted against a model (GSLIB `gamv`, `vargplt`).
     Variogram(vario::VariogramArgs),
-    /// Simple or ordinary kriging at target locations (GSLIB `kt3d`).
-    Krige(KrigeArgs),
+    /// Kriging at points, on a grid, or validating against known values (GSLIB `kt3d`).
+    Krige(krige::KrigeArgs),
     /// Sequential Gaussian simulation with normal-score transform (GSLIB `sgsim`).
     Sgsim(SgsimArgs),
     /// Sequential indicator simulation at one threshold (GSLIB `sisim`).
@@ -339,47 +338,6 @@ struct RealizationArgs {
     out_prefix: PathBuf,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum KrigingType {
-    /// Simple kriging with a known mean (`--mean`).
-    Simple,
-    /// Ordinary kriging (unknown constant mean).
-    Ordinary,
-}
-
-#[derive(Debug, Args)]
-struct KrigeArgs {
-    /// Conditioning data file.
-    #[arg(long)]
-    data: PathBuf,
-    #[command(flatten)]
-    columns: Columns,
-    #[command(flatten)]
-    missing: MissingArgs,
-    /// Target locations file (x, y, z in columns 1-3).
-    #[arg(long)]
-    targets: PathBuf,
-    /// Kriging type.
-    #[arg(long, value_enum, default_value_t = KrigingType::Ordinary)]
-    kind: KrigingType,
-    /// Known mean for simple kriging (default: the data mean).
-    #[arg(long)]
-    mean: Option<f64>,
-    #[command(flatten)]
-    model: ModelArgs,
-    #[command(flatten)]
-    search: SearchArgs,
-    /// What to do where a target has fewer than --min-samples data.
-    #[arg(long, value_enum, default_value_t = TooFew::Error)]
-    on_too_few: TooFew,
-    /// Code written for unestimated targets (GSLIB kt3d's UNEST).
-    #[arg(long, default_value_t = -999.0, allow_negative_numbers = true)]
-    unest: f64,
-    /// Output file: target columns plus `estimate` and `variance`.
-    #[arg(long)]
-    out: PathBuf,
-}
-
 #[derive(Debug, Args)]
 struct SgsimArgs {
     /// Conditioning data file (original units; normal-scored internally).
@@ -442,7 +400,16 @@ const TARGET_COLUMNS: Columns = Columns {
 };
 
 fn main() -> ExitCode {
-    match run(Cli::parse()) {
+    let cli = Cli::parse();
+    if let Command::Krige(args) = &cli.command
+        && let Err(message) = args.validate()
+    {
+        // Combinations clap cannot express declaratively: a usage error.
+        <Cli as clap::CommandFactory>::command()
+            .error(clap::error::ErrorKind::ArgumentConflict, message)
+            .exit();
+    }
+    match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             // Nothing more can be done if stderr itself is unwritable.
@@ -455,7 +422,7 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> AppResult {
     match cli.command {
         Command::Variogram(args) => vario::run(&args),
-        Command::Krige(args) => krige(&args),
+        Command::Krige(args) => krige::run(&args),
         Command::Sgsim(args) => simulate_gaussian(&args),
         Command::Sisim(args) => simulate_indicator(&args),
     }
@@ -464,6 +431,16 @@ fn run(cli: Cli) -> AppResult {
 /// The data file's samples whose values are present, after the sentinel
 /// guard (M6) and the trimming and non-finite policies.
 fn read_samples(path: &Path, columns: Columns, missing: &MissingArgs) -> AppResult<Vec<Sample>> {
+    Ok(read_present(path, columns, missing)?.1.into_samples())
+}
+
+/// The data file and its present samples (with their rows), after the
+/// sentinel guard (M6) and the trimming and non-finite policies.
+fn read_present(
+    path: &Path,
+    columns: Columns,
+    missing: &MissingArgs,
+) -> AppResult<(GslibData, PresentSamples)> {
     let at = |e: String| format!("{}: {e}", path.display());
     let data = read_gslib(path)?;
     missing
@@ -490,54 +467,7 @@ fn read_samples(path: &Path, columns: Columns, missing: &MissingArgs) -> AppResu
         })
         .into());
     }
-    Ok(present.into_samples())
-}
-
-fn krige(args: &KrigeArgs) -> AppResult {
-    let samples = read_samples(&args.data, args.columns, &args.missing)?;
-    let targets_file = read_gslib(&args.targets)?;
-    let targets = TARGET_COLUMNS.points(&targets_file)?;
-    let search = args.search.search()?;
-    // The data are fixed, so index them once; targets are kriged in
-    // parallel, with results independent of the thread count (D-030).
-    let index = SuperBlock::new(&samples);
-
-    let policy = match args.on_too_few {
-        TooFew::Error => OnTooFewData::Error,
-        TooFew::Unestimated => OnTooFewData::Unestimated,
-    };
-    let estimates: Vec<Option<Estimate>> = match args.kind {
-        KrigingType::Ordinary => {
-            let model = args.model.variogram()?;
-            try_map(&targets, |&t| {
-                policy
-                    .resolve(search.select_samples(&index, t))?
-                    .map(|near| ordinary_kriging(&near, t, &model))
-                    .transpose()
-            })?
-        }
-        KrigingType::Simple => {
-            let model = args.model.covariance()?;
-            let mean = match args.mean {
-                Some(m) => m,
-                None => mean_value(&samples).ok_or("no data to compute the mean from")?,
-            };
-            try_map(&targets, |&t| {
-                policy
-                    .resolve(search.select_samples(&index, t))?
-                    .map(|near| simple_kriging(&near, t, &model, mean))
-                    .transpose()
-            })?
-        }
-    };
-    let code = MissingCode::new(args.unest)?;
-    let value: Vec<Option<f64>> = estimates.iter().map(|e| e.map(|e| e.value)).collect();
-    let variance: Vec<Option<f64>> = estimates.iter().map(|e| e.map(|e| e.variance)).collect();
-    let out = targets_file
-        .with_optional_column("estimate", &value, code)?
-        .with_optional_column("variance", &variance, code)?;
-    write_gslib(&args.out, &out)?;
-    Ok(())
+    Ok((data, present))
 }
 
 fn realization_path(prefix: &Path, i: usize) -> PathBuf {

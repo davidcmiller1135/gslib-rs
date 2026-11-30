@@ -1261,7 +1261,8 @@ node (`harness/tests/kt3d.rs`):
 - **Size:** the nine fixtures take 0.94 MB, mostly the widened debug files.
 
 ## D-035: k for kriging tolerances is 100
-- Status: decided (calibration called for by D-010)
+- Status: decided (calibration called for by D-010); its choice of cond(A)
+  (the larger of the two systems') superseded by D-066, k = 100 stands
 - Topic: harness.md
 - Question: What is `k` in the linear-solve bound `k · cond(A) · ε`?
 - Decision: **k = 100.** cond(A) is the larger of the two systems' (GSLIB's
@@ -2214,3 +2215,808 @@ the legacy reading of `harness::gamv::legacy`, on all 17 gamv fixtures.
       deterministic tests);
     - D-033's "covered by a GPU CI job" now means a check run on GPU
       hardware, as `docs/spec/parallelism.md` P6 says.
+
+## D-054: Scope of the kt3d completeness spec
+- Status: decided (owner, 2026-11-28)
+- Topic: kt3d.md
+- Question: Which of `kt3d`'s features does this spec cover?
+- Options: (A) everything except the undocumented IK-type distribution;
+  (B) everything, including it; (C) point/block, polynomial drift,
+  cross-validation, gridded output and `OnSingular` only.
+- Decision: **A.** In scope:
+  - point and block kriging (`nxdis`, `nydis`, `nzdis`);
+  - kriging with a trend, any of the nine polynomial drift terms (`idrif`);
+  - external drift (`ktype = 3`);
+  - simple kriging with a locally varying mean (`ktype = 2`);
+  - trend estimation (`itrend = 1`);
+  - cross-validation (`koption = 1`) and jackknife (`koption = 2`);
+  - gridded output;
+  - the `OnSingular` policy and the other UNEST paths.
+
+  **Deferred, but required for parity:** the undocumented IK-type
+  distribution built from the kriging weights (a negative `koption`;
+  `KT3D.FOR`, `readparm` lines 121–140 and `kt3d` lines 1026–1060). It
+  goes to the `ik3d`/`postik` spec (PLAN D3), which decides order
+  relations, and it is listed in `docs/ROADMAP.md` §1 under `kt3d`.
+- Rationale: (c), (d) and (e) share (b)'s matrix assembly, so deciding them
+  together avoids reopening it (`AGENTS.md`, *Scoped changes only*). The IK
+  feature turns weights into a distribution (shifting weights by their
+  minimum, renormalising, cutoffs): that is `ik3d`'s domain.
+- Consequences: `kt3d` stays 🟡 in the roadmap until the deferred feature
+  lands; this spec does not finish `kt3d` parity on its own.
+
+## D-055: When a kriging system is singular
+- Status: decided (owner, 2026-11-28); the condition number's norm and its
+  computation refined by D-067 (1-norm, estimated, exact near the threshold)
+- Topic: kt3d.md
+- Question: GSLIB's `ktsol` calls a system singular when a pivot has
+  `|p| < 1e-11` (`KTSOL.FOR`, `tol = 0.1e-10`), an absolute test on its
+  rescaled covariance-form matrix. gslib-rs fails only on a failed
+  Cholesky, an exact zero pivot or a non-finite result. What should the
+  test be?
+- Options: (A) a scale-free test by default, GSLIB's pivot test as a legacy
+  policy; (B) today's exact-failure test by default, the same legacy
+  policy; (C) GSLIB's absolute test by default.
+- Decision: **A.**
+  - Default, `SingularTest::Rank`: `Error::SingularSystem` when the
+    reciprocal condition number of the system as gslib-rs builds it is
+    below `n·ε` (n equations, ε = `f64::EPSILON`), as well as on any failed
+    factorisation or non-finite result.
+  - Legacy, `SingularTest::GslibPivot`: rebuild GSLIB's matrix (covariance
+    form, `unbias = C(0)`, drift rows scaled by `resc`/`resce`, coordinates
+    relative to the block's lower-left corner) and run `ktsol`'s
+    elimination with partial pivoting; singular if `n ≤ 1` or any pivot
+    has `|p| < 1e-11`.
+- Rationale: an absolute pivot threshold depends on the data's units, so as
+  a default it is a silent coercion (`AGENTS.md`, *Numerical correctness*,
+  *Legacy behaviour*); exact failure alone lets numerically meaningless
+  weights through (*Explicit failures*). `n·ε` flags only systems with no
+  correct digits, so ill-conditioned but solvable systems (the
+  `gaussian_ill_conditioned` fixture, cond ≈ 4e5) still pass. The legacy
+  test is what UNEST-mask parity with GSLIB needs.
+- Consequences:
+  - the solve needs a condition estimate (one extra factorisation or an
+    SVD on at most `ndmax + 10` rows);
+  - GSLIB's matrix must be buildable for the legacy test, so that path uses
+    GSLIB's drift frame whatever the open drift-frame decision chooses for
+    the default;
+  - which test applies is an input to the `OnSingular` policy (next
+    decision), not a global setting.
+
+## D-056: Policies for unsolvable systems and too few data for the drift
+- Status: decided (owner, 2026-11-28)
+- Topic: kt3d.md
+- Question: GSLIB writes UNEST for a singular system (`kt3d`, line 968) and,
+  without solving, for `1 ≤ na ≤ mdt` (lines 707–716), where `mdt` counts
+  OK's constraint and every drift term. What does gslib-rs do in each case?
+- Options: (A) two policies shaped like `OnTooFewData`: `OnSingular` and
+  `DriftDataRule`, solving by default; (B) one `OnUnsolvable` policy, with
+  GSLIB's `na ≤ mdt` rule always applied; (C) A, but `na ≤ mdt` an error by
+  default.
+- Decision: **A.**
+  - `OnSingular::{Error (default), Unestimated}`, applied per target, with
+    the same `resolve` shape as `OnTooFewData`. `Error::SingularSystem`
+    names the target (grid node or jackknife row) in the CLI's message.
+  - `DriftDataRule::{Solve (default), GslibUnestimated}`. `Solve`: build
+    and solve the system whatever `na` is, and let D-055's test decide.
+    `GslibUnestimated`: `1 ≤ na ≤ mdt` gives `None` before any solve, as
+    GSLIB does.
+- Rationale: the two paths have different causes. The `na ≤ mdt` skip
+  coerces systems that are often solvable (with `na = mdt` the constraints
+  alone fix the weights), so it must be opt-in (`AGENTS.md`, *Legacy
+  behaviour*); making it an error would refuse estimates already accepted
+  (OK with one datum, F-014). Matching `OnTooFewData` keeps one idiom
+  (*Follow workspace conventions*).
+- Consequences:
+  - F-014's "possible legacy policy" for OK with one datum is
+    `DriftDataRule::GslibUnestimated`; ROADMAP §2 is updated;
+  - the GSLIB-compatibility mode (PLAN D5) selects `OnSingular::Unestimated`,
+    `SingularTest::GslibPivot` and `DriftDataRule::GslibUnestimated`;
+  - the ledger item "unsolvable kriging systems are skipped and written as
+    UNEST" is checked off from the source (line 968, `ktsol`'s `ising`),
+    with K2 as its fixture check.
+
+## D-057: Block kriging and the coincidence test for the nugget
+- Status: decided (owner, 2026-11-28)
+- Topic: kt3d.md
+- Question: GSLIB's block kriging (`kt3d`, lines 528–588, 792–812) removes
+  the nugget from the right-hand side where a datum is within squared raw
+  distance `< 1e-6` of a discretisation point. Which coincidence test does
+  gslib-rs use? (The layout and `cbb` were proposed as GSLIB's, unchallenged.)
+- Options: (A) `cova3`'s coincidence rule by default (Euclidean distance
+  `< 1e-10`), GSLIB's as a legacy policy; (B) GSLIB's `1e-6` test by
+  default; (C) never remove the nugget from the right-hand side.
+- Decision: **A.**
+  - `Support::Point` or `Support::Block { discretisation: [NonZeroUsize; 3] }`;
+    the block is the grid cell (`xsiz`, `ysiz`, `zsiz`) centred on the
+    target. Points sit at the centres of equal sub-cells, in GSLIB's order
+    (x outermost, z innermost: lines 542–556).
+  - `cbb` = mean of `C(xᵢ, xⱼ)` over all pairs, nugget removed for `i = j`;
+    with `Support::Point`, `cbb = C(0)` and the right-hand side is the
+    point covariance (nugget included at h = 0), as GSLIB.
+  - Right-hand side: the mean of `C(datum, xⱼ)`, with the nugget removed
+    where the datum coincides with `xⱼ` by `cova3`'s rule.
+  - Legacy `BlockCoincidence::Gslib`: squared raw distance `< 1e-6`.
+  - No discretisation limit (GSLIB's `MAXDIS = 64`); a count below 1 cannot
+    be expressed (GSLIB clamps it to 1, lines 528–530).
+- Rationale: a 1e-3 threshold in data units is a silent, unit-dependent
+  coercion (`AGENTS.md`, *Legacy behaviour*); one coincidence rule keeps the
+  convention defined once (*Conventions are domain law*). For data not
+  within 1e-3 of a discretisation point, A equals GSLIB exactly.
+- Consequences: a fixture with a datum 1e-4 from a discretisation point
+  checks the legacy path; ordinary block fixtures check the default.
+
+## D-058: The drift's coordinate frame and translation-closed bases
+- Status: decided (owner, 2026-11-28)
+- Topic: kt3d.md
+- Question: GSLIB evaluates drift terms in coordinates relative to each
+  target block's lower-left corner (`xa = x − xloc + 0.5·xsiz`, `kt3d`
+  lines 691–693; discretisation points likewise, lines 552–554), each row
+  scaled by `resc` (lines 479–483, 816–918). For a basis that is not
+  closed under translation (e.g. `xx` without `x`), the result depends on
+  the frame. Which frame does gslib-rs use?
+- Options: (A) reject bases that are not translation-closed by default,
+  with GSLIB's per-target frame as a legacy policy; (B) GSLIB's local
+  frame for every basis, documented; (C) the global data frame.
+- Decision: **A.**
+  - A basis is translation-closed when `xx` comes with `x`, `yy` with `y`,
+    `zz` with `z`, `xy` with `x` and `y`, `xz` with `x` and `z`, `yz` with
+    `y` and `z`. Otherwise `Error::InvalidInput` naming the missing terms.
+  - Closed bases are built in a frame centred on the target and scaled by
+    the search radius (and covariances by `C(0)`), for conditioning and so
+    that D-055's rank test is unit-free. Any such frame gives the same
+    weights and estimate, so this equals GSLIB up to rounding.
+  - Legacy `DriftFrame::GslibLocal`: GSLIB's frame and `resc` exactly, for
+    any basis. `SingularTest::GslibPivot` always uses GSLIB's frame (D-055).
+- Rationale: an incomplete basis has no frame-independent meaning, so
+  accepting it silently ties results to an arbitrary convention (`AGENTS.md`,
+  *Explicit failure over silent coercion*, *Legacy behaviour*). Closed bases,
+  the common case, lose nothing.
+- Consequences: the compatibility mode (PLAN D5) selects
+  `DriftFrame::GslibLocal`, so any GSLIB parameter file still runs.
+
+## D-059: Simple kriging with a locally varying mean uses each datum's mean
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: GSLIB's `ktype = 2` computes `m(x₀) + Σ wᵢ (z(xᵢ) − m(x₀))`: it
+  sets `skmean = extest` (the target's mean) and subtracts it from every
+  datum (`kt3d`, lines 975–986); the data's own means are never read
+  (`readparm`, lines 304–313, reads `ve` only for `ktype = 3`). Reproduce
+  or correct?
+- Options: (A) correct, with each datum's mean from a data column and the
+  target's from the gridded (or jackknife) file; GSLIB's formula as a
+  legacy policy; (B) correct, with data means looked up from the gridded
+  mean at each datum's cell; (C) reproduce GSLIB.
+- Decision: **A.** `est = m(x₀) + Σ wᵢ (z(xᵢ) − m(xᵢ))`, variance as SK.
+  - Data means: a data column (GSLIB's `iextv` column).
+  - Target means: the gridded file's column (`iextve`), or the jackknife
+    file's column in cross-validation (`iextvj`), as GSLIB.
+  - Legacy `LocalMeanResiduals::GslibTargetMean`: GSLIB's formula; it needs
+    no data-mean column.
+- Rationale: the two formulas agree only for a mean that is constant over
+  the neighbourhood, so GSLIB's is a defect (`AGENTS.md`, *Do not treat
+  legacy agreement as proof of correctness*). A column is explicit; B would
+  need a new cell-lookup convention and a rule for data outside the grid
+  (GSLIB's `getindx` clamps, which was rejected for `sgsim`).
+- Consequences: a new ROADMAP §2 row; a regression test where the mean
+  varies across the neighbourhood and the two formulas differ.
+
+## D-060: A missing local mean or external-drift value
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: What happens when the local mean (`ktype = 2`) or the external
+  drift (`ktype = 3`) is missing at a target or at a datum?
+- GSLIB (source): at a datum, external drift, `readparm` stops ("External
+  drift variable must be present at all data locations!", lines 306–312);
+  LVM data means are never read. At a target, `extest` outside
+  `[tmin, tmax)` gives UNEST (lines 659–667).
+- Literature (unverified recollection, not checked against the text):
+  Goovaerts (1997) treats the local mean and the external drift as known at
+  every datum and target, with no fallback for gaps, and points to
+  cokriging when the secondary variable is sparsely sampled.
+- Options: (A) error at targets by default with GSLIB's UNEST as a legacy
+  policy, always an error at data; (B) A plus an opt-in that drops a datum
+  missing its value; (C) A plus an opt-in fallback estimator at targets.
+- Decision: **A.**
+  - At a target: `Error::InvalidInput` naming the target by default; legacy
+    `OnMissingSecondary::Unestimated` gives `None`.
+  - At a datum: always an error, for `ktype = 2` under the default
+    residuals (D-059) and for `ktype = 3`. Under
+    `LocalMeanResiduals::GslibTargetMean` data means are not needed.
+- Rationale: a missing secondary value violates the estimator's
+  precondition, and GSLIB already fails at data; only its UNEST at targets
+  is a coercion, so it is opt-in (`AGENTS.md`, *Legacy behaviour*).
+  Dropping data is easy to do before the call (B); a per-target fallback
+  silently switches estimators (C).
+- Consequences: the compatibility mode selects
+  `OnMissingSecondary::Unestimated`. Missing means trimming-limit or
+  sentinel missing at the I/O boundary (`Option`, D-018 to D-023).
+
+## D-061: The variance reported when estimating the trend
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: With `itrend = 1`, GSLIB zeroes the data rows of the
+  right-hand side (`kt3d`, lines 942–947), solving `C w + F μ = 0`,
+  `Fᵀ w = f₀`: the generalised-least-squares trend at the target. It
+  reports `cbb − Σ sⱼ rⱼ` from the same zeroed vector. What variance does
+  gslib-rs report?
+- Derivation (from the source's arithmetic, not from a reference): with the
+  data rows zero, `Σ sⱼ rⱼ = μᵀf₀ = wᵀFμ = −wᵀCw`, so GSLIB reports
+  `cbb + wᵀCw`. The error variance of the trend estimate is
+  `E[(m* − m)²] = wᵀCw` (the constraints make `Σ wᵢ m(xᵢ) = m(x₀)`).
+- Options: (A) GSLIB's estimate with variance `wᵀCw`, GSLIB's figure as a
+  legacy policy; (B) reproduce GSLIB's variance; (C) no variance, GSLIB's
+  figure as a legacy policy.
+- Decision: **A.** `Target::Trend` estimates the trend; its variance is
+  `wᵀCw`, computed as `−μᵀf₀` in GSLIB's sign convention and checked
+  against `wᵀCw` in tests. Legacy `TrendVariance::Gslib` reports
+  `cbb + wᵀCw`.
+- Rationale: the estimate is right, and the variance has one correct value
+  (`AGENTS.md`, *Do not treat legacy agreement as proof of correctness*); C
+  discards a meaningful quantity.
+- Consequences: a ROADMAP §2 row. Under SK, the trend is the known mean,
+  with variance 0 (GSLIB: `cbb`). Under OK, the trend is the GLS mean of
+  the neighbourhood.
+
+## D-062: Cross-validation and jackknife
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: GSLIB drops every datum within L1 distance `< 1e-6` (raw units)
+  of a cross-validation target (`kt3d`, lines 685–688), and takes targets
+  from the data or jackknife file re-read without trimming (lines
+  643–653); the error is UNEST only for a true value exactly `−999` (line
+  1019); the screen-only summary adds `|err|` even when `err = UNEST`
+  (lines 1022–1023, printed at 1077). What does gslib-rs do?
+- Options: (A) leave one out by row, targets from extracted rows; (B) leave
+  a location out by `cova3`'s coincidence rule; (C) GSLIB's rule by default.
+- Decision: **A.**
+  - Cross-validation excludes only the target's own row from its search.
+    Targets are the data rows that survive extraction (D-018 to D-023).
+  - Jackknife targets are every row of the jackknife file; a missing true
+    value gives `error: None` (the estimate is still made).
+  - Each result: location, true value, estimate, variance,
+    `error = estimate − true` (`None` if either is missing).
+  - The summary (count, mean error, mean absolute error, mean squared
+    error) uses only targets with both an estimate and a true value.
+  - Legacy `CrossValidationExclusion::GslibCoincident`: drop every datum
+    within L1 `< 1e-6`. GSLIB's untrimmed target rows are reproduced by
+    the fixture adapter only (they are an I/O artefact, not a policy).
+- Rationale: leave-one-out is the textbook definition and has no
+  unit-dependent threshold; GSLIB's is a raw-unit coercion, so it is opt-in
+  (`AGENTS.md`, *Legacy behaviour*; as D-057). Targets from extracted rows
+  keep missing values as `Option` (*Missing values*). B stays available as a
+  later named option (`LeaveLocationOut`).
+- Consequences: with duplicate locations, the default keeps the duplicate
+  in the search, so its error is near zero; fixtures on `ties.dat` check
+  the legacy path. The summary defect is fixed, with a regression test.
+
+## D-063: Kriging variances are not clamped; a clearly negative one is an error
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: `Estimate::variance` is clamped to ≥ 0 (`kriging.rs`,
+  `.max(0.0)` in `simple_kriging_solution` and
+  `ordinary_kriging_solution`); GSLIB does not clamp (`estv = cbb − Σ
+  sⱼrⱼ`, `kt3d` lines 976–978). Keep the clamp?
+- Options: (A) no clamp; below `−τ·C(0)` is `Error::NegativeVariance`,
+  with τ from D-035's bound, and a legacy pass-through; (B) keep the clamp
+  as a documented divergence; (C) no clamp and no check.
+- Decision: **A.**
+  - The variance is reported as computed. If it is below
+    `−100·cond(A)·ε·C(0)` (D-035's bound with its variance scale), the
+    result is `Error::NegativeVariance` naming the target (for models
+    without a sill, the scale is the largest `γ` in the system).
+  - Legacy `VarianceReport::Raw`: any value passes, as GSLIB.
+  - `Solution::lagrange` becomes `Vec<f64>`: one multiplier per constraint,
+    in order (OK, the drift terms in `idrif` order, external drift), in
+    gslib-rs's frame; the harness converts to GSLIB's scaled values.
+- Rationale: the clamp is a silent coercion that hides non-positive-definite
+  models and near-singular systems (`AGENTS.md`, *Explicit failures*);
+  rounding noise passes within the bound D-035 already justifies.
+- Consequences: changes the public `simple_kriging`, `ordinary_kriging` and
+  `simple_cokriging` docs and behaviour (cokriging too: an inconsistent
+  cross model is exactly the case the clamp hid). Regression test: a case
+  that the clamp turned into 0 now errors.
+
+## D-064: Library API: one configured kernel plus pure drivers
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: How does the library expose estimators × support × estimated
+  quantity × policies?
+- Options: (A) one `Kriging` configuration built valid, `solve` per target,
+  pure drivers for grid, cross-validation and jackknife; (B) one function
+  per estimator; (C) A with the secondary value stored on `Sample`.
+- Decision: **A.**
+  - `kriging::Kriging { estimator, support, quantity, policies }`, built
+    only valid (e.g. D-058's closure check at construction).
+  - `Estimator::{Simple { mean }, LocalMean, Ordinary, Trend(DriftBasis),
+    ExternalDrift(DriftBasis)}`; `Quantity::{Value, Trend}`;
+    `Support::{Point, Block { .. }}` (D-057).
+  - `Kriging::solve(&samples, &secondary, target) -> Result<Option<Solution>>`,
+    with `secondary: &[f64]` aligned with `samples` (D-059, D-060).
+  - Pure drivers in `kriging::kt3d`: `estimate_grid`, `cross_validate`,
+    `jackknife`, taking a `DataSearch` and an index; parallel use goes
+    through `parallel::try_map` at the edge (D-030).
+  - `simple_kriging` and `ordinary_kriging` remain as wrappers.
+- Owner's note: avoid building an **implicit state machine**: a bag of
+  flags whose meaningful combinations live only in `if` chains. Here that
+  means a policy exists only where it applies, by type: e.g.
+  `LocalMeanResiduals` lives inside `Estimator::LocalMean`, `DriftFrame`
+  and `DriftDataRule` inside the drift-carrying variants, `TrendVariance`
+  inside `Quantity::Trend`, and `Quantity::Trend` is not offered for
+  `Simple`/`LocalMean`, whose trend is the known mean. Only the policies
+  that apply to every estimator (`OnSingular`, `SingularTest`,
+  `VarianceReport`, `BlockCoincidence`, `OnMissingSecondary`) sit in a
+  shared struct. This is a guideline, not a hard rule; a repository-wide
+  audit for it is queued in `docs/PLAN.md`.
+- Rationale: one domain type for one concept, no traits (`AGENTS.md`, *No
+  ceremony*, *Domain types vs. hot loops*). A parallel slice leaves
+  `Sample` unchanged for the callers that never need a secondary value;
+  the loops stay pure (*Functional core, imperative shell*).
+- Consequences: B's combinatorial function set is avoided; invalid
+  combinations of policies cannot be expressed.
+
+## D-065: CLI: `krige` subcommands by mode
+- Status: decided (owner, 2026-11-29)
+- Topic: kt3d.md
+- Question: How does the CLI expose grid estimation, cross-validation and
+  jackknife alongside today's scattered targets?
+- Options: (A) subcommands by mode with shared flag groups; (B) library
+  only until the `.par` adapter (PLAN D5); (C) A as flags on one command.
+- Decision: **A.**
+  - `krige points` (today's `krige`), `krige grid`, `krige cross-validate`,
+    `krige jackknife`.
+  - Shared flag groups: `--kind simple|local-mean|ordinary|trend|external-drift`;
+    `--drift x,y,z,xx,yy,zz,xy,xz,yz` only for `trend`/`external-drift`;
+    `--block nx,ny,nz`; `--estimate-trend` (not for `simple`/`local-mean`);
+    `--secondary-column` (data), `--secondary-grid <file>` and
+    `--secondary-grid-column` (`grid`), the secondary column of the
+    jackknife file (`jackknife`); the existing model, search and
+    missing-value flags; `--unest`; `--gslib-compat`, which selects every
+    legacy policy (D-055 to D-063) at once, as D-052.
+  - Output, GSLIB format at full precision (D-052's rule): `grid` writes
+    `estimate`, `variance`, x-fastest; `points` as today;
+    `cross-validate`/`jackknife` write `x y z true estimate variance
+    error`, and print D-062's summary to stderr.
+- Rationale: invalid mode combinations are rejected by clap rather than by
+  `if` chains (D-064's note); full precision as D-052; each mode is
+  testable end to end.
+- Consequences: `krige` becomes `krige points`, a breaking CLI change
+  accepted as D-052's was. Fixed formats (`f9.3`, `f12.3`) are left to the
+  `.par` adapter (PLAN D5).
+
+## Finding F-028: kt3d spec step 1 (rank test, unclamped variance)
+Found while implementing `docs/spec/kt3d.md` step 1 (2026-11-29).
+
+- **Fixtures.** All nine `kt3d` fixtures pass with the rank test (D-055)
+  and unclamped variances compared against GSLIB's unclamped ones (D-063).
+  None of their systems is called singular, including
+  `gaussian_ill_conditioned` (K1's fixture half).
+- **Border.** Ordinary kriging now borders its variogram matrix with the
+  sill (or, for a model without one, the largest γ in the system) instead
+  of 1, as GSLIB's `unbias` does; without that the rank test depends on the
+  data's units. The harness's cond(A) for gslib-rs's system uses the same
+  border.
+- **Mutation checks** (3 planted, 3 caught): border 1 instead of the scale
+  (caught by the K3 property test); the clamp restored (K20); the rank
+  test removed (K1, two tests).
+- **`sgsim`** takes `sqrt(max(variance, 0))` for its standard deviation: a
+  variance below D-063's bound is already an error, so what remains below 0
+  is rounding noise around 0.
+- **Cost.** One SVD per system for cond₂. In release, `harness` test
+  `sgsim_stats` went from 0.66 s to 1.23 s (two runs each, this
+  container): about 1.85× in a workload dominated by small SK solves. Not
+  addressed here (correctness first); see the open question in
+  `docs/spec/kt3d.md` step 1.
+- **Deferred:** `VarianceReport::Raw` moves to step 2, where the policy
+  struct it belongs to (D-064) is built; step 1 always checks.
+
+## Finding F-029: kt3d spec step 2 (the `Kriging` configuration)
+Found while implementing `docs/spec/kt3d.md` step 2 (2026-11-29).
+
+- **Built:** `kriging::{Kriging, Estimator, Policies, OnSingular,
+  VarianceReport}` and `kriging::kt3d::{Estimation, estimate_at,
+  estimate_points, estimate_grid}`. The models live in the estimator
+  (`Simple { mean, model: CovarianceModel }`, `Ordinary { model:
+  VariogramModel }`), so SK cannot be given a model without a sill.
+  `simple_kriging`/`ordinary_kriging` are `solve` with the default
+  policies, bit for bit. The `krige` CLI now runs through `Kriging` and
+  `estimate_at` (no behaviour change).
+- **Left for later steps, to avoid single-variant types now:**
+  `Support` (step 3), `Quantity` (step 6) and the `secondary` slice of
+  `solve` (step 5) are added with the variants that need them. So K21's
+  invalid combinations do not exist yet; its wrapper half is tested.
+  `Error::SingularSystem` naming the target is left to the CLI step (8).
+- **`OnSingular::Unestimated`** skips only `Error::SingularSystem`; a
+  negative variance stays an error (tested).
+- **`VarianceReport::Raw`** cannot change the result of a valid SK or OK
+  model (their variances are never negative beyond rounding); it is tested
+  on the variance check directly. It matters for GSLIB-compatible output of
+  inconsistent models.
+- **Grid conventions confirmed for `kt3d`:** nodes are x fastest and node
+  `ix` is at `xmn + (ix−1)·xsiz` (`KT3D.FOR`, lines 636–641), with blocks
+  centred on it (lines 541–556, 691), so `xmn` is the first cell's centre.
+  `estimate_grid` relies on this; `sgsim` is still to be checked.
+- **Mutation checks** (4 planted, 4 caught): `Unestimated` swallowing every
+  error; `solve` ignoring `OnSingular`; the grid in reverse order; `Raw`
+  ignored by the check (caught only after adding the direct test).
+
+## Finding F-030: kt3d spec step 3 (block support)
+Found while implementing `docs/spec/kt3d.md` step 3 (2026-11-29), with
+gfortran 13.3.0 (the recipe's version).
+
+- **Built:** `kriging::{Support, BlockSupport, BlockCoincidence}`;
+  `Kriging::new` takes the support. SK works in covariances,
+  `c̄ᵢ = sill − γ̄(xᵢ, B)`, `C̄(B, B) = sill − γ̄(B, B)`; OK in variograms,
+  variance `Σ wᵢ γ̄(xᵢ, B) + μ − γ̄(B, B)`. Removing the nugget where two
+  points coincide is written as `γ = c₀ + γₛ` there (the nugget at every
+  separation), which is GSLIB's `C(0) − c₀` on `cbb`'s diagonal and on the
+  right-hand side. `BlockCoincidence` lives in `BlockSupport`, the only
+  place it applies (D-064's note), not in the shared `Policies`.
+- **Recipe:** `oracle-case` `kt3d` gains `discretisation` (default
+  `[1, 1, 1]`, at most `MAXDIS = 64` points). Every fixture was
+  regenerated for the new recipe hash; the 46 existing ones are
+  byte-identical except for provenance (R3).
+- **Fixtures** (5 new, 51 in all): `block_sk_4x4x1`, `block_ok_4x4x1`
+  (`smooth.dat`), `block_sk_3x3x3`, `block_ok_3x3x3` (`multivariate.dat`,
+  3-D, `-999` trimmed) and `block_near_coincident`. All agree within
+  D-035's bound; the worst `|Δ| / (cond·ε·scale)` is 1.2 (a variance in
+  `block_sk_3x3x3`), against k = 100.
+- **The 1×1×1 mapping is confirmed:** the nine point fixtures, with
+  `nxdis = nydis = nzdis = 1`, still match as `Support::Point`.
+- **GSLIB's coincidence rule, confirmed by fixture:** in
+  `block_near_coincident`, the one system with a datum 1e-4 from a
+  discretisation point matches only under `BlockCoincidence::Gslib`; the
+  harness requires such a system to exist in a case that declares the
+  deviation.
+- **Mutation checks** (4 planted, 4 caught): the nugget left in `C̄(B, B)`
+  (342 fixture mismatches); GSLIB's threshold at 1e-10 (16); points at
+  sub-cell corners (4 952); the default rule not removing the nugget at an
+  exact coincidence (caught only after adding
+  `coincident_datum_loses_the_nugget_once`).
+- **Not compared:** single-datum block systems (the harness flags them;
+  block cases keep `ndmin ≥ 2`). GSLIB's `cbb` is checked through the
+  variances, not separately.
+
+## Finding F-031: kt3d spec step 4 (polynomial drift, GSLIB's singular test)
+Found while implementing `docs/spec/kt3d.md` step 4 (2026-11-29), with
+gfortran 13.3.0.
+
+- **Built:** `kriging::drift::{DriftTerm, DriftBasis, DriftFrame,
+  DriftDataRule, Drift}`; `SingularTest::{Rank, GslibPivot(GslibSystem)}` in
+  `Policies`; `Solution::condition`; `linalg::gslib_pivot_singular`, a port
+  of `ktsol`'s elimination (strict `>` pivot search, `a + m·b` updates,
+  `|p| < 1e-11`; its `n ≤ 1` rule is unreachable from `kt3d` and not
+  applied).
+- **Departures from the spec, decided while implementing:**
+  - *No separate `Estimator::Trend`.* Kriging with a trend is
+    `Estimator::Ordinary { model, drift }`: OK is KT with an empty basis,
+    and two variants for one state would be the implicit state machine
+    D-064's note warns against. `Estimator::ordinary(model)` builds plain OK.
+  - *Column scaling instead of the search radius.* `Kriging` does not know
+    the search, so the default frame is centred on the target and each
+    constraint column is scaled to the matrix's scale (`s / maxᵢ |fₖ(xᵢ)|`,
+    `f₀` by `s`). Weights are unchanged; the rank test stays unit-free;
+    multipliers are scaled back (tested against the system's own rows).
+  - *`duplicates.dat`, not `ties.dat`,* for coincident data (K2): `ties.dat`
+    has tied values, not tied locations; the spec named the wrong suite.
+  - *Lagrange multipliers are compared with GSLIB only without drift:* with
+    drift terms they depend on the frame.
+- **Harness:** a second configuration with every GSLIB policy
+  (`GslibPivot`, `GslibUnestimated`, `GslibLocal`, `OnSingular::Unestimated`,
+  `VarianceReport::Raw`) predicts kt3d's UNEST nodes; where gslib-rs's
+  defaults would estimate, the case must declare `ok_single_datum`,
+  `drift_data_rule` or `singular_test`. The old OK-single-datum branch is
+  this rule with `mdt = 1`.
+- **Fixtures** (7 new, 58 in all): `kt_linear`, `kt_quadratic`,
+  `kt_quadratic_block`, `kt_incomplete_basis` (declares `drift_frame`),
+  `kt_few_data` (`1 ≤ na ≤ mdt = 3`), `ok_duplicates` (33 singular for both
+  tests, 24 solved), `ok_tiny_units` (all 64 singular for GSLIB's pivot test,
+  none for the rank test). The existing 51 regenerated byte-identical except
+  for provenance. All agree; GSLIB's UNEST pattern is reproduced exactly.
+- **Tolerance note (resolved by D-066):** D-035's bound used the larger
+  cond(A) of the two systems. `kt3d` scales its drift rows by
+  `resc = 4·radius²/C(0)` (6 400 to 10 000 here), which makes its matrix's cond(A)
+  reach 4.4e8, so the KT tolerance is about 1e-5 relative while the
+  observed differences are about 1e-14 (worst `|Δ| / (cond·ε·scale)` = 2.1e-6, against k = 100).
+  The planted drift bugs were still caught (258 to 1 147 mismatches). Using
+  gslib-rs's own cond(A) for KT would tighten it; that is a change to
+  D-035, so it is left for the owner.
+- **Mutation checks** (7 planted, 7 caught): `xy` evaluated as `x·x`; the
+  block drift right-hand side at the centre only; GSLIB's frame without the
+  half cell; the pivot tolerance at 1e-13 (65 mismatches, `ok_tiny_units`);
+  the data rule excluding `na = mdt`; multipliers not scaled back and
+  `resc` ignoring the radius (both caught only after adding direct tests).
+- **Housekeeping:** `gslib_rs/proptest-regressions/kriging.txt`, committed
+  by mistake in the step's first commit, recorded a failure of a test of
+  mine (too few data for the quadratic basis), not a defect, and is removed.
+  The intermittent `gamv` proptest that fails on `main` failed again during
+  the mutation runs; its regression file was not committed.
+
+## Finding F-032: kt3d spec step 5 (locally varying mean, external drift)
+Found while implementing `docs/spec/kt3d.md` step 5 (2026-11-29), with
+gfortran 13.3.0.
+
+- **Built:** `Estimator::LocalMean { model, residuals, on_missing }` with
+  `LocalMeanResiduals::{DataMeans, GslibTargetMean}` (D-059);
+  `Drift::with_external(on_missing)` for GSLIB's external drift, one more
+  constraint (its column scaled like the others; GSLIB's pivot matrix gains
+  the `resce`-scaled row); `OnMissingSecondary::{Error, Unestimated}`
+  (D-060); `Kriging::solve_with` and `kt3d::{estimate_at_with,
+  estimate_grid_with}`.
+- **Departures from the spec, decided while implementing:**
+  - *`solve` keeps its signature;* the secondary values go through
+    `solve_with` (`&[Option<f64>]` per sample, `Option<f64>` at the
+    target), so callers without a secondary variable are unchanged, and
+    `solve` fails for an estimator that needs one.
+  - *External drift is a property of `Drift`,* not a separate
+    `Estimator::ExternalDrift`, for the reason F-031 gives for KT.
+  - *`OnMissingSecondary` lives where it applies* (in `LocalMean` and in the
+    external drift), not in the shared `Policies` D-064 listed, following
+    D-064's own note.
+- **A missing target value is resolved before the search** in the drivers,
+  as `kt3d` tests `extest` first (lines 659–667), so under the default it is
+  an error even where the search would find too few data.
+- **GSLIB prints a stale Lagrange multiplier for `ktype = 2`:** its debug
+  output writes `s(na+1)·unbias` for every `ktype` but 0 (lines 997–998), and
+  the local-mean system has no row `na + 1`. The harness does not compare
+  it.
+- **Data:** suites `secondary` (seed 16; W the local mean at 60 points, V
+  the mean plus a smooth residual and noise) and `secondary_grid` (seed 17;
+  W at the 8 × 8 grid's nodes, node 27 coded −999).
+- **Fixtures** (5 new, 63 in all): `lvm_point`, `lvm_block` (declare
+  `local_mean_residuals` and `missing_secondary`), `ked_point`, `ked_trend`
+  (with idrif x, y), `ked_block` (declare `missing_secondary`). The existing
+  58 regenerated byte-identical except for provenance (after restoring a
+  comment in the generated `.par` that a first version had changed). All
+  agree; the two residual formulas differ on all 63 solved local-mean
+  systems, and GSLIB matches its own; the trimmed node is UNEST in every
+  case and reproduced by `OnMissingSecondary::Unestimated`. As in F-031,
+  `ked_trend`'s tolerance is loose (GSLIB's cond(A) 3.7e11 from `resc`).
+- **Mutation checks** (6 planted, 6 caught): GSLIB's residuals using the
+  data's means (128 mismatches); the local mean not added back (126); the
+  external column holding the target's value; `Unestimated` erroring (5);
+  the drivers searching before the missing-target check (unit test);
+  `resce` without GSLIB's `max(extest, 1e-4)` (caught only after adding
+  `gslib_matrix_external_row`).
+
+## Finding F-033: kt3d spec step 6 (trend estimation)
+Found while implementing `docs/spec/kt3d.md` step 6 (2026-11-29), with
+gfortran 13.3.0.
+
+- **Built:** `drift::{Quantity, TrendVariance}` and
+  `Drift::estimating(Quantity::Trend(_))`. The data rows of the right-hand
+  side are zero, as `kt3d`'s `itrend = 1` (lines 942–947); the reported
+  variance is the trend's error variance `wᵀCw`, computed as
+  `s·(Σw)² − wᵀΓw` with `C = s − Γ`; `TrendVariance::Gslib` adds
+  `C̄(B, B) = s − γ̄(B, B)`. A model without a sill is refused when the trend
+  is estimated (its error variance is undefined).
+- **Departure from the spec:** `Quantity` is a property of `Drift`, not a
+  field of `Kriging` beside the estimator. Only drift-carrying estimators
+  (OK, KT, external drift) have a trend to estimate, so SK and the local
+  mean cannot express it, as D-064's note asks.
+- **D-061's derivation is confirmed by fixture:** at every solved system of
+  the three trend fixtures, GSLIB's variance minus gslib-rs's equals the
+  `Block Covariance` kt3d prints (`cbb`, lines 588–592), within 1e-12 of
+  the sill. For OK, kt3d's printed multiplier is `−μ − C(0)` (not `−μ`),
+  since the zero right-hand side shifts it by `unbias`; also confirmed.
+- **Fixtures** (3 new, 66 in all): `trend_linear`, `trend_ok`,
+  `trend_block`, each declaring `trend_variance`. The existing 63
+  regenerated byte-identical except for provenance.
+- **Harness:** the four flags of its `Mode` (clippy's `struct_excessive_bools`)
+  became one `Choice::{Ours, Gslib}` per aspect, with `Mode::ALL_GSLIB` for
+  the configuration that predicts kt3d's UNEST nodes; the implicit-state
+  pattern D-064's note warns against, removed where it appeared.
+- **Mutation checks** (4 planted, 4 caught): data rows not zeroed (2 740
+  mismatches); GSLIB's variance adding `C(0)` rather than `C̄(B, B)` (128,
+  `trend_block`); the error variance without its sill term; GSLIB's variance
+  without `cbb` (384).
+
+## D-066: The kriging bound uses gslib-rs's condition number
+- Status: decided (owner, 2026-11-29); supersedes D-035's choice of cond(A)
+- Topic: harness.md (kt3d comparisons), kt3d.md
+- Question: D-035's bound `k·cond(A)·ε` takes the larger cond(A) of GSLIB's
+  system and gslib-rs's. `kt3d` writes drift rows in an uncentred frame
+  scaled by `resc = 4·radius²/C(0)`, so its cond(A) reaches 4.4e8
+  (`kt_quadratic`) to 3.7e11 (`ked_trend`), and the KT tolerance about 1e-5
+  relative, while the observed differences are about 1e-14 (F-031, F-032).
+  What should the bound use?
+- Evidence (all 66 fixtures, measured, then reverted):
+
+  | cond(A) used | `kt_quadratic` | `ked_trend` | worst KT ratio | worst, any |
+  |---|---|---|---|---|
+  | larger of both (D-035) | 4.4e8 | 3.7e11 | 2e-6 | 10.4 |
+  | Skeel's, GSLIB's matrix | 3.3e8 | 1.5e9 | 2e-5 | 10.4 |
+  | gslib-rs's as solved | 397 | 1.5e6 | 0.39 | 10.4 |
+
+  Skeel's condition number cancels row scaling but not column scaling, and
+  `resc` scales both. (The ratio is `|Δ| / (cond·ε·scale)`; the worst, 10.4,
+  is D-035's own `sk_single_datum`.)
+- Options: (A) gslib-rs's cond(A) for every kriging comparison; (B) the
+  same for systems with drift rows only; (C) keep D-035 and rely on mutation
+  checks.
+- Decision: **A.** The bound is `100 · cond(A) · ε · scale` with cond(A) the
+  condition number of gslib-rs's system as solved (`Solution::condition`;
+  2-norm when decided, the 1-norm estimate since D-067); GSLIB's is printed
+  as a diagnostic.
+- Rationale: the compared quantities (weights, estimate, variance) do not
+  depend on how a formulation scales or frames its constraint rows, so the
+  problem's sensitivity is measured by a well-scaled formulation, not by
+  GSLIB's (`AGENTS.md`, *Never weaken a … tolerance*: this tightens it, by
+  up to 10⁶ for KT). gslib-rs centres the drift and scales every constraint
+  column to the matrix's scale (F-031). `ked_trend` keeps 1.5e6 because W
+  contains `x/40` and is nearly collinear with the `x` term: genuine
+  ill-conditioning, rightly kept.
+- Evidence the bound now binds: a planted relative error of 1e-9 in KT
+  estimates gives 449 mismatches under D-066 and none under D-035.
+- Consequences:
+  - if a future fixture shows GSLIB's own scaling costing it digits beyond
+    this bound, that is a finding about GSLIB's precision, explained case by
+    case with a derived override, never a blanket loosening;
+  - F-031's and F-032's open tolerance note is resolved.
+
+## D-067: The condition number is the 1-norm, estimated, exact near the threshold
+- Status: decided (owner, 2026-11-29); refines D-055, and the cond(A) D-066
+  uses
+- Topic: kt3d.md, `linalg`
+- Question: D-055's rank test computed cond₂ by an SVD per system, which
+  made kriging and `sgsim` about 2× slower (F-028). How should the condition
+  number be computed?
+- Options (benchmarked and checked for parity, F-034): (A) LAPACK's 1-norm
+  estimate from the factorisation, exact within a margin of the threshold;
+  (B) the exact 1-norm from the factor's inverse; (C) keep the SVD.
+- Decision: **A, with two hardenings** (owner):
+  - cond₁ = `‖A‖₁·‖A⁻¹‖₁`, with `‖A⁻¹‖₁` from a port of LAPACK's `DLACN2`
+    (Hager's method, Higham's stopping rules and alternating-sign vector;
+    keeping the larger of the last two values, as Higham's Algorithm 4.1);
+  - where the estimated reciprocal condition number is within **1000×** of
+    `n·ε` (or the estimate fails), `‖A⁻¹‖₁` is computed exactly from the
+    factor's inverse;
+  - the test is unchanged otherwise: singular when rcond₁ < `n·ε`;
+  - `Solution::condition` reports the value used: the estimate (a lower
+    bound) away from the threshold, exact near it.
+- Rationale:
+  - the estimate costs a few extra solves on the factorisation the solve
+    already has, so the check costs 1.13–1.22× instead of 1.9–2.3× (F-034);
+  - the estimator never overestimates `‖A⁻¹‖₁`, so it can only make a
+    system look better conditioned; the fallback makes every decision whose
+    estimate is within 1000× of the threshold exact. The worst measured
+    underestimate is 16× (0.060), so the margin is about 60×;
+  - an underestimated cond(A) makes D-066's tolerance tighter, never looser
+    (`AGENTS.md`, *Never weaken a … tolerance*).
+- Consequences:
+  - the 1-norm and 2-norm condition numbers differ by at most a factor n;
+    measured 0.91–1.71 on near-singular kriging systems, which moved 44 of
+    53 280 decisions (0.08%, all Gaussian-model systems with a pair 10⁻⁷
+    to 10⁻⁵ apart);
+  - the benchmark is `gslib_rs/examples/kriging_bench.rs`.
+
+## Finding F-034: Condition-number variants benchmarked (D-067)
+Measured 2026-11-29 on the session's 4-core container, release builds,
+sequential, through the public API (`examples/kriging_bench.rs`; times
+include the search and covariance evaluation). Best of two interleaved
+rounds of the final code, the SVD (as merged in step 1) and no check at all
+(the reference: `main` before step 1).
+
+| Workload | no check | SVD (cond₂) | A (final) | A / none | SVD / none |
+|---|---|---|---|---|---|
+| W1 OK, 2 000 data, 100×100, ndmax 24 | 0.371 s | 0.763 s | 0.454 s | 1.22 | 2.06 |
+| W2 KT quadratic, ndmax 32 (n = 38) | 0.676 s | 1.534 s | 0.817 s | 1.21 | 2.27 |
+| W3 3-D OK, 5 000 data, 50×50×10, ndmax 48 | 3.476 s | 7.852 s | 4.002 s | 1.15 | 2.26 |
+| W4 `sgsim` 100×100, 5 realizations (n ≤ 24) | 1.417 s | 3.082 s | 1.698 s | 1.20 | 2.17 |
+| `harness` `sgsim_stats` (release, 3 runs) | 0.96–1.00 s | 1.80–1.90 s | 1.09–1.16 s | 1.13 | 1.87 |
+
+The variants measured first (a scratch prototype, not kept): B, the exact
+1-norm from the factor's inverse, 1.5–1.7×; an early estimator, 1.0–1.3×.
+
+- **Parity, final code:** all 233 library tests; all 66 `kt3d` fixtures
+  (worst `|Δ|/(cond·ε·scale)` 10.4, unchanged; worst KT 0.22, was 0.39);
+  the same singular counts (`ok_duplicates` 33, `ok_tiny_units` 0 for the
+  rank test, `kt_few_data` 17); `sgsim` statistics pass.
+- **Decisions near the threshold:** 53 280 systems (OK and SK, n = 3 to 32,
+  Gaussian, spherical and exponential models, a pair 10⁻¹² to 10⁻¹ apart):
+  the final code's decisions equal the exact 1-norm's in every case, and
+  differ from the SVD's in 44 (the norm, D-067).
+- **The estimate:** between 0.060 and 1 of the exact `‖A⁻¹‖₁` (exact in
+  18 222 of 37 555 solvable systems, by the fallback or by the estimator).
+  The low cases are near-duplicate pairs: the inverse is dominated by the
+  antisymmetric vector (e₀ − eₙ)/√2, which the start vector 1/n misses and
+  Higham's alternating vector catches only at about 1/n of its size. A
+  faithful port of `DLACN2` behaves the same, so it is the method, not the
+  port; `linalg`'s tests pin the lower-bound property and the 20× bound.
+- **The benchmark lives in `gslib_rs/examples/`, not `cargo xtask bench`:**
+  `xtask/` is part of the fixture recipe (D-014), and changing it would mark
+  every fixture as generated by an older recipe.
+
+## Finding F-035: kt3d spec step 7 (cross-validation and jackknife)
+Found while implementing `docs/spec/kt3d.md` step 7 (2026-11-30), with
+gfortran 13.3.0.
+
+- **Built:** `DataSearch::select_excluding`; `kt3d::{cross_validate,
+  jackknife, summarize, Validated, Summary, JackknifeTarget,
+  CrossValidationExclusion::{OwnRow, GslibCoincident}}` (D-062).
+- **GSLIB facts read from the source:**
+  - without octants, `srchsupr` returns every datum in range, sorted
+    (`SRCHSUPR.FOR` line 123 returns before the octant pass when `noct ≤ 0`), and
+    `kt3d` drops coincident data while taking the first `ndmax`
+    (`KT3D.FOR` lines 683–697). So the exclusion comes before the `ndmax`
+    cut, which `select_excluding` reproduces;
+  - with octants, the per-octant quota is applied first, so a dropped datum
+    still uses up its octant's place. Not reproduced; recorded in ROADMAP §2
+    and kept out of the fixtures;
+  - the rule applies to jackknife targets too (`koption ≠ 0`), so GSLIB's
+    jackknife drops data coincident with a target; gslib-rs's default
+    jackknife leaves nothing out.
+- **Harness:** `check_validation` reads kt3d's targets as kt3d does (every
+  row of the file, untrimmed, coordinate column 0 = the grid origin),
+  predicts its selection with its rule, matches the solved systems to the
+  debug blocks in file order, checks every output column (including
+  `error = est − true`, UNEST for a `−999` truth), and runs the library's
+  `cross_validate`/`jackknife` end to end under every GSLIB policy, bit for
+  bit against direct solves. A cross-validation case with trimmed data rows
+  is flagged (gslib-rs cross-validates the extracted data only).
+- **Fixtures** (4 new, 70 in all): `xval_smooth`, `xval_trend` (60 targets
+  each, all solved), `xval_duplicates` (declares
+  `cross_validation_exclusion`: 10 targets where kt3d's rule drops the other
+  copy; 7 solved, 28 unestimated), `jackknife_sentinels` (40 targets of
+  `with_sentinels.dat` from `smooth.dat`, 8 with a `−999` truth). The
+  existing 66 regenerated byte-identical except for provenance; the
+  recipe's widening covers the cross-validation write.
+- **Mutation checks** (5 planted, 5 caught): the exclusion after the `ndmax`
+  cut (155 fixture mismatches); GSLIB's rule dropping nothing (127); the
+  default dropping nothing; a missing truth counted as 0; the jackknife
+  dropping a datum as its "own row" (caught only after adding a jackknife
+  target on a datum).
+
+## Finding F-036: kt3d spec step 8 (the `krige` CLI)
+Found while implementing `docs/spec/kt3d.md` step 8 (2026-11-30).
+
+- **Built:** `krige points | grid | cross-validate | jackknife`
+  (`cli/src/krige.rs`) with shared flags `--kind
+  simple|local-mean|ordinary|trend|external-drift`, `--mean`, `--drift`,
+  `--estimate-trend`, `--secondary-column`, the model, search and
+  missing-value flags, `--on-too-few`, `--unest` and `--gslib-compat`;
+  `grid` adds the grid flags, `--block`, `--secondary-grid` and its column;
+  `points` adds `--targets` and `--targets-secondary-column`; `jackknife`
+  adds `--jackknife`. Cross-validation and jackknife print D-062's summary
+  to stderr. The library gains `kt3d::{cross_validate_row,
+  jackknife_target}`, so the CLI maps targets in parallel and every error
+  names its target (D-056): `target 2 at (1, 0, 0): … singular …`.
+- **`--gslib-compat`** selects, at once: `OnSingular::Unestimated`,
+  `SingularTest::GslibPivot` (with `--radius` as kt3d's radius, which must
+  then be finite), `VarianceReport::Raw`, `DriftFrame::GslibLocal`,
+  `DriftDataRule::GslibUnestimated`, `OnMissingSecondary::Unestimated`,
+  `LocalMeanResiduals::GslibTargetMean`, `TrendVariance::Gslib`,
+  `BlockCoincidence::Gslib`, `CrossValidationExclusion::GslibCoincident` and
+  `OnTooFewData::Unestimated`.
+- **Departures from D-065, decided while implementing:**
+  - `grid` writes X, Y, Z before `estimate` and `variance` (D-065 listed
+    the two values only), as `sgsim`'s grid output already does; GSLIB's
+    two-column layout is left to the `.par` adapter with its fixed formats;
+  - `--block` exists for `grid` only: GSLIB's block is the grid cell, and
+    the other modes have no cell;
+  - `jackknife` reads its file with the data's column flags, not separate
+    jackknife columns;
+  - `points` gains `--targets-secondary-column`, and modes other than `grid`
+    take `--cell-size` for GSLIB's drift frame and pivot test under
+    `--gslib-compat` with drift terms (GSLIB's `xsiz`, which those modes
+    have no grid to take it from);
+  - the combinations clap cannot express declaratively (`--drift` with
+    `--kind ordinary`, `--estimate-trend` with SK or the local mean, a
+    secondary kind without its target source, …) are checked right after
+    parsing and reported as clap usage errors (exit code 2), before any file
+    is read; `--secondary-grid` outside `grid` is rejected by clap itself.
+- **Unchanged:** ordinary kriging with no data in range and the default
+  `--min-samples 0` is an error (`InvalidInput`), as before this step.
+- **Tests (K23):** each mode end to end on fixture data, output parsed back
+  and compared **bit for bit** with the library: `grid` (block KT,
+  quadratic drift), `cross-validate --gslib-compat` on `duplicates.dat`
+  (unestimated targets written as −999), `jackknife` with `--tmin` (a −999
+  truth written as the code, its error too), `points --estimate-trend`;
+  usage errors; a singular system naming its target; `--gslib-compat`
+  switching to the pivot test (tiny units: all unestimated, all solved
+  without it). The existing integration tests use `krige points`.
+- **Mutation checks** (5 planted, 5 caught): compat keeping the own-row
+  exclusion; `--block` ignored; targets named by a 0-based index; `--drift`
+  allowed with `--kind ordinary`; compat keeping the rank test (caught only
+  after adding the tiny-units test).
+

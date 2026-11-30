@@ -1,0 +1,24 @@
+schema = 1
+program = "kt3d"
+description = "Cross-validation (koption = 1) of duplicates.dat (5 locations hold two data): kt3d drops every datum within L1 1e-6 of the target, so both copies of a repeated location, where gslib-rs's default drops only the target's own row (docs/spec/kt3d.md K18, D-062)."
+inputs = ["duplicates.dat"]
+
+[parameters]
+data = "duplicates.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+targets = "cross_validation"
+grid_counts = [8, 8, 1]
+grid_origin = [2.5, 2.5, 0.0]
+grid_spacing = [5.0, 5.0, 1.0]
+min_data = 2
+max_data = 8
+search_radii = [15.0, 15.0, 15.0]
+kriging = "ordinary"
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [30.0, 30.0, 30.0] }]
+
+[[expected_deviations]]
+quantity = "cross_validation_exclusion"
+divergence = "Cross-validation exclusion (kt3d) (ROADMAP §2)"
+reason = "kt3d drops every datum within L1 distance 1e-6 of a cross-validation target (KT3D.FOR lines 685-688), so a repeated location loses both copies; gslib-rs's default leaves out only the target's own row. The harness predicts kt3d's selection with its rule, runs the library's cross_validate under CrossValidationExclusion::GslibCoincident, and checks that the rules differ on some target."

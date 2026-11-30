@@ -138,6 +138,21 @@ pub fn parse_output(text: &str) -> Result<Vec<(f64, f64)>, String> {
         .collect()
 }
 
+/// `Block Covariance:` in `kt3d.dbg` (written once for `idbg > 1`, `KT3D.FOR`
+/// lines 588–592): `cbb`, `C(0)` for a point.
+///
+/// # Errors
+/// A message if the line is missing or malformed.
+pub fn parse_block_covariance(text: &str) -> Result<f64, String> {
+    let line = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("Block Covariance:"))
+        .ok_or("no Block Covariance line")?;
+    line.trim()
+        .parse()
+        .map_err(|e| format!("Block Covariance {line:?}: {e}"))
+}
+
 /// One solved system in `kt3d.dbg` (`idbg = 2`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Block {

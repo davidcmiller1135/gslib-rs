@@ -348,8 +348,55 @@ fn multivariate(rng: &mut ChaCha8Rng) -> Rows {
     }
 }
 
+/// The smooth local mean (and external drift) of the `secondary` suites:
+/// `2 + x/40 + sin(y/25)/2`.
+fn secondary_mean(x: f64, y: f64) -> f64 {
+    0.5f64.mul_add((y / 25.0).sin(), x / 40.0 + 2.0)
+}
+
+/// 60 scattered 2-D points with W the local mean at the datum and V that
+/// mean plus a smooth residual and noise.
+fn secondary(rng: &mut ChaCha8Rng) -> Rows {
+    let rows = (0..60_u32)
+        .map(|_| {
+            let x = rounded(uniform(rng, 0.0, 100.0), 4);
+            let y = rounded(uniform(rng, 0.0, 100.0), 4);
+            let w = secondary_mean(x, y);
+            let v = 0.2_f64.mul_add(normal(rng), 0.4_f64.mul_add((x / 15.0).sin(), w));
+            vec![x, y, 0.0, rounded(v, 6), rounded(w, 6)]
+        })
+        .collect();
+    Rows { names: XYZVW, rows }
+}
+
+/// The node of `secondary_grid` whose value is the `-999` code.
+const SECONDARY_GRID_MISSING: usize = 27;
+
+/// The `secondary` suite's mean at the nodes of an 8 x 8 grid (origin 5,
+/// spacing 12, x fastest), one node coded `-999`.
+fn secondary_grid(_: &mut ChaCha8Rng) -> Rows {
+    let rows = (0..8_u32)
+        .flat_map(|j| (0..8_u32).map(move |i| (i, j)))
+        .enumerate()
+        .map(|(k, (i, j))| {
+            let x = 12.0_f64.mul_add(f64::from(i), 5.0);
+            let y = 12.0_f64.mul_add(f64::from(j), 5.0);
+            let w = if k == SECONDARY_GRID_MISSING {
+                -999.0
+            } else {
+                rounded(secondary_mean(x, y), 6)
+            };
+            vec![x, y, 0.0, w]
+        })
+        .collect();
+    Rows {
+        names: &["X", "Y", "Z", "W"],
+        rows,
+    }
+}
+
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 15] = [
+pub(crate) const SUITES: [Suite; 17] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -453,6 +500,20 @@ pub(crate) const SUITES: [Suite; 15] = [
         seed: 15,
         note: "60 scattered 3-D points with V (ties on a 0.5 grid, zeros, one value of 10, -999 codes), W (positive, zeros, -999 codes) and C (categories 0-2, -999 codes): multi-variable gamv, indicators with ties at the cut-off, and gamv's trimming intervals.",
         build: multivariate,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "secondary",
+        seed: 16,
+        note: "60 scattered 2-D points with W a smooth local mean (2 + x/40 + sin(y/25)/2) and V that mean plus a smooth residual and noise: kt3d's locally varying mean (ktype 2) and external drift (ktype 3).",
+        build: secondary,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "secondary_grid",
+        seed: 17,
+        note: "The secondary suite's mean W at the 64 nodes of an 8 x 8 grid (origin 5, spacing 12, x fastest), with node 27 coded -999: kt3d's gridded mean / external drift file, and a target whose value is trimmed.",
+        build: secondary_grid,
         format: Format::Gslib,
     },
 ];
@@ -562,6 +623,27 @@ mod tests {
                     s.name
                 );
             }
+        }
+    }
+
+    #[test]
+    fn secondary_grid_matches_the_mean_with_one_code() {
+        let rows = suite("secondary_grid").rows().rows;
+        assert_eq!(rows.len(), 64);
+        let codes: Vec<usize> = (0..64)
+            .filter(|&k| (rows[k][3] + 999.0).abs() < 1e-9)
+            .collect();
+        assert_eq!(codes, vec![SECONDARY_GRID_MISSING]);
+        // x fastest from the origin 5, spacing 12.
+        assert!((rows[1][0] - 17.0).abs() < 1e-12 && (rows[8][1] - 17.0).abs() < 1e-12);
+        let w = rows[0][3];
+        assert!((w - secondary_mean(5.0, 5.0)).abs() < 1e-6, "{w}");
+    }
+
+    #[test]
+    fn secondary_data_carry_their_mean() {
+        for r in suite("secondary").rows().rows {
+            assert!((r[4] - secondary_mean(r[0], r[1])).abs() < 1e-6, "{r:?}");
         }
     }
 

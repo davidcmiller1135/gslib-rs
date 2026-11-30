@@ -9,9 +9,11 @@
 //! per structure `it cc ang1 ang2 ang3` and `a_hmax a_hmin a_vert`. Limits
 //! from `KT3D.INC`: `MAXSAM = 120` (`ndmax`), `MAXNST = 4`.
 //!
-//! Generated so far (search spec step 3, harness step 7): grid estimation
-//! (`koption = 0`) by simple or ordinary point kriging (`nxdis = nydis =
-//! nzdis = 1`), no drift, with the debug file at level 2 (F-014, D-027).
+//! Generated so far (search spec step 3, harness step 7, kt3d spec step 3):
+//! grid estimation (`koption = 0`) by simple or ordinary point or block
+//! kriging (`nxdis nydis nzdis`, `MAXDIS = 64` points), with polynomial drift
+//! terms for ordinary kriging (`idrif`; kt3d spec step 4), and the debug file
+//! at level 2 (F-014, D-027).
 
 use std::fmt::Write as _;
 
@@ -26,15 +28,36 @@ pub const OUTPUT_FILE: &str = "kt3d.out";
 pub const DEBUG_FILE: &str = "kt3d.dbg";
 /// Most data per estimate (`MAXSAM`).
 pub const MAX_DATA: u32 = 120;
+/// Most discretisation points per block (`MAXDIS`).
+pub const MAX_DISCRETISATION: u32 = 64;
 
 /// Which kriging `kt3d` performs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "snake_case")]
 pub enum Kriging {
     /// Simple kriging around `sk_mean` (`ktype = 0`).
     Simple,
     /// Ordinary kriging (`ktype = 1`).
     Ordinary,
+    /// Simple kriging with the locally varying mean of `secondary_grid`
+    /// (`ktype = 2`).
+    LocalMean,
+    /// Kriging with the external drift of `secondary_column` and
+    /// `secondary_grid` (`ktype = 3`).
+    ExternalDrift,
+}
+
+/// What `kt3d` estimates (`koption`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Targets {
+    /// The grid's nodes (`koption = 0`).
+    #[default]
+    Grid,
+    /// Every row of the data file, cross-validated (`koption = 1`).
+    CrossValidation,
+    /// Every row of `jackknife_data` (`koption = 2`).
+    Jackknife,
 }
 
 /// Parameters of a `kt3d` case (`[parameters]` in `case.toml`).
@@ -47,6 +70,17 @@ pub struct Params {
     pub coordinate_columns: [u32; 3],
     /// 1-based column of the variable.
     pub variable_column: u32,
+    /// Grid, cross-validation or jackknife (`koption`).
+    #[serde(default)]
+    pub targets: Targets,
+    /// The jackknife file (`jackfl`), for `targets = "jackknife"`; must be
+    /// listed in the case's `inputs`.
+    #[serde(default)]
+    pub jackknife_data: Option<String>,
+    /// Its columns `x y z variable secondary` (`ixlj iylj izlj ivrlj
+    /// iextvj`; 0: none).
+    #[serde(default = "default_jackknife_columns")]
+    pub jackknife_columns: [u32; 5],
     /// `[tmin, tmax]`; absent: no trimming.
     #[serde(default)]
     pub trimming_limits: Option<[f64; 2]>,
@@ -54,8 +88,12 @@ pub struct Params {
     pub grid_counts: [u32; 3],
     /// The first node's coordinates (`xmn ymn zmn`).
     pub grid_origin: [f64; 3],
-    /// Node spacing (`xsiz ysiz zsiz`).
+    /// Node spacing (`xsiz ysiz zsiz`), also the block size.
     pub grid_spacing: [f64; 3],
+    /// Block discretisation `nxdis nydis nzdis`; absent: `[1, 1, 1]`, which
+    /// `kt3d` treats as point kriging (lines 573–575, 794–796).
+    #[serde(default = "point_support")]
+    pub discretisation: [u32; 3],
     /// `ndmin`.
     pub min_data: u32,
     /// `ndmax`.
@@ -73,13 +111,62 @@ pub struct Params {
     /// `skmean` (used by simple kriging only).
     #[serde(default)]
     pub sk_mean: f64,
+    /// Drift terms (`idrif`), by name: `x y z xx yy zz xy xz yz`; ordinary
+    /// kriging or external drift only (`kt3d` zeroes them for simple
+    /// kriging, lines 508–512).
+    #[serde(default)]
+    pub drift_terms: Vec<String>,
+    /// Estimate the trend instead of the variable (`itrend = 1`); ordinary
+    /// kriging or external drift only.
+    #[serde(default)]
+    pub estimate_trend: bool,
+    /// 1-based column of the data's secondary variable (`iextv`; 0: none):
+    /// required for external drift; for a local mean, the data's own means
+    /// (which `kt3d` does not read).
+    #[serde(default)]
+    pub secondary_column: u32,
+    /// The gridded file of the secondary variable, one line per node in
+    /// grid order (`extfl`); required for `local_mean` and
+    /// `external_drift`. Must be listed in the case's `inputs`.
+    #[serde(default)]
+    pub secondary_grid: Option<String>,
+    /// 1-based column of that file (`iextve`).
+    #[serde(default = "default_grid_column")]
+    pub secondary_grid_column: u32,
     /// Nugget effect `c0`.
     pub nugget: f64,
     /// Nested structures (at least one, as `kt3d` requires).
     pub structures: Vec<Structure>,
 }
 
+/// The drift terms' names, in `idrif` order.
+pub const DRIFT_TERMS: [&str; 9] = ["x", "y", "z", "xx", "yy", "zz", "xy", "xz", "yz"];
+
+const fn default_jackknife_columns() -> [u32; 5] {
+    [1, 2, 0, 3, 0]
+}
+
+const fn default_grid_column() -> u32 {
+    4
+}
+
+const fn point_support() -> [u32; 3] {
+    [1, 1, 1]
+}
+
 impl Params {
+    /// The nine `idrif` flags.
+    #[must_use]
+    pub fn drift_flags(&self) -> [bool; 9] {
+        DRIFT_TERMS.map(|name| self.drift_terms.iter().any(|t| t == name))
+    }
+
+    /// Whether `kt3d` kriges points (`nxdis·nydis·nzdis = 1`).
+    #[must_use]
+    pub fn is_point(&self) -> bool {
+        self.discretisation == point_support()
+    }
+
     /// Read and check the parameters of a case.
     ///
     /// # Errors
@@ -91,6 +178,66 @@ impl Params {
             .map_err(|e: toml::de::Error| e.to_string())?;
         p.validate()?;
         Ok(p)
+    }
+
+    /// `kt3d`'s `ktype`.
+    const fn ktype(&self) -> u8 {
+        match self.kriging {
+            Kriging::Simple => 0,
+            Kriging::Ordinary => 1,
+            Kriging::LocalMean => 2,
+            Kriging::ExternalDrift => 3,
+        }
+    }
+
+    /// `kt3d`'s `koption`.
+    const fn koption(&self) -> u8 {
+        match self.targets {
+            Targets::Grid => 0,
+            Targets::CrossValidation => 1,
+            Targets::Jackknife => 2,
+        }
+    }
+
+    /// The checks on targets, secondary files, drift and trend.
+    fn validate_files(&self) -> Result<(), String> {
+        match (&self.jackknife_data, self.targets) {
+            (None, Targets::Jackknife) => {
+                return Err("targets = \"jackknife\" needs jackknife_data".to_owned());
+            }
+            (Some(_), Targets::Grid | Targets::CrossValidation) => {
+                return Err("jackknife_data is only read for targets = \"jackknife\"".to_owned());
+            }
+            (Some(f), Targets::Jackknife) if f.trim().is_empty() || f.len() > 40 => {
+                return Err("jackknife_data must be a file name of 1-40 characters".to_owned());
+            }
+            _ => {}
+        }
+        if self.estimate_trend && matches!(self.kriging, Kriging::Simple | Kriging::LocalMean) {
+            return Err("estimate_trend needs ordinary kriging or external drift (the SK trend is the known mean)".to_owned());
+        }
+        let secondary = matches!(self.kriging, Kriging::LocalMean | Kriging::ExternalDrift);
+        match (&self.secondary_grid, secondary) {
+            (None, true) => {
+                return Err("local_mean and external_drift need secondary_grid".to_owned());
+            }
+            (Some(_), false) => {
+                return Err(
+                    "secondary_grid is only read for local_mean and external_drift".to_owned(),
+                );
+            }
+            (Some(f), true) if f.trim().is_empty() || f.len() > 40 => {
+                return Err("secondary_grid must be a file name of 1-40 characters".to_owned());
+            }
+            _ => {}
+        }
+        if self.kriging == Kriging::ExternalDrift && self.secondary_column == 0 {
+            return Err("external_drift needs secondary_column (kt3d stops without it)".to_owned());
+        }
+        if self.secondary_grid_column == 0 {
+            return Err("secondary_grid_column is 1-based".to_owned());
+        }
+        Ok(())
     }
 
     fn validate(&self) -> Result<(), String> {
@@ -108,6 +255,32 @@ impl Params {
         if !positive(&self.grid_spacing) || !self.grid_origin.iter().all(|x| x.is_finite()) {
             return Err("grid origin must be finite and spacing positive".to_owned());
         }
+        let points = self
+            .discretisation
+            .iter()
+            .try_fold(1_u32, |n, &k| (k >= 1).then(|| n.saturating_mul(k)));
+        if points.is_none_or(|n| n > MAX_DISCRETISATION) {
+            return Err(format!(
+                "discretisation needs at least 1 point per axis and at most \
+                 {MAX_DISCRETISATION} in all (kt3d clamps 0 to 1)"
+            ));
+        }
+        if let Some(t) = self
+            .drift_terms
+            .iter()
+            .find(|t| !DRIFT_TERMS.contains(&t.as_str()))
+        {
+            return Err(format!("unknown drift term {t:?}; use {DRIFT_TERMS:?}"));
+        }
+        if !self.drift_terms.is_empty()
+            && matches!(self.kriging, Kriging::Simple | Kriging::LocalMean)
+        {
+            return Err(
+                "drift terms need ordinary kriging or external drift (kt3d ignores them for SK)"
+                    .to_owned(),
+            );
+        }
+        self.validate_files()?;
         if self.max_data == 0 || self.max_data > MAX_DATA || self.min_data > self.max_data {
             return Err(format!(
                 "need 0 <= min_data <= max_data <= {MAX_DATA}, max_data >= 1"
@@ -152,10 +325,8 @@ impl Params {
         let [xsiz, ysiz, zsiz] = self.grid_spacing;
         let [r0, r1, r2] = self.search_radii;
         let [s1, s2, s3] = self.search_angles;
-        let ktype = match self.kriging {
-            Kriging::Simple => 0,
-            Kriging::Ordinary => 1,
-        };
+        let [dx, dy, dz] = self.discretisation;
+        let ktype = self.ktype();
         let mut par = String::new();
         // Writing to a String cannot fail.
         let mut line = |text: String| {
@@ -167,23 +338,32 @@ impl Params {
         line("START OF PARAMETERS:".to_owned());
         line(format!("{}   \\file with data", self.data));
         line(format!(
-            "{cx} {cy} {cz} {} 0   \\columns for X, Y, Z, var, sec var",
-            self.variable_column
+            "{cx} {cy} {cz} {} {}   \\columns for X, Y, Z, var, sec var",
+            self.variable_column, self.secondary_column
         ));
         line(format!(
             "{}   \\trimming limits",
             crate::trimming_line(self.trimming_limits)
         ));
-        line("0   \\option: 0=grid, 1=cross, 2=jackknife".to_owned());
-        line("none.dat   \\file with jackknife data".to_owned());
-        line("1 2 0 3 0   \\columns for X,Y,Z,vr and sec var".to_owned());
+        let koption = self.koption();
+        line(format!(
+            "{koption}   \\option: 0=grid, 1=cross, 2=jackknife"
+        ));
+        line(format!(
+            "{}   \\file with jackknife data",
+            self.jackknife_data.as_deref().unwrap_or("none.dat")
+        ));
+        let [jx, jy, jz, jv, je] = self.jackknife_columns;
+        line(format!(
+            "{jx} {jy} {jz} {jv} {je}   \\columns for X,Y,Z,vr and sec var"
+        ));
         line("2   \\debugging level: 0,1,2,3".to_owned());
         line(format!("{DEBUG_FILE}   \\file for debugging output"));
         line(format!("{OUTPUT_FILE}   \\file for kriged output"));
         line(format!("{nx} {xmn:?} {xsiz:?}   \\nx,xmn,xsiz"));
         line(format!("{ny} {ymn:?} {ysiz:?}   \\ny,ymn,ysiz"));
         line(format!("{nz} {zmn:?} {zsiz:?}   \\nz,zmn,zsiz"));
-        line("1 1 1   \\x,y and z block discretization".to_owned());
+        line(format!("{dx} {dy} {dz}   \\x,y and z block discretization"));
         line(format!(
             "{} {}   \\min, max data for kriging",
             self.min_data, self.max_data
@@ -200,10 +380,27 @@ impl Params {
             "{ktype} {:?}   \\0=SK,1=OK,2=non-st SK,3=exdrift",
             self.sk_mean
         ));
-        line("0 0 0 0 0 0 0 0 0   \\drift: x,y,z,xx,yy,zz,xy,xz,zy".to_owned());
-        line("0   \\0, variable; 1, estimate trend".to_owned());
-        line("none.dat   \\gridded file with drift/mean".to_owned());
-        line("4   \\column number in gridded file".to_owned());
+        let flags: Vec<&str> = self
+            .drift_flags()
+            .iter()
+            .map(|&on| if on { "1" } else { "0" })
+            .collect();
+        line(format!(
+            "{}   \\drift: x,y,z,xx,yy,zz,xy,xz,zy",
+            flags.join(" ")
+        ));
+        line(format!(
+            "{}   \\0, variable; 1, estimate trend",
+            u8::from(self.estimate_trend)
+        ));
+        line(format!(
+            "{}   \\gridded file with drift/mean",
+            self.secondary_grid.as_deref().unwrap_or("none.dat")
+        ));
+        line(format!(
+            "{}   \\column number in gridded file",
+            self.secondary_grid_column
+        ));
         line(format!(
             "{} {:?}   \\nst, nugget effect",
             self.structures.len(),
@@ -293,5 +490,130 @@ structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50
             bad("kriging = \"ordinary\"", "kriging = \"universal\""),
             "unknown kriging"
         );
+        let with = |d: &str| format!("{PARAMS}discretisation = {d}\n");
+        let bad_d = |d: &str| Params::from_table(&with(d).parse().unwrap()).is_err();
+        assert!(bad_d("[0, 1, 1]"), "zero points");
+        assert!(bad_d("[5, 5, 3]"), "MAXDIS");
+        assert!(!bad_d("[4, 4, 4]"), "64 points");
+    }
+
+    #[test]
+    fn secondary_lines() {
+        let text = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"external_drift\"")
+            + "secondary_column = 5\nsecondary_grid = \"grid.dat\"\n";
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        let par = p.to_par();
+        let lines: Vec<&str> = par.lines().collect();
+        assert!(lines[5].starts_with("1 2 0 4 5 "), "{par}");
+        assert!(lines[21].starts_with("3 "), "ktype 3: {par}");
+        assert!(lines[24].starts_with("grid.dat "), "{par}");
+        assert!(lines[25].starts_with("4 "), "{par}");
+        let bad = |t: &str| Params::from_table(&t.parse().unwrap()).is_err();
+        let ked = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"external_drift\"");
+        assert!(
+            bad(&format!("{ked}secondary_grid = \"g.dat\"\n")),
+            "no data column"
+        );
+        assert!(bad(&ked), "no grid file");
+        assert!(
+            bad(&format!("{PARAMS}secondary_grid = \"g.dat\"\n")),
+            "grid for OK"
+        );
+        let lvm = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"local_mean\"");
+        assert!(
+            !bad(&format!("{lvm}secondary_grid = \"g.dat\"\n")),
+            "LVM needs no data column"
+        );
+        assert!(
+            bad(&format!(
+                "{lvm}secondary_grid = \"g.dat\"\ndrift_terms = [\"x\"]\n"
+            )),
+            "LVM drift"
+        );
+    }
+
+    #[test]
+    fn targets_lines() {
+        let jk = format!(
+            "{PARAMS}targets = \"jackknife\"\njackknife_data = \"jk.dat\"\njackknife_columns = [1, 2, 0, 4, 0]\n"
+        );
+        let p = Params::from_table(&jk.parse().unwrap()).unwrap();
+        let par = p.to_par();
+        let lines: Vec<&str> = par.lines().collect();
+        assert!(lines[7].starts_with("2 "), "koption: {par}");
+        assert!(lines[8].starts_with("jk.dat "), "{par}");
+        assert!(lines[9].starts_with("1 2 0 4 0 "), "{par}");
+        let bad = |t: &str| Params::from_table(&t.parse().unwrap()).is_err();
+        assert!(
+            bad(&format!("{PARAMS}targets = \"jackknife\"\n")),
+            "no file"
+        );
+        assert!(
+            bad(&format!("{PARAMS}jackknife_data = \"jk.dat\"\n")),
+            "file for a grid"
+        );
+        let xv = format!("{PARAMS}targets = \"cross_validation\"\n");
+        assert!(
+            Params::from_table(&xv.parse().unwrap())
+                .unwrap()
+                .to_par()
+                .lines()
+                .nth(7)
+                .unwrap()
+                .starts_with("1 ")
+        );
+    }
+
+    #[test]
+    fn trend_line() {
+        let text = format!("{PARAMS}estimate_trend = true\n");
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        assert!(
+            p.to_par().lines().nth(23).unwrap().starts_with("1 "),
+            "itrend"
+        );
+        assert!(
+            PARAMS
+                .parse::<toml::Table>()
+                .is_ok_and(|t| !Params::from_table(&t).unwrap().estimate_trend)
+        );
+        let sk = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"simple\"");
+        assert!(
+            Params::from_table(&format!("{sk}estimate_trend = true\n").parse().unwrap()).is_err(),
+            "SK"
+        );
+    }
+
+    #[test]
+    fn drift_line() {
+        let text = format!("{PARAMS}drift_terms = [\"xy\", \"x\", \"y\"]\n");
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        let par = p.to_par();
+        assert!(
+            par.lines()
+                .nth(22)
+                .unwrap()
+                .starts_with("1 1 0 0 0 0 1 0 0 "),
+            "{par}"
+        );
+        let bad = |t: &str| Params::from_table(&t.parse().unwrap()).is_err();
+        assert!(
+            bad(&format!("{PARAMS}drift_terms = [\"w\"]\n")),
+            "unknown term"
+        );
+        let sk = PARAMS.replace("kriging = \"ordinary\"", "kriging = \"simple\"");
+        assert!(
+            bad(&format!("{sk}drift_terms = [\"x\"]\n")),
+            "drift with SK"
+        );
+    }
+
+    #[test]
+    fn block_discretisation_line() {
+        let text = format!("{PARAMS}discretisation = [4, 4, 1]\n");
+        let p = Params::from_table(&text.parse().unwrap()).unwrap();
+        assert!(!p.is_point(), "4 x 4 x 1 is a block");
+        let par = p.to_par();
+        assert!(par.lines().nth(16).unwrap().starts_with("4 4 1 "), "{par}");
     }
 }

@@ -1,0 +1,26 @@
+schema = 1
+program = "kt3d"
+description = "Estimating the block trend (itrend = 1, 3 x 3 x 1 discretisation, linear drift): the drift right-hand side is the block mean and kt3d's variance adds the block covariance cbb = C(B,B) (docs/spec/kt3d.md K16)."
+inputs = ["smooth.dat"]
+
+[parameters]
+data = "smooth.dat"
+coordinate_columns = [1, 2, 0]
+variable_column = 4
+grid_counts = [8, 8, 1]
+grid_origin = [5.0, 5.0, 0.0]
+grid_spacing = [12.0, 12.0, 1.0]
+min_data = 4
+max_data = 12
+search_radii = [40.0, 40.0, 40.0]
+kriging = "ordinary"
+estimate_trend = true
+nugget = 0.1
+structures = [{ kind = 1, cc = 0.9, angles = [0.0, 0.0, 0.0], ranges = [50.0, 50.0, 50.0] }]
+discretisation = [3, 3, 1]
+drift_terms = ["x", "y"]
+
+[[expected_deviations]]
+quantity = "trend_variance"
+divergence = "Trend variance (kt3d, itrend = 1) (ROADMAP §2)"
+reason = "kt3d reports cbb - sum s_j r_j from the zeroed right-hand side (KT3D.FOR lines 942-947, 976-978), which is cbb + w'Cw; gslib-rs reports the trend's error variance w'Cw. The harness compares under TrendVariance::Gslib and checks at every system that the two differ by kt3d's own Block Covariance (D-061)."

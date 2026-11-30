@@ -1,0 +1,21 @@
+schema = 1
+program = "kt3d"
+description = "Simple block kriging of 51 scattered 3-D data (multivariate.dat V, -999 codes trimmed) on a 5 x 5 x 3 grid of 6 x 6 x 2 cells, each discretised by 3 x 3 x 3 points, with a vertically anisotropic search and model: 3-D block discretisation and its point order (docs/spec/kt3d.md K8)."
+inputs = ["multivariate.dat"]
+
+[parameters]
+data = "multivariate.dat"
+coordinate_columns = [1, 2, 3]
+variable_column = 4
+trimming_limits = [-998.0, 1.0e21]
+grid_counts = [5, 5, 3]
+grid_origin = [3.0, 3.0, 1.0]
+grid_spacing = [6.0, 6.0, 2.0]
+discretisation = [3, 3, 3]
+min_data = 4
+max_data = 12
+search_radii = [15.0, 15.0, 6.0]
+kriging = "simple"
+sk_mean = 4.2
+nugget = 0.2
+structures = [{ kind = 1, cc = 0.8, angles = [0.0, 0.0, 0.0], ranges = [20.0, 20.0, 8.0] }]

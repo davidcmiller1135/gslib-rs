@@ -44,8 +44,16 @@ gslib-rs variogram -i data.dat --nlag 10 --xlag 10 \
 
 # Ordinary kriging at target locations, with an anisotropic model
 # (major range 40 at azimuth 45, minor 20, vertical 5).
-gslib-rs krige --data data.dat --targets grid.dat --out est.dat \
+gslib-rs krige points --data data.dat --targets targets.dat --out est.dat \
     --nugget 0.1 --structure sph:0.9:40:20:5:45:0:0 --max-samples 16
+
+# Block kriging with a linear trend on a 50 x 50 grid (4 x 4 points per
+# cell), then leave-one-out cross-validation of the same model.
+gslib-rs krige grid --data data.dat --grid-x 50:0.5:1 --grid-y 50:0.5:1 \
+    --block 4,4,1 --kind trend --drift x,y --out grid.dat \
+    --nugget 0.1 --structure sph:0.9:40 --radius 30
+gslib-rs krige cross-validate --data data.dat --out xval.dat \
+    --nugget 0.1 --structure sph:0.9:40 --radius 30
 
 # Sequential Gaussian simulation. Data are normal-scored and results
 # back-transformed, so give the model in normal-score units (sill 1).
@@ -73,10 +81,23 @@ so `--tmin -998` drops −999), or `--no-trimming` if they are real data. NaN
 and infinite values are errors unless `--nan missing` or
 `--inf missing|clamp` says otherwise. Coordinates are never trimmed.
 
+**Kriging.** `krige` has four modes, as GSLIB `kt3d`'s: `points`, `grid`
+(x fastest; `--block NX,NY,NZ` for block kriging), `cross-validate` (each
+datum without itself) and `jackknife` (the rows of `--jackknife FILE`, read
+with the data's column flags); the last two write X, Y, Z, true, estimate,
+variance and error, and print the mean error, mean absolute error and mean
+squared error. `--kind simple|local-mean|ordinary|trend|external-drift`,
+`--drift x,y,xx,…`, `--estimate-trend`, and for a local mean or external
+drift `--secondary-column` plus `--secondary-grid FILE` (grid) or
+`--targets-secondary-column` (points). Where gslib-rs and GSLIB differ on
+purpose (docs/ROADMAP.md §2), `--gslib-compat` selects GSLIB's behaviour
+throughout: its singular test, unestimated nodes, drift frame, local-mean
+residuals, trend variance and cross-validation rule.
+
 **Search.** `--min-samples`/`--max-samples` (GSLIB `ndmin`/`ndmax`),
 `--per-octant`, and an anisotropic ellipsoid from `--radius`,
 `--radius-minor`, `--radius-vertical` and `--search-angles AZ:DIP:PLUNGE`.
-`krige --on-too-few unestimated` writes `--unest` (default −999) where a
+`krige … --on-too-few unestimated` writes `--unest` (default −999) where a
 target has too few data, as `kt3d` does. `sgsim`/`sisim` take
 `--max-nodes`, `--assign-data` (GSLIB's two-part search, with
 `--on-shared-node` and `--outside-grid`) and `--node-table gslib` for

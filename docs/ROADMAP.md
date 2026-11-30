@@ -44,7 +44,7 @@ Status key: ✅ done · 🟡 partial · ⬜ missing.
 
 | GSLIB | Status | gslib-rs | Missing for parity |
 |---|---|---|---|
-| `kb2d` / `kt3d` | 🟡 | `kriging::{simple_kriging, ordinary_kriging}` (with weights: `*_solution`), `krige` CLI; point SK/OK parity fixtures with search and weights (F-015) | **block kriging** (discretisation); **kriging with a trend** (KT, `ktsol`) and **external drift**; cross-validation / jackknife; gridded output; locally varying mean |
+| `kb2d` / `kt3d` | 🟡 | `kriging::{Kriging, simple_kriging, ordinary_kriging}`, `kriging::kt3d` drivers (points, grid, `cross_validate`, `jackknife`), block support, polynomial and external drift, locally varying mean, trend estimation, GSLIB's singular test; `krige points|grid|cross-validate|jackknife` with `--gslib-compat`; parity fixtures for every mode (F-015, F-030…F-035) | the undocumented IK-type distribution from the weights (negative `koption`; deferred to the `ik3d` spec, D-054); fixed-format output (`f9.3`, `f12.3`) with the `.par` adapter |
 | search (`setsupr`/`srchsupr`) | 🟡 | `search::{DataSearch, SearchEllipsoid, BruteForce, SuperBlock, NodeSearch}`: anisotropic ellipsoid, `ndmin`/`ndmax`, octants, an exact super-block, `sgsim`'s node search; `kt3d` parity fixtures (F-015) and the two-part search (`assign_to_nodes`, `DataConditioning::AssignToNodes`) (`docs/spec/search.md` steps 1–5), with CLI flags | k-d tree (ROADMAP §5) |
 | `cokb3d` | 🟡 | `kriging::simple_cokriging` | ordinary cokriging (both constraint forms); collocated cokriging; check the linear model of coregionalisation |
 | `ik3d` | ⬜ | (single threshold via `sisim`'s kriging) | multiple thresholds; median IK; **order-relation corrections**; categorical variables; soft data |
@@ -93,7 +93,7 @@ behaviour in this table are recalled from memory until checked off in §6.
 | Topic | GSLIB | gslib-rs default | Legacy policy |
 |---|---|---|---|
 | Errors | stops, or writes a message and carries on | returns `Result`; never panics | (n/a) |
-| Unsolvable kriging system | node skipped / written as `UNEST` | `Error::SingularSystem` | planned: `OnSingular::SkipAsUnestimated` |
+| Unsolvable kriging system | node written as `UNEST` when `ktsol` finds a pivot below an absolute `1e-11` (`KTSOL.FOR`; `KT3D.FOR` line 968) | `Error::SingularSystem` when rcond < n·ε (D-055) | `OnSingular::Unestimated` with `SingularTest::GslibPivot` (D-056, F-031) |
 | Anisotropy ratio ≤ 0 | clamped to `EPSLON` | `Error::InvalidInput` | planned: clamp policy |
 | Power model covariance | `PMX − γ` with a large `PMX` | `CovarianceModel` cannot be built from it | planned, if exact parity needs it |
 | Ties in `nscore` | every datum perturbed by ACORN × 1e-6 (seed 69069), so ties break randomly (F-005) | tied values share one score | planned: random despiking with ACORN |
@@ -104,7 +104,14 @@ behaviour in this table are recalled from memory until checked off in §6.
 | Lag classes | centres at multiples of `xlag`, inclusive tolerance `xltol`, may overlap; `xltol ≤ 0` silently becomes `xlag/2` | `CentredLags` reproduces this (F-008); a non-positive tolerance is an error; equal-width `LagClasses` also available | n/a; `sasim` should move to grid lag vectors, as GSLIB's SASIM uses (D-042) |
 | Zero-distance lag (`gamv`) | also pairs each datum with itself, diluting γ there towards 0 (F-008) | distinct coincident pairs only | none (GSLIB's value is recoverable via F-008's relations); D-017 |
 | Super-block selection misses data (kt3d) | `picksup` tests 27 lattice points between blocks, so a thin rotated search ellipsoid can reach into a skipped block: data inside the ellipsoid are ignored (F-012, confirmed in F-015) | exact block bound, never skips an in-range datum (D-025) | none (a defect) |
-| Ordinary kriging with one datum (kt3d) | UNEST, since OK's unbiasedness counts as a drift term (`1 ≤ na ≤ mdt = 1`, F-014) | estimates with weight 1, variance 2γ(h) | possible legacy policy |
+| Ordinary kriging with one datum (kt3d) | UNEST, since OK's unbiasedness counts as a drift term (`1 ≤ na ≤ mdt = 1`, F-014) | estimates with weight 1, variance 2γ(h) | `DriftDataRule::GslibUnestimated`, which skips every `1 ≤ na ≤ mdt` (D-056, F-031) |
+| Locally varying mean (kt3d, `ktype = 2`) | every datum's residual uses the target's mean: `m(x₀) + Σ wᵢ(z(xᵢ) − m(x₀))` (`KT3D.FOR` lines 975–986) | each datum's own mean, from a data column (D-059) | `LocalMeanResiduals::GslibTargetMean` (F-032) |
+| Trend variance (kt3d, `itrend = 1`) | `cbb + wᵀCw`, from the zeroed right-hand side (`KT3D.FOR` lines 942–947, 976–978) | `wᵀCw`, the trend's error variance (D-061) | `TrendVariance::Gslib` (F-033; the relation confirmed against kt3d's `cbb`) |
+| Kriging variance | not clamped (`estv = cbb − Σ sⱼrⱼ`) | not clamped; below `−100·cond(A)·ε·C(0)` is `Error::NegativeVariance` (D-063; the earlier clamp to 0 is removed) | `VarianceReport::Raw` (F-029; selected by `krige --gslib-compat`) |
+| Block nugget removal (kt3d) | where a datum is within squared raw distance `< 1e-6` of a discretisation point (lines 805–808) | `cova3`'s coincidence rule (D-057) | `BlockCoincidence::Gslib` (F-030); between the two rules GSLIB removes a nugget the covariance no longer has |
+| Incomplete drift bases (kt3d) | accepted; drift evaluated per target relative to the block's lower-left corner, so e.g. `xx` without `x` changes with the target (lines 691–693) | `Error::InvalidInput` unless the basis is translation-closed (D-058) | `DriftFrame::GslibLocal` (F-031) |
+| Missing local mean / external drift at a target (kt3d) | UNEST (lines 659–667) | `Error::InvalidInput` (D-060) | `OnMissingSecondary::Unestimated` (F-032) |
+| Cross-validation exclusion (kt3d) | drops every datum within L1 `< 1e-6` of the target; targets re-read untrimmed; screen summary adds UNEST errors (lines 685–688, 643–653, 1022) | leave one out by row; targets from extracted rows; summary over known errors (D-062) | `CrossValidationExclusion::GslibCoincident` (F-035; also applied to jackknife targets, as kt3d; with octants, kt3d applies the quota before dropping, which is not reproduced) |
 | Simple kriging with one datum (kt3d) | returns the datum and the OK variance 2(C(0) − C(h)) (F-014) | true SK: m + (C(h)/C(0))(v − m), variance C(0) − C(h)²/C(0) | none (a defect) |
 | Node-search extent (`sgsim`) | the covariance table is capped at ±35 nodes in x and y and 0 in z (`MAXCTX = MAXCTY = 71`, `MAXCTZ = 1`), so nodes inside the radius beyond the cap, and every node above or below, are silently ignored (F-013) | the whole search ellipsoid (S10) | `TableExtent::Gslib { max }` |
 | Node-search order (`sgsim`) | unstable sort by `−C(h) + 10⁻¹⁰·q(h)` (F-012) | decreasing `C(h)`, then `q(h)`, then offset index: a total order (D-026) | GSLIB's order: deferred to the exact-stream parity spec |
@@ -243,7 +250,8 @@ reference run, and say which.
   `lusim`, `ellipsim`, `draw`, …; 69069 in `SGSIM.PAR` and `SISIM.PAR`).
   F-016. §2, `cli/src/main.rs`
 - [ ] Grid conventions: `xmn` is the first cell's centre, x-fastest order:
-  `simulation/grid.rs`
+  `simulation/grid.rs`. Confirmed for `kt3d` (`KT3D.FOR` lines 636–641,
+  F-029); `sgsim` not yet checked
 - [x] Search parameter names (`ndmax`, `nodmax`, `radius`): `ndmin, ndmax`,
   `noct`, `radius radius1 radius2`, `sang1..3` in `KT3D.FOR`; `nodmax`,
   `sstrat` in `SGSIM.FOR`. F-012.
@@ -255,7 +263,7 @@ reference run, and say which.
 - [x] `gamv` lag definition: centres `(il−2)·xlag`, inclusive `±xltol`
   (overlapping), zero class `h ≤ 1e-20`, cut-off `(nlag + 0.5)·xlag`.
   `GAMV.FOR`, confirmed by fixtures including exact-boundary pairs. F-008.
-- [ ] Unsolvable kriging systems are skipped and written as `UNEST`: §2
+- [x] Unsolvable kriging systems are written as `UNEST`: `KT3D.FOR` line 968 on `ktsol`'s `ising` (absolute pivot `tol = 0.1e-10`, `KTSOL.FOR`); also `1 ≤ na ≤ mdt` without solving (lines 707–716). Read from the source (D-055, D-056); fixture check planned (K2)
 - [x] Standard-normal reference values in the `transform.rs` tests: agree
   within 4.4e-16 with Python's `statistics.NormalDist` (CPython 3.13). F-007.
 - [x] GSLIB version and licence terms of the reference source: GSLIB 2.0
