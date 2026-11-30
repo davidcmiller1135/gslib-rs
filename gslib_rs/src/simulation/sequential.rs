@@ -186,10 +186,11 @@ where
 }
 
 /// One realization of **sequential indicator simulation** for a single
-/// threshold. Returns `true` where the simulated value is below `threshold`.
+/// threshold. Returns `true` where the simulated value is at or below
+/// `threshold` (GSLIB's `z ≤ z_k`, D-071).
 ///
 /// Indicators are kriged by simple kriging around the global proportion p₀
-/// of data below the threshold: p* = p₀ + Σ wᵢ(iᵢ − p₀), clamped to [0, 1].
+/// of data at or below the threshold: p* = p₀ + Σ wᵢ(iᵢ − p₀), clamped to [0, 1].
 /// `model` is the indicator covariance.
 ///
 /// # Errors
@@ -212,7 +213,7 @@ where
 {
     let indicators = data
         .iter()
-        .map(|s| Sample::new(s.location(), indicator(s.value() < threshold)))
+        .map(|s| Sample::new(s.location(), indicator(s.value() <= threshold)))
         .collect::<Result<Vec<_>>>()?;
     let values: Vec<f64> = indicators.iter().map(Sample::value).collect();
     let p0 =
@@ -446,6 +447,24 @@ mod tests {
                 vec![false, false]
             );
         }
+    }
+
+    #[test]
+    fn sisim_datum_at_the_threshold_is_below_it() {
+        // D-071, SI1: GSLIB codes I = 1 iff z ≤ t. With z < t the datum at
+        // exactly t would be coded 0 and its node simulated as above.
+        let data = [s(0.0, 1.0)];
+        let g = line(1, 0.0, 1.0);
+        let m = exp_cov(3.0);
+        let ns = nodes(&g, &m, 12);
+        let searches = Searches {
+            data: DataConditioning::Search(&near()),
+            nodes: &ns,
+        };
+        assert_eq!(
+            sisim(&data, &g, 1.0, &m, searches, &mut rng(0)).unwrap(),
+            [true]
+        );
     }
 
     #[test]

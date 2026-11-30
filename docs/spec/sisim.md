@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
 Status: **specified** (grill session 2026-11-30, decisions D-068 to D-079,
-findings F-037 to F-039); step 1 done. GSLIB facts are in
+findings F-037 to F-039); steps 1 and 2 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -275,9 +275,27 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
        non-strict, each of the three tabulated fixes reverted, a strict
        categorical draw, no step midpoint, `cut(0)` as +∞).
    - Tests: SI12, SI13, SI15.
-2. **Configuration types and validation** (`Variable`, `IndicatorModels`,
-   `IndicatorKriging`, `Secondary`, `Tails`, policies). Tests: SI1, SI2.
-   The `z ≤ t` fix lands here with its regression test.
+2. **Configuration types and validation** (done: `simulation::indicator`:
+   `Variable` (continuous with `Tails`, categorical), `IndicatorModels`,
+   `IndicatorKriging` with `PriorMeans`, `Secondary` with `SoftData` and
+   `GriddedSecondary`/`Calibration`, `SisimPolicies` and `IndicatorConfig`,
+   which checks the parts against each other and offers `check_grid`,
+   `hard_indicators` and `soft_rows`. The `z ≤ t` fix in
+   `simulation::sisim`, with its regression test).
+   - Settled while implementing, within D-071 and D-074:
+     - point soft data's `B` must lie in [−1, 1], its theoretical range
+       (GSLIB's `sisim` does not check it; `sisim_gs` requires [0, 1],
+       kept for the calibration);
+     - prior means with soft or gridded data are refused: GSLIB has no
+       such program;
+     - under `CategoryMatch::GslibRounded`, Fortran's truncation maps
+       category −1 to 0, so with negative codes a datum can match two
+       categories, as in GSLIB (documented and tested).
+   - Evidence: 8 planted bugs, 8 caught (`z < t` in either place, `floor`
+     for Fortran's `int`, a loosened pdf tolerance, no Gaussian check,
+     `SoftAtHard::Drop` ignored, the last tie for the median threshold, the
+     calibration class boundary).
+   - Tests: SI1, SI2.
 3. **Covariance table** (per threshold, flat; node-search ranking by a
    given threshold). Tests: SI7. Shared with `sgsim` later.
 4. **Fused reference loop, hard data only** (continuous and categorical,

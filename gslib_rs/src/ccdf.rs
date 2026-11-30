@@ -602,6 +602,12 @@ impl Tails {
         Ok((t1, f1, tk, fk))
     }
 
+    /// Check a ccdf's thresholds against the bounds and the hyperbolic
+    /// tail, as every evaluation does.
+    pub(crate) fn check(&self, ccdf: Ccdf<'_>) -> Result<()> {
+        self.ends(ccdf).map(|_| ())
+    }
+
     fn table(&self) -> Result<(&[f64], &[f64])> {
         self.table
             .as_ref()
