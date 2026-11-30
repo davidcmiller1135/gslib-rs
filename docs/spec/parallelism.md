@@ -56,6 +56,12 @@ letting results depend on the number of threads or the hardware.
 - **GPU** (D-033): not now. It is an opt-in extension, pursued only with
   benchmark evidence after the parallel CPU paths exist.
 
+- **Within a realization** (D-069, `docs/spec/sisim.md`): sequential
+  indicator simulation is split into a value-free plan (neighbourhoods and
+  weights, planned in fixed chunks of path positions, in parallel) and a
+  sequential pass. Output is bit-identical to the fused loop for any
+  thread count. `sgsim` can adopt the same split later.
+
 ## Open questions
 
 - **Realization seeds:** how realization `k`'s seed derives from the master

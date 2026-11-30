@@ -30,11 +30,13 @@ and findings: `docs/spec/decisions.md`.
 
 **Specs still to write (grill sessions):** `.par` files and the
 compatibility mode (D5); then `declus` and `ik3d` (which also takes `kt3d`'s
-IK-type distribution, D-054).
+IK-type distribution, D-054). The `sisim` spec is written
+(`docs/spec/sisim.md`, D-068…D-077, F-037, F-038; covers `sisim_gs` and
+`sisim_lm`), not yet implemented.
 
 **Suggested next steps:** (A) the `.par` adapter and the compatibility
-mode (D5): `--gslib-compat` already gathers kt3d's legacy policies; (B) a `sisim` spec, to close M5's
-most visible gap; (C) a fixture with a wide dip tolerance, to confirm F-024.
+mode (D5): `--gslib-compat` already gathers kt3d's legacy policies; (B) implement `docs/spec/sisim.md`, starting with its step 1 (`beyond`
+and `ordrel`), to close M5's most visible gap; (C) a fixture with a wide dip tolerance, to confirm F-024.
 
 ## 2. GitHub and checks
 
@@ -117,7 +119,7 @@ Each item is **spec first**, except where noted.
 |---|---|---|
 | D1 | `declus` | cell-size scan, origin offsets; deterministic, fixture-friendly |
 | D2 | `nscore`/`backtr` completion | reference distribution, power/hyperbolic tails, writing the transformation table, despiking as a legacy policy, CLI subcommands |
-| D3 | `ik3d` and multi-threshold `sisim` | order-relation corrections, categorical data, soft data, Markov–Bayes |
+| D3 | `ik3d`; multi-threshold `sisim` | `sisim`, `sisim_gs`, `sisim_lm`: **spec done** (`docs/spec/sisim.md`, 10 steps). `ik3d` still spec first; it reuses `ordrel` and the indicator types |
 | D4 | `cokb3d` | ordinary/collocated cokriging; check of the linear model of coregionalisation |
 | D5 | `.par` adapter / GSLIB-compatibility mode | the one place that selects every legacy policy (D-020, D-021, D-023, `OnSingular`) |
 | D6 | the rest: `gam`, `varmap`, `trans`, `addcoord`, `draw`, `histsmth`/`scatsmth`, `bicalib`, `postik`/`postsim`, `anneal`, `lusim`, `gtsim`, `pfsim`, `ellipsim`, plotting programs | one at a time, each with its own fixtures |
