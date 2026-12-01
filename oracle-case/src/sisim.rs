@@ -258,6 +258,58 @@ impl Params {
         }
     }
 
+    /// `zmin zmax`, the three options and the tabulated-values file.
+    fn write_distribution(&self, par: &mut String) {
+        // Writing to a String cannot fail.
+        let mut line = |text: String| {
+            let _ = writeln!(par, "{text}");
+        };
+        let [low, high] = self.bounds;
+        line(format!(
+            "{low:?} {high:?}   \\minimum and maximum data value"
+        ));
+        for (t, what) in [
+            (self.lower, "lower tail"),
+            (self.middle, "middle"),
+            (self.upper, "upper tail"),
+        ] {
+            line(format!(
+                "{} {:?}   \\{what} option and parameter",
+                t.option, t.parameter
+            ));
+        }
+        line(format!(
+            "{}   \\file with tabulated values",
+            self.table.as_deref().unwrap_or("notable.dat")
+        ));
+        let [tv, tw] = self.table_columns;
+        line(format!("{tv} {tw}   \\columns for variable, weight"));
+    }
+
+    /// Each threshold's model: `nst c0`, then two lines per structure.
+    fn write_models(&self, par: &mut String) {
+        // Writing to a String cannot fail.
+        let mut line = |text: String| {
+            let _ = writeln!(par, "{text}");
+        };
+        for m in self.models_or_default() {
+            line(format!(
+                "{} {:?}   \\nst, nugget effect",
+                m.structures.len(),
+                m.nugget
+            ));
+            for st in &m.structures {
+                let [a1, a2, a3] = st.angles;
+                let [h1, h2, h3] = st.ranges;
+                line(format!(
+                    "{} {:?} {a1:?} {a2:?} {a3:?}   \\it,cc,ang1,ang2,ang3",
+                    st.kind, st.cc
+                ));
+                line(format!("{h1:?} {h2:?} {h3:?}   \\a_hmax, a_hmin, a_vert"));
+            }
+        }
+    }
+
     /// The GSLIB parameter file.
     #[must_use]
     pub fn to_par(&self) -> String {
@@ -312,26 +364,10 @@ impl Params {
         line("0   \\Markov-Bayes simulation (0=no,1=yes)".to_owned());
         line("0.5   \\calibration B(z) values".to_owned());
         line("-1.0e21 1.0e21   \\trimming limits".to_owned());
-        let [zmin, zmax] = self.bounds;
-        line(format!(
-            "{zmin:?} {zmax:?}   \\minimum and maximum data value"
-        ));
-        for (t, what) in [
-            (self.lower, "lower tail"),
-            (self.middle, "middle"),
-            (self.upper, "upper tail"),
-        ] {
-            line(format!(
-                "{} {:?}   \\{what} option and parameter",
-                t.option, t.parameter
-            ));
-        }
-        line(format!(
-            "{}   \\file with tabulated values",
-            self.table.as_deref().unwrap_or("notable.dat")
-        ));
-        let [tv, tw] = self.table_columns;
-        line(format!("{tv} {tw}   \\columns for variable, weight"));
+        // The bounds, tail options and tabulated values.
+        let mut tail = String::new();
+        self.write_distribution(&mut tail);
+        line(tail.trim_end().to_owned());
         line("0   \\debugging level: 0,1,2,3".to_owned());
         line("sisim.dbg   \\file for debugging output".to_owned());
         line(format!("{OUTPUT_FILE}   \\file for simulation output"));
@@ -359,27 +395,12 @@ impl Params {
         line("0   \\maximum per octant (0=not used)".to_owned());
         line(format!("{r:?} {r:?} {r:?}   \\maximum search radii"));
         line("0.0 0.0 0.0   \\angles for search ellipsoid".to_owned());
-        line(match self.median_ik {
-            Some(c) => format!("1 {c:?}   \\0=full IK, 1=median approx. (cutoff)"),
-            None => "0 0.0   \\0=full IK, 1=median approx. (cutoff)".to_owned(),
-        });
+        line(self.median_ik.map_or_else(
+            || "0 0.0   \\0=full IK, 1=median approx. (cutoff)".to_owned(),
+            |c| format!("1 {c:?}   \\0=full IK, 1=median approx. (cutoff)"),
+        ));
         line(format!("{}   \\0=SK, 1=OK", u8::from(self.ordinary)));
-        for m in self.models_or_default() {
-            line(format!(
-                "{} {:?}   \\nst, nugget effect",
-                m.structures.len(),
-                m.nugget
-            ));
-            for st in &m.structures {
-                let [a1, a2, a3] = st.angles;
-                let [h1, h2, h3] = st.ranges;
-                line(format!(
-                    "{} {:?} {a1:?} {a2:?} {a3:?}   \\it,cc,ang1,ang2,ang3",
-                    st.kind, st.cc
-                ));
-                line(format!("{h1:?} {h2:?} {h3:?}   \\a_hmax, a_hmin, a_vert"));
-            }
-        }
+        self.write_models(&mut par);
         par
     }
 }
@@ -391,7 +412,7 @@ mod tests {
     const PARAMS: &str = "thresholds = [1.0, 2.5]\nglobal = [0.3, 0.7]\ngrid_counts = [12, 10, 1]\ngrid_origin = [0.5, 0.5, 0.5]\ngrid_spacing = [1.0, 1.0, 1.0]\nrealizations = 2\nseed = 69069\nsearch_radius = 0.5";
 
     fn parse(text: &str) -> Result<Params, String> {
-        Params::from_table(&text.parse().unwrap())
+        Params::from_table(&text.parse().map_err(|e: toml::de::Error| e.to_string())?)
     }
 
     #[test]
