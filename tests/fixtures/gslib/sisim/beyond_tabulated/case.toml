@@ -1,0 +1,20 @@
+schema = 1
+program = "sisim"
+description = "Exact stream (D-076 A, SI22) with every tabulated option (lower, middle and upper option 3) on weighted.dat's values and weights. Thresholds lie inside the table, so GSLIB's out-of-bounds cut(0) is never read; the draws exercise the lower and upper defects of F-039 (D-078, D-079), reproduced by the legacy policies."
+inputs = ["weighted.dat"]
+
+[parameters]
+thresholds = [3.0, 6.0, 8.0]
+global = [0.3, 0.6, 0.8]
+grid_counts = [12, 10, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 3
+seed = 69069
+search_radius = 0.5
+bounds = [0.0, 12.0]
+lower = { option = 3 }
+middle = { option = 3 }
+upper = { option = 3 }
+table = "weighted.dat"
+table_columns = [4, 5]
