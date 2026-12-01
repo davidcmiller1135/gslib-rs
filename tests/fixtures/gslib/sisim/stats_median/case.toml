@@ -1,6 +1,6 @@
 schema = 1
 program = "sisim"
-description = "Statistical parity (D-076 B, SI23): 100 realizations on 16 x 16 nodes, conditioned on 12 data at node centres; per-realization proportions at or below each threshold, indicator semivariograms along x and y at lags 1-6, and order-relation violation rates (from the debugging file), compared with gslib-rs ensemble means within 5 standard errors; the data reproduced at their nodes. As stats_sk with median IK at cutoff 0 (the second threshold's model)."
+description = "Statistical parity (D-076 B, SI23): 100 realizations on 16 x 16 nodes, conditioned on 12 data at node centres (gaussian_on_grid) with the two-part search (sstrat = 1, which F-042's defect does not touch); per-realization proportions at or below each threshold, indicator semivariograms along x and y at lags 1-6, and order-relation violation rates (from the debugging file), compared with gslib-rs ensemble means within 5 standard errors; the data reproduced at their nodes. As stats_sk with median IK at cutoff 0 (the second threshold's model), on gaussian_on_grid with the two-part search."
 inputs = ["gaussian_on_grid.dat"]
 
 [parameters]
@@ -18,6 +18,7 @@ bounds = [-4.0, 4.0]
 data = "gaussian_on_grid.dat"
 coordinate_columns = [1, 2, 3]
 variable_column = 4
+assign_to_nodes = true
 median_ik = 0.0
 
 [[parameters.models]]

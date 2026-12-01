@@ -296,6 +296,23 @@ fn gaussian_on_grid(rng: &mut ChaCha8Rng) -> Rows {
     Rows { names: XYZV, rows }
 }
 
+/// As [`gaussian_on_grid`], with the rows in node order (y, then x). On a
+/// 16 x 16 grid GSLIB's super blocks are the cells (`setsupr`: `nxsup =
+/// min(nx, MAXSBX = 21)`), so the rows are already in super-block order and
+/// `sortem` leaves them in place: `sisim`'s data search then keeps each value
+/// with its coordinates despite F-042's defect.
+fn gaussian_on_grid_sorted(rng: &mut ChaCha8Rng) -> Rows {
+    let mut data = gaussian_on_grid(rng);
+    data.rows.sort_by(|a, b| {
+        let key = |r: &Vec<f64>| (r.get(1).copied(), r.first().copied());
+        let (ka, kb) = (key(a), key(b));
+        ka.0.partial_cmp(&kb.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal))
+    });
+    data
+}
+
 /// A 7 x 7 regular 2-D grid (spacing 1, origin 0, x fastest) with a normal
 /// V and a positive lognormal W.
 fn grid_2d(rng: &mut ChaCha8Rng) -> Rows {
@@ -396,7 +413,7 @@ fn secondary_grid(_: &mut ChaCha8Rng) -> Rows {
 }
 
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 17] = [
+pub(crate) const SUITES: [Suite; 18] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -486,6 +503,13 @@ pub(crate) const SUITES: [Suite; 17] = [
         seed: 13,
         note: "12 standard normal values at distinct node centres of a 16 x 16 grid (origin 0.5, spacing 1): conditioning data in normal-score units for sgsim statistical parity, reproduced exactly at their nodes.",
         build: gaussian_on_grid,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "gaussian_on_grid_sorted",
+        seed: 18,
+        note: "As gaussian_on_grid (12 standard normal values at distinct node centres of a 16 x 16 grid), with the rows in node order: already in GSLIB's super-block order, so sisim's data search keeps each value with its coordinates despite F-042's sorting defect.",
+        build: gaussian_on_grid_sorted,
         format: Format::Gslib,
     },
     Suite {
