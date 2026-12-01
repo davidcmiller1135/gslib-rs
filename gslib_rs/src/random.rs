@@ -13,7 +13,7 @@
 
 use std::convert::Infallible;
 
-use rand::{SeedableRng, TryRng};
+use rand::{Rng, RngExt, SeedableRng, TryRng};
 use rand_chacha::ChaCha8Rng;
 
 use crate::error::{Error, Result};
@@ -139,6 +139,13 @@ impl TryRng for Acorn {
         }
         Ok(())
     }
+}
+
+/// A source of uniforms in [0, 1) drawn from `rng` (e.g. a realization's
+/// [`Stream`]), in the form kernels that consume uniforms one at a time
+/// take (`simulation::IndicatorSimulation::realization`).
+pub fn uniforms<R: Rng + ?Sized>(rng: &mut R) -> impl FnMut() -> f64 + '_ {
+    move || rng.random::<f64>()
 }
 
 /// GSLIB `sgsim`'s random path (`SGSIM.FOR` lines 814–842; RN5): the order

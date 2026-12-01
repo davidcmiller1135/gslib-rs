@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
-Status: **specified** (grill session 2026-11-30, decisions D-068 to D-079,
-findings F-037 to F-040); steps 1–6 done. GSLIB facts are in
+Status: **specified** (grill session 2026-11-30, decisions D-068 to D-081,
+findings F-037 to F-043); steps 1–7 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -105,10 +105,8 @@ the `.par` adapter (D5), the exact-stream mode, `bicalib`.
 
 ## Open questions
 
-- **TODO(parity-verify):** `sisim_lm` calls `setsupr` with `nsec = 1`
-  where `sisim` uses 0 (F-038); what the extra array does to the data
-  search's order is unchecked. It blocks only the `sisim_lm` fixture's
-  data search under `sstrat = 0` (ROADMAP §6).
+- Resolved: `sisim_lm`'s `nsec = 1` (F-042: undefined behaviour); its
+  fixtures use `sstrat = 1` (D-081).
 - Deferred by D-068, not open: 3-D fixtures, the `.par` adapter, the
   exact-stream mode, `bicalib`.
 
@@ -238,8 +236,9 @@ within 5 combined standard errors (D-011, D-040).
   option (tabulated included) and a categorical case; middle-3 overwrite
   cases explained by reproducing GSLIB's arithmetic and counted.
 - **SI23 Statistical fixtures.** The nine cases of D-076: ensemble means
-  of proportions, indicator variograms (x, y, lags 1–6) and violation
-  rates within 5 SE of GSLIB's; data exact at their nodes in both.
+  of proportions, indicator variograms (x, y, lags 1–6) and order-relation
+  corrections (total size per node, F-043) within 5 SE of GSLIB's; data
+  exact at their nodes in both.
 - **SI24 Mutation checks.** Each comparison catches planted bugs; counts
   recorded in the finding.
 
@@ -392,15 +391,30 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
      regenerated: all 70 existing outputs are byte-identical (R3), only
      their provenance changed.
    - Tests: SI22.
-7. **Statistical fixtures, hard data** (continuous SK, OK, median IK,
-   categorical, multiple grid). Tests: SI23, SI24 for those cases.
-   Depends on 5.
+7. **Statistical fixtures, hard data** (done: five cases, 100
+   realizations on 16 × 16 nodes each; `harness/tests/sisim_stats.rs`).
+   - Cases: `stats_sk` (data search, on `gaussian_on_grid_sorted`, D-081),
+     `stats_ok`, `stats_median`, `stats_multiple_grid` (two-part search, on
+     `gaussian_on_grid`), `stats_categorical` (unconditional). The recipe
+     keeps `sisim.dbg` for GSLIB's order-relation report.
+   - Found on the way: GSLIB's data search scrambles values against
+     coordinates (F-042, D-081); GSLIB's correction count measures solver
+     rounding, so the correction size per node is compared instead (F-043).
+   - Evidence: 45 statistics per case (proportion, x and y indicator
+     variograms at lags 1–6, correction size per node, per threshold;
+     rates printed only), worst 1.96 SE; the data reproduced exactly at
+     their nodes in every realization of both. Planted kernel bugs: weights
+     10% low (67 mismatches), the wrong SK mean (90), held data not used as
+     nodes (63), only 4 nodes kept (18) caught; ignoring the multiple grid
+     is not visible statistically on 16 × 16 (the exact `multiple_grid`
+     fixture pins that path). The five cases run on scoped threads (24 s
+     in a debug build, 82 s sequentially).
+   - Tests: SI23, SI24 for these cases.
 8. **Point soft data and Markov–Bayes** (`sisim`). Tests: SI16–SI19 and
    their two statistical cases.
 9. **Gridded secondary (`sisim_gs`) and prior means (`sisim_lm`).** Tests:
-   SI20, SI21, their statistical cases. The `sisim_lm` case with
-   `sstrat = 0` is **blocked on parity-verify** (`nsec = 1`); use
-   `sstrat = 1` until checked.
+   SI20, SI21, their statistical cases, with `sstrat = 1` (D-081: GSLIB's
+   data search is broken in both variants, F-042).
 10. **CLI.** Tests: SI25, SI26. Depends on 8 and 9.
 
 Later, outside this spec: `sgsim` adopts the table and the plan (D-069,

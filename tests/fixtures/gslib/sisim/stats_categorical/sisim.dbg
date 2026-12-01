@@ -1,0 +1,1230 @@
+
+ Category  number  1 =   0.0000000000000000E+000
+           global prob value =   2.0000000000000001E-001
+           number of structures =   1
+           nugget effect        =   5.0000000000000003E-002
+           type of structure   1 =   1
+           aa parameter         =   6.0000000000000000E+000
+           cc parameter         =   2.0000000000000001E-001
+           ang1, ang2, ang3     =   0.0000000000000000E+000  0.0000000000000000E+000  0.0000000000000000E+000
+           anis1, anis2         =   1.0000000000000000E+000  1.0000000000000000E+000
+
+ Category  number  2 =   1.0000000000000000E+000
+           global prob value =   2.9999999999999999E-001
+           number of structures =   1
+           nugget effect        =   5.0000000000000003E-002
+           type of structure   1 =   1
+           aa parameter         =   9.0000000000000000E+000
+           cc parameter         =   2.0000000000000001E-001
+           ang1, ang2, ang3     =   0.0000000000000000E+000  0.0000000000000000E+000  0.0000000000000000E+000
+           anis1, anis2         =   1.0000000000000000E+000  1.0000000000000000E+000
+
+ Category  number  3 =   2.0000000000000000E+000
+           global prob value =   5.0000000000000000E-001
+           number of structures =   1
+           nugget effect        =   5.0000000000000003E-002
+           type of structure   1 =   2
+           aa parameter         =   7.0000000000000000E+000
+           cc parameter         =   2.0000000000000001E-001
+           ang1, ang2, ang3     =   0.0000000000000000E+000  0.0000000000000000E+000  0.0000000000000000E+000
+           anis1, anis2         =   1.0000000000000000E+000  1.0000000000000000E+000
+
+ Finished simulation  1
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.0859375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.2812500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.6328125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.3565684528115511E-002 maximum =   8.8727383947403982E-002
+     threshold 2 number =    255 average =   1.2210668348452915E-002 maximum =   1.5797104373981041E-001
+     threshold 3 number =    255 average =   1.2206557658492226E-002 maximum =   1.5467984153767711E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2660970178353551E-002
+
+ Finished simulation  2
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.4843750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   5.0781250000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   8.0078125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.4760879706107283E-003 maximum =   8.3223352884730817E-002
+     threshold 2 number =    255 average =   6.5260020101502907E-003 maximum =   2.8508062157052205E-002
+     threshold 3 number =    255 average =   1.9566346751798268E-002 maximum =   1.6897058151455824E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1856145577519763E-002
+
+ Finished simulation  3
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.4453125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.0703125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.4843750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   8.8963983270224714E-003 maximum =   9.8305331431465359E-002
+     threshold 2 number =    254 average =   1.0243205771045118E-002 maximum =   1.0525509496953056E-001
+     threshold 3 number =    254 average =   1.6788343069305302E-002 maximum =   1.1165569205895876E-001
+
+ total of   9.9218750000000000E+001% with average of   1.1975982389124298E-002
+
+ Finished simulation  4
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.2109375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.3750000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.4140625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   7.1702694717870347E-003 maximum =   6.3008329917090752E-002
+     threshold 2 number =    254 average =   1.3528875073306900E-002 maximum =   1.1616377032573788E-001
+     threshold 3 number =    254 average =   1.3954049608721481E-002 maximum =   1.1614106464045659E-001
+
+ total of   9.9218750000000000E+001% with average of   1.1551064717938472E-002
+
+ Finished simulation  5
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.1718750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.2578125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.5703125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.5007806868600613E-003 maximum =   7.9321650245747555E-002
+     threshold 2 number =    255 average =   1.4671121851185867E-002 maximum =   1.1417696358930851E-001
+     threshold 3 number =    255 average =   1.4574540660388897E-002 maximum =   1.7831545658183523E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2582147732811607E-002
+
+ Finished simulation  6
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.1093750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.2500000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.6406250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2178431674239853E-002 maximum =   8.2913326150541811E-002
+     threshold 2 number =    255 average =   9.6414375346717540E-003 maximum =   8.4665232932929047E-002
+     threshold 3 number =    255 average =   1.8223002591714374E-002 maximum =   1.1863407017769678E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3347623933541995E-002
+
+ Finished simulation  7
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.7890625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.7343750000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.9375000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2872379919982170E-002 maximum =   6.8123736501684573E-002
+     threshold 2 number =    255 average =   7.5321901875643679E-003 maximum =   3.7803438641266451E-002
+     threshold 3 number =    255 average =   1.8129120245731503E-002 maximum =   1.7753999174053847E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2844563451092679E-002
+
+ Finished simulation  8
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.0312500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.5937500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.3750000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   9.1894867119822476E-003 maximum =   6.1089165202182549E-002
+     threshold 2 number =    254 average =   1.2519921277794173E-002 maximum =   1.1681683504420581E-001
+     threshold 3 number =    254 average =   1.4058901217512066E-002 maximum =   2.2320360805690820E-001
+
+ total of   9.9218750000000000E+001% with average of   1.1922769735762829E-002
+
+ Finished simulation  9
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.5234375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.0078125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.4687500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   8.5231591574928267E-003 maximum =   6.1033850229021080E-002
+     threshold 2 number =    254 average =   1.3007755799584835E-002 maximum =   1.1900825981978247E-001
+     threshold 3 number =    254 average =   1.5045388990587872E-002 maximum =   1.8487112274889306E-001
+
+ total of   9.9218750000000000E+001% with average of   1.2192101315888512E-002
+
+ Finished simulation 10
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   9.7656250000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   5.8593750000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.1640625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.3283263671354510E-003 maximum =   1.0333607505438513E-001
+     threshold 2 number =    255 average =   2.2739148913664315E-002 maximum =   1.5551545459316707E-001
+     threshold 3 number =    255 average =   1.2440404441505456E-002 maximum =   1.1608482947833643E-001
+
+ total of   9.9609375000000000E+001% with average of   1.4502626574101739E-002
+
+ Finished simulation 11
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.6718750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.1640625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.1640625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.5309012232133896E-002 maximum =   8.8640181047771605E-002
+     threshold 2 number =    254 average =   1.5037575595387362E-002 maximum =   1.3297006970073399E-001
+     threshold 3 number =    254 average =   1.3135332693294583E-002 maximum =   1.3229717593619272E-001
+
+ total of   9.9218750000000000E+001% with average of   1.4493973506938615E-002
+
+ Finished simulation 12
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.5546875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.9921875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.4531250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.4743185554460471E-002 maximum =   1.0116722548651713E-001
+     threshold 2 number =    255 average =   7.8630371553522899E-003 maximum =   5.0092251266066368E-002
+     threshold 3 number =    255 average =   1.5097195430815634E-002 maximum =   1.4769810458036048E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2567806046876131E-002
+
+ Finished simulation 13
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   9.3750000000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.3046875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.7578125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.0335596623848431E-003 maximum =   4.3486466547667302E-002
+     threshold 2 number =    255 average =   1.1460629699340304E-002 maximum =   1.7317936629210440E-001
+     threshold 3 number =    255 average =   1.7347538804892992E-002 maximum =   1.3283040897430143E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1947242722206047E-002
+
+ Finished simulation 14
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.2656250000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.6015625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.1328125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.3874135045963610E-003 maximum =   6.0264811566097573E-002
+     threshold 2 number =    255 average =   8.5958392234416637E-003 maximum =   8.6156151031588024E-002
+     threshold 3 number =    255 average =   1.5847089181870923E-002 maximum =   1.0957407055303658E-001
+
+ total of   9.9609375000000000E+001% with average of   1.0943447303302982E-002
+
+ Finished simulation 15
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.3828125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   5.0781250000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.1093750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.1213649290667089E-002 maximum =   1.0216366108162167E-001
+     threshold 2 number =    254 average =   7.9942950308152603E-003 maximum =   3.9314394473644119E-002
+     threshold 3 number =    254 average =   1.9842281473176716E-002 maximum =   1.5952550690232570E-001
+
+ total of   9.9218750000000000E+001% with average of   1.3016741931553021E-002
+
+ Finished simulation 16
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.0156250000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   5.0390625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.9453125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.2612665241288616E-003 maximum =   5.5120632889492094E-002
+     threshold 2 number =    255 average =   1.9352405643587679E-002 maximum =   1.7405921041208827E-001
+     threshold 3 number =    255 average =   1.2761484316427367E-002 maximum =   1.5248270332012814E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3458385494714635E-002
+
+ Finished simulation 17
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.7968750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.6171875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.5859375000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.0221225094688426E-003 maximum =   8.1696556718591884E-002
+     threshold 2 number =    255 average =   1.3258869733693505E-002 maximum =   1.3146135478181098E-001
+     threshold 3 number =    255 average =   1.4019925174772154E-002 maximum =   1.1980040149919835E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2100305805978167E-002
+
+ Finished simulation 18
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.0546875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.4765625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.4687500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.7474459816756639E-003 maximum =   6.0459268435796909E-002
+     threshold 2 number =    255 average =   1.2179508610202686E-002 maximum =   1.2329958491738668E-001
+     threshold 3 number =    255 average =   1.4300728097459232E-002 maximum =   1.0437114755389731E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1409227563112528E-002
+
+ Finished simulation 19
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.9531250000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.5781250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.4687500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.8135810081026592E-003 maximum =   9.6685995772472000E-002
+     threshold 2 number =    255 average =   1.2608740782671364E-002 maximum =   1.4169852621830836E-001
+     threshold 3 number =    255 average =   1.5781056765980864E-002 maximum =   1.5135597608481233E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2734459518918296E-002
+
+ Finished simulation 20
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.3437500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.3359375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.3203125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2965939263728143E-002 maximum =   9.1317486908869386E-002
+     threshold 2 number =    255 average =   1.8207041520689773E-002 maximum =   1.6543760262502827E-001
+     threshold 3 number =    255 average =   1.2837063784314562E-002 maximum =   1.4538130125987292E-001
+
+ total of   9.9609375000000000E+001% with average of   1.4670014856244161E-002
+
+ Finished simulation 21
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.3828125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.2109375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.4062500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0377997654440205E-002 maximum =   7.6871014098348664E-002
+     threshold 2 number =    255 average =   8.8619124273523666E-003 maximum =   8.1612706049824624E-002
+     threshold 3 number =    255 average =   1.8036916450132234E-002 maximum =   1.6576355120680952E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2425608843974935E-002
+
+ Finished simulation 22
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.7968750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.6328125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.5703125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.0989466304802102E-002 maximum =   8.0588550213009036E-002
+     threshold 2 number =    254 average =   1.2890837804004969E-002 maximum =   1.3353790881659899E-001
+     threshold 3 number =    254 average =   1.6068990905847784E-002 maximum =   1.2530658550102725E-001
+
+ total of   9.9218750000000000E+001% with average of   1.3316431671551620E-002
+
+ Finished simulation 23
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.1718750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.5625000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.2656250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.9133260000786776E-003 maximum =   1.1800216223959348E-001
+     threshold 2 number =    255 average =   1.0237722105533104E-002 maximum =   1.1895305527025390E-001
+     threshold 3 number =    255 average =   1.9364882287845837E-002 maximum =   1.4168920499721127E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2838643464485874E-002
+
+ Finished simulation 24
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   8.9843750000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.1250000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.9765625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   8.4588115663979321E-003 maximum =   6.1131218968641043E-002
+     threshold 2 number =    254 average =   1.4359306257129034E-002 maximum =   1.0654454281146419E-001
+     threshold 3 number =    254 average =   1.7954243538072238E-002 maximum =   1.5505115320366769E-001
+
+ total of   9.9218750000000000E+001% with average of   1.3590787120533068E-002
+
+ Finished simulation 25
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.0312500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.2265625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.7421875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.2017497429100151E-003 maximum =   8.2572443023421982E-002
+     threshold 2 number =    255 average =   1.0610478034925838E-002 maximum =   7.0962492431481339E-002
+     threshold 3 number =    255 average =   1.6096282742056690E-002 maximum =   1.3459943603963020E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1969503506630848E-002
+
+ Finished simulation 26
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.7578125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.1250000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.1171875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.9514867985106264E-003 maximum =   6.3662823638479610E-002
+     threshold 2 number =    255 average =   1.0630373579756276E-002 maximum =   1.2323879503230339E-001
+     threshold 3 number =    255 average =   1.3667764468276264E-002 maximum =   1.1923870318749630E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1416541615514390E-002
+
+ Finished simulation 27
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.0078125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.5390625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.4531250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2181200297612304E-002 maximum =   8.6143129519538286E-002
+     threshold 2 number =    255 average =   1.1612468211741217E-002 maximum =   1.4648484936715156E-001
+     threshold 3 number =    255 average =   1.4203317216306754E-002 maximum =   9.2342580599595991E-002
+
+ total of   9.9609375000000000E+001% with average of   1.2665661908553423E-002
+
+ Finished simulation 28
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.1250000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   9.3750000000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.9375000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.7883279814721703E-003 maximum =   8.1827797725627094E-002
+     threshold 2 number =    255 average =   7.2033329487861996E-003 maximum =   6.6002189395703348E-002
+     threshold 3 number =    255 average =   1.5417910182842595E-002 maximum =   1.6513533718517603E-001
+
+ total of   9.9609375000000000E+001% with average of   1.0803190371033654E-002
+
+ Finished simulation 29
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.3203125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.7734375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.9062500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2400512387954284E-002 maximum =   9.9341864936093691E-002
+     threshold 2 number =    255 average =   1.0712582730137057E-002 maximum =   1.8571323989521082E-001
+     threshold 3 number =    255 average =   1.5291494121171229E-002 maximum =   2.1713254560415096E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2801529746420856E-002
+
+ Finished simulation 30
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   5.3515625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.2500000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.3984375000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   2.1155329804258556E-002 maximum =   9.6855336756353272E-002
+     threshold 2 number =    255 average =   9.4091788903861145E-003 maximum =   6.6664049977605666E-002
+     threshold 3 number =    255 average =   1.3840853641483800E-002 maximum =   1.1865360084156984E-001
+
+ total of   9.9609375000000000E+001% with average of   1.4801787445376156E-002
+
+ Finished simulation 31
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   9.7656250000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.2031250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.8203125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   8.8689445941545677E-003 maximum =   8.0935890606666949E-002
+     threshold 2 number =    254 average =   1.2079784231587161E-002 maximum =   1.1690004423534028E-001
+     threshold 3 number =    254 average =   1.6341717793554117E-002 maximum =   9.0739845281038178E-002
+
+ total of   9.9218750000000000E+001% with average of   1.2430148873098616E-002
+
+ Finished simulation 32
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.3046875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.2812500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.4140625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.0507444189121045E-002 maximum =   1.2964699876228847E-001
+     threshold 2 number =    254 average =   1.4450205418523862E-002 maximum =   1.4189329012635954E-001
+     threshold 3 number =    254 average =   1.5086469979004861E-002 maximum =   1.2971941932328346E-001
+
+ total of   9.9218750000000000E+001% with average of   1.3348039862216591E-002
+
+ Finished simulation 33
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.1718750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.1484375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.6796875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.2780906156304790E-003 maximum =   5.7864788311019710E-002
+     threshold 2 number =    255 average =   1.3620084455840510E-002 maximum =   1.5089340559306419E-001
+     threshold 3 number =    255 average =   1.6357857807988249E-002 maximum =   1.0057594393288449E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2418677626486413E-002
+
+ Finished simulation 34
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.0546875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.7187500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.2265625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.5321517644779497E-003 maximum =   4.8819944106164914E-002
+     threshold 2 number =    255 average =   1.0627759516836505E-002 maximum =   9.4381551953206522E-002
+     threshold 3 number =    255 average =   1.6913660987763163E-002 maximum =   1.2462549901572983E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2024524089692538E-002
+
+ Finished simulation 35
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.7343750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.5781250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.6875000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.1353070101706919E-002 maximum =   1.0575749244102695E-001
+     threshold 2 number =    255 average =   1.1245516670925807E-002 maximum =   1.0622554548001606E-001
+     threshold 3 number =    255 average =   1.5931254241047296E-002 maximum =   1.2408589108045043E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2843280337893340E-002
+
+ Finished simulation 36
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.5000000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   0.0000000000000000E+000
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.5000000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0059001542858248E-002 maximum =   1.4836573309618625E-001
+     threshold 2 number =    255 average =   7.3125023056890941E-003 maximum =   2.5016957017714690E-002
+     threshold 3 number =    255 average =   1.7224703611281107E-002 maximum =   1.2961045959005757E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1532069153276149E-002
+
+ Finished simulation 37
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.4765625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.7734375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.7500000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.3484644319695430E-002 maximum =   1.1483025921324430E-001
+     threshold 2 number =    255 average =   1.0361462551218491E-002 maximum =   8.0990973021329515E-002
+     threshold 3 number =    255 average =   1.6129117051512903E-002 maximum =   2.8723268884739572E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3325074640808942E-002
+
+ Finished simulation 38
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.3437500000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.7734375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.9921875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   6.6995599848225810E-003 maximum =   1.0245445541384091E-001
+     threshold 2 number =    255 average =   1.1755386392506074E-002 maximum =   1.2067888845685526E-001
+     threshold 3 number =    255 average =   1.5793057156663116E-002 maximum =   1.1640500964127698E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1416001177997256E-002
+
+ Finished simulation 39
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.2109375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.3046875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.4843750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.1567243147349540E-003 maximum =   9.8820329664222717E-002
+     threshold 2 number =    255 average =   1.0033728231631652E-002 maximum =   7.9438364412170170E-002
+     threshold 3 number =    255 average =   1.6234087013291890E-002 maximum =   1.3873299524338290E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1474846519886166E-002
+
+ Finished simulation 40
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.3203125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.4609375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.2187500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.3346699740761121E-002 maximum =   8.4112697574860174E-002
+     threshold 2 number =    255 average =   1.2147841583709627E-002 maximum =   1.5286208955182357E-001
+     threshold 3 number =    255 average =   1.2478674022001835E-002 maximum =   1.2945557235955363E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2657738448824193E-002
+
+ Finished simulation 41
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   5.9765625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   5.0781250000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.5156250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.9026715299175982E-002 maximum =   1.0361233217369870E-001
+     threshold 2 number =    255 average =   8.2073715664991512E-003 maximum =   3.3830297228810237E-002
+     threshold 3 number =    255 average =   1.7473461401292984E-002 maximum =   2.2114538311087595E-001
+
+ total of   9.9609375000000000E+001% with average of   1.4902516088989372E-002
+
+ Finished simulation 42
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.2656250000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   5.6250000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   2.1093750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0709790317800363E-002 maximum =   7.2082161241714959E-002
+     threshold 2 number =    255 average =   2.0285527764702604E-002 maximum =   1.2370001184968671E-001
+     threshold 3 number =    255 average =   9.2989023387994359E-003 maximum =   1.2883798518131329E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3431406807100801E-002
+
+ Finished simulation 43
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.4765625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.1328125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.3906250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.2959571276904237E-002 maximum =   8.7460572894197064E-002
+     threshold 2 number =    254 average =   9.7873384924223334E-003 maximum =   2.1321985303663415E-001
+     threshold 3 number =    254 average =   1.5551424293664797E-002 maximum =   1.4497092825820490E-001
+
+ total of   9.9218750000000000E+001% with average of   1.2766111354330457E-002
+
+ Finished simulation 44
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.8906250000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.0312500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.0781250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.0902679934679011E-002 maximum =   8.7218540783772780E-002
+     threshold 2 number =    254 average =   8.2239698272798274E-003 maximum =   7.3152178385376687E-002
+     threshold 3 number =    254 average =   1.4618645515563095E-002 maximum =   1.3509531403437758E-001
+
+ total of   9.9218750000000000E+001% with average of   1.1248431759173979E-002
+
+ Finished simulation 45
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.9140625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.6953125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.3906250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.0240926379272128E-002 maximum =   8.0628895749338403E-002
+     threshold 2 number =    254 average =   1.3927915015400380E-002 maximum =   1.3973191198377577E-001
+     threshold 3 number =    254 average =   1.5032105833465566E-002 maximum =   1.4905916715218315E-001
+
+ total of   9.9218750000000000E+001% with average of   1.3066982409379358E-002
+
+ Finished simulation 46
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.6015625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.8281250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.5703125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.3116093736974777E-003 maximum =   5.9423839042143323E-002
+     threshold 2 number =    255 average =   1.6541786587855604E-002 maximum =   1.3971378399200507E-001
+     threshold 3 number =    255 average =   1.4314397339695226E-002 maximum =   1.6730961068051520E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3389264433749435E-002
+
+ Finished simulation 47
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.9531250000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.0546875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.9921875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.6640449579461071E-003 maximum =   7.2429688149080559E-002
+     threshold 2 number =    255 average =   1.0565500078556169E-002 maximum =   1.6285429321534162E-001
+     threshold 3 number =    255 average =   1.8118042438199384E-002 maximum =   1.5144273733803593E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2449195824900554E-002
+
+ Finished simulation 48
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.6015625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.1093750000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.2890625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.0435572173375547E-002 maximum =   7.4364142749025253E-002
+     threshold 2 number =    254 average =   1.1264008483462928E-002 maximum =   1.2849917640876851E-001
+     threshold 3 number =    254 average =   1.4909566129644222E-002 maximum =   1.2035417944698112E-001
+
+ total of   9.9218750000000000E+001% with average of   1.2203048928827566E-002
+
+ Finished simulation 49
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.0859375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.4218750000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.4921875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.4106729788967598E-002 maximum =   8.6075434981884857E-002
+     threshold 2 number =    254 average =   9.7522697759774481E-003 maximum =   1.3725097296369948E-001
+     threshold 3 number =    254 average =   1.4843836610373296E-002 maximum =   2.9911487367387379E-001
+
+ total of   9.9218750000000000E+001% with average of   1.2900945391772781E-002
+
+ Finished simulation 50
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   8.5937500000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.9531250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.1875000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.6957308157828089E-003 maximum =   7.5538202195828852E-002
+     threshold 2 number =    255 average =   9.7717654746223084E-003 maximum =   1.9000567379928857E-001
+     threshold 3 number =    255 average =   1.6586297934904768E-002 maximum =   1.0564199511220440E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1351264741769963E-002
+
+ Finished simulation 51
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.1093750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.7578125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.1328125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   9.5375215057298783E-003 maximum =   7.3127568824390310E-002
+     threshold 2 number =    254 average =   1.0081733060945527E-002 maximum =   9.3359999412633066E-002
+     threshold 3 number =    254 average =   1.6260822719854906E-002 maximum =   1.2632655821469985E-001
+
+ total of   9.9218750000000000E+001% with average of   1.1960025762176772E-002
+
+ Finished simulation 52
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.0703125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.1250000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.8046875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.1121967462150970E-002 maximum =   1.1362166877319524E-001
+     threshold 2 number =    255 average =   1.2442167935469796E-002 maximum =   1.2356238178561629E-001
+     threshold 3 number =    255 average =   1.5111576797903259E-002 maximum =   1.1417489081539589E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2891904065174674E-002
+
+ Finished simulation 53
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.8125000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.3437500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.8437500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.1385638217309105E-002 maximum =   7.4696914253649438E-002
+     threshold 2 number =    255 average =   8.3783178979852813E-003 maximum =   7.3145986806235297E-002
+     threshold 3 number =    255 average =   1.3407351358338001E-002 maximum =   1.3342181988211077E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1057102491210797E-002
+
+ Finished simulation 54
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.5156250000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.0078125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.4765625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.5921143868815660E-002 maximum =   9.5263010928093528E-002
+     threshold 2 number =    255 average =   1.2182715953160950E-002 maximum =   1.6257641877716622E-001
+     threshold 3 number =    255 average =   1.2248998264746135E-002 maximum =   1.1634802979086645E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3450952695574248E-002
+
+ Finished simulation 55
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.3437500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.5546875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.1015625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2314362622035151E-002 maximum =   7.8911535478451089E-002
+     threshold 2 number =    255 average =   1.3565586896518185E-002 maximum =   1.6166871610979161E-001
+     threshold 3 number =    255 average =   1.5689974401263723E-002 maximum =   1.9335166577433616E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3856641306605685E-002
+
+ Finished simulation 56
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.0468750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.8359375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.1171875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2551841744332813E-002 maximum =   1.0223160481870786E-001
+     threshold 2 number =    255 average =   9.2565111203064369E-003 maximum =   9.6616012610812652E-002
+     threshold 3 number =    255 average =   1.3866638841402955E-002 maximum =   1.1615878987165307E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1891663902014070E-002
+
+ Finished simulation 57
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   5.8593750000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.4609375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.9531250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   7.8420131902332060E-003 maximum =   5.8182175172787141E-002
+     threshold 2 number =    254 average =   1.6423514769939210E-002 maximum =   2.0630127623616412E-001
+     threshold 3 number =    254 average =   1.5581072158824958E-002 maximum =   9.8079395168250927E-002
+
+ total of   9.9218750000000000E+001% with average of   1.3282200039665791E-002
+
+ Finished simulation 58
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.9921875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   8.2031250000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.1875000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.0621730862455119E-002 maximum =   7.4068600914507954E-002
+     threshold 2 number =    254 average =   7.8655589747420769E-003 maximum =   3.5303644825999347E-002
+     threshold 3 number =    254 average =   1.9408082295250595E-002 maximum =   1.3247020501538909E-001
+
+ total of   9.9218750000000000E+001% with average of   1.2631790710815933E-002
+
+ Finished simulation 59
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   7.4218750000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   5.8593750000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.3984375000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.1323766266998138E-003 maximum =   1.0711448410406843E-001
+     threshold 2 number =    255 average =   2.3406559967199654E-002 maximum =   1.7004702730080967E-001
+     threshold 3 number =    255 average =   1.2761842789868666E-002 maximum =   1.2313279679985545E-001
+
+ total of   9.9609375000000000E+001% with average of   1.4766926461256045E-002
+
+ Finished simulation 60
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.4609375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   6.1328125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   1.4062500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.1014413501261901E-002 maximum =   6.8032552501657850E-002
+     threshold 2 number =    254 average =   2.4551707130929877E-002 maximum =   1.4309112180011729E-001
+     threshold 3 number =    254 average =   7.9801853653485907E-003 maximum =   5.1270408883702018E-002
+
+ total of   9.9218750000000000E+001% with average of   1.4515435332513456E-002
+
+ Finished simulation 61
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.5625000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.3437500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.0937500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.0777264207901418E-003 maximum =   7.8043871764217829E-002
+     threshold 2 number =    255 average =   1.1988622373901071E-002 maximum =   1.8758955423660850E-001
+     threshold 3 number =    255 average =   1.6219051473607232E-002 maximum =   9.8903757034333184E-002
+
+ total of   9.9609375000000000E+001% with average of   1.2428466756099482E-002
+
+ Finished simulation 62
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.8359375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.7343750000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.4296875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0471246348037838E-002 maximum =   7.4746373641300656E-002
+     threshold 2 number =    255 average =   1.1591820972423075E-002 maximum =   1.4359163941648323E-001
+     threshold 3 number =    255 average =   1.4541163766963001E-002 maximum =   1.2669699481163432E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2201410362474636E-002
+
+ Finished simulation 63
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.6796875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.4843750000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.8359375000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0703213477277687E-002 maximum =   7.2585820235868903E-002
+     threshold 2 number =    255 average =   1.0677118760290278E-002 maximum =   1.1627117676399557E-001
+     threshold 3 number =    255 average =   1.8654482179375452E-002 maximum =   1.5548066760468393E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3344938138981140E-002
+
+ Finished simulation 64
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   9.3750000000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.9687500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.0937500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.6354712077660652E-003 maximum =   6.2174056521631146E-002
+     threshold 2 number =    255 average =   1.3249268736455310E-002 maximum =   1.2836665263637892E-001
+     threshold 3 number =    255 average =   1.5360062119236411E-002 maximum =   8.3969983350882127E-002
+
+ total of   9.9609375000000000E+001% with average of   1.2081600687819263E-002
+
+ Finished simulation 65
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.3671875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.7265625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.9062500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   9.6567790359652975E-003 maximum =   7.0413062177278107E-002
+     threshold 2 number =    254 average =   1.7127175345786550E-002 maximum =   2.0321036132512160E-001
+     threshold 3 number =    254 average =   1.4870817673513859E-002 maximum =   1.0429887044120334E-001
+
+ total of   9.9218750000000000E+001% with average of   1.3884924018421901E-002
+
+ Finished simulation 66
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.7187500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.9140625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.3671875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   8.8696490398896266E-003 maximum =   5.8811254570715232E-002
+     threshold 2 number =    254 average =   8.6966031859585652E-003 maximum =   9.4337669387324352E-002
+     threshold 3 number =    254 average =   1.7969702531325245E-002 maximum =   1.5842161967511437E-001
+
+ total of   9.9218750000000000E+001% with average of   1.1845318252391147E-002
+
+ Finished simulation 67
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.4218750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.7578125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.8203125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0711669495285098E-002 maximum =   8.1222018252208539E-002
+     threshold 2 number =    255 average =   1.0344015449270346E-002 maximum =   9.6231701028987038E-002
+     threshold 3 number =    255 average =   1.7496797715664744E-002 maximum =   1.5129257090753778E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2850827553406731E-002
+
+ Finished simulation 68
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.2500000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.2031250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.5468750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.8899971932115511E-003 maximum =   9.0505940499367998E-002
+     threshold 2 number =    255 average =   1.0971135986501145E-002 maximum =   1.9112219712174705E-001
+     threshold 3 number =    255 average =   1.7229690571045442E-002 maximum =   1.3395344616082705E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2363607916919381E-002
+
+ Finished simulation 69
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.0468750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.8515625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.1015625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2016884887557488E-002 maximum =   6.1240324922310116E-002
+     threshold 2 number =    255 average =   1.1129970433267954E-002 maximum =   1.3503861284542962E-001
+     threshold 3 number =    255 average =   1.2189809972081378E-002 maximum =   1.3248854736652127E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1778888430968939E-002
+
+ Finished simulation 70
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.4843750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.1484375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.3671875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.1221583224470560E-003 maximum =   8.3523347666090902E-002
+     threshold 2 number =    255 average =   1.1278171928289395E-002 maximum =   1.4433363601441807E-001
+     threshold 3 number =    255 average =   1.6072641007439541E-002 maximum =   1.0072323504049729E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1490990419391996E-002
+
+ Finished simulation 71
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.9921875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   7.8125000000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.2265625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.3691078983098681E-003 maximum =   6.4055626221275586E-002
+     threshold 2 number =    255 average =   8.3538159635025734E-003 maximum =   8.3179440088153145E-002
+     threshold 3 number =    255 average =   1.6828191635216511E-002 maximum =   1.4437628515338274E-001
+
+ total of   9.9609375000000000E+001% with average of   1.0850371832342984E-002
+
+ Finished simulation 72
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.9140625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   7.8125000000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.3046875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.7156800814310156E-003 maximum =   1.2624935125355385E-001
+     threshold 2 number =    255 average =   8.7391398000315167E-003 maximum =   1.0671820135448873E-001
+     threshold 3 number =    255 average =   1.8303016584450420E-002 maximum =   1.1560100094171610E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2252612155304316E-002
+
+ Finished simulation 73
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.1250000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.6406250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.2343750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.2155073847306096E-002 maximum =   1.1656030958953645E-001
+     threshold 2 number =    255 average =   6.9901964669652960E-003 maximum =   5.8176249649028122E-002
+     threshold 3 number =    255 average =   1.6781497842818842E-002 maximum =   1.7133373253565753E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1975589385696745E-002
+
+ Finished simulation 74
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.4062500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.8515625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.7421875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.0220196415060983E-003 maximum =   7.3633302473167128E-002
+     threshold 2 number =    255 average =   1.2715151660970699E-002 maximum =   1.3333020074271706E-001
+     threshold 3 number =    255 average =   1.6838938634942166E-002 maximum =   1.9228856160392627E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2525369979139655E-002
+
+ Finished simulation 75
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.3203125000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.3593750000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.3203125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.4104000374214833E-002 maximum =   1.1214855323919615E-001
+     threshold 2 number =    255 average =   1.3312183191211694E-002 maximum =   1.3787134339410367E-001
+     threshold 3 number =    255 average =   9.6195225613526763E-003 maximum =   1.3735572797637974E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2345235375593068E-002
+
+ Finished simulation 76
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.0546875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.6328125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.3125000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.4752961439403546E-003 maximum =   6.8877278699730593E-002
+     threshold 2 number =    255 average =   1.5024718812846430E-002 maximum =   1.1804111306786458E-001
+     threshold 3 number =    255 average =   1.4506700736019671E-002 maximum =   1.6299020890872384E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2335571897602152E-002
+
+ Finished simulation 77
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.0312500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.7500000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.2187500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0906819484899802E-002 maximum =   6.8855680690777965E-002
+     threshold 2 number =    255 average =   1.3385040122649005E-002 maximum =   1.5323156390342807E-001
+     threshold 3 number =    255 average =   1.5579509935009063E-002 maximum =   1.1355357705737690E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3290456514185957E-002
+
+ Finished simulation 78
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   4.1796875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   8.5937500000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.9609375000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.4270364693691301E-002 maximum =   1.5446018993898258E-001
+     threshold 2 number =    255 average =   6.6722241988865930E-003 maximum =   5.2681499720870550E-002
+     threshold 3 number =    255 average =   1.7235060372530260E-002 maximum =   1.6188879272903500E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2725883088369383E-002
+
+ Finished simulation 79
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.7343750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.1406250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.1250000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.3645444764439499E-002 maximum =   8.3642586783091111E-002
+     threshold 2 number =    254 average =   1.5472384476631948E-002 maximum =   2.4317808901653759E-001
+     threshold 3 number =    254 average =   1.3016450609501603E-002 maximum =   1.3141902259580251E-001
+
+ total of   9.9218750000000000E+001% with average of   1.4044759950191017E-002
+
+ Finished simulation 80
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   5.4687500000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.3203125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.1328125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.1753665655136393E-003 maximum =   6.5481226661445624E-002
+     threshold 2 number =    255 average =   1.1992056428084236E-002 maximum =   1.5627915158982564E-001
+     threshold 3 number =    255 average =   1.4480800280498713E-002 maximum =   1.7714243111845396E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1216074424698862E-002
+
+ Finished simulation 81
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.0312500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.5703125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.3984375000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.1244028313724038E-002 maximum =   7.6109138750051430E-002
+     threshold 2 number =    255 average =   1.5942094965302720E-002 maximum =   1.2281283397824683E-001
+     threshold 3 number =    255 average =   1.2263260328789265E-002 maximum =   2.5715206209520414E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3149794535938673E-002
+
+ Finished simulation 82
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.1484375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.6953125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.1562500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   8.4932207994773742E-003 maximum =   6.4109682628466003E-002
+     threshold 2 number =    255 average =   1.0226641730764824E-002 maximum =   1.0157781953263012E-001
+     threshold 3 number =    255 average =   1.4475627965164188E-002 maximum =   1.2219499118828747E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1065163498468793E-002
+
+ Finished simulation 83
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.1640625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.0703125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.7656250000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.2960815663749051E-002 maximum =   8.6378183775301154E-002
+     threshold 2 number =    254 average =   1.0196684139953515E-002 maximum =   9.3600309618877775E-002
+     threshold 3 number =    254 average =   1.5484066883792325E-002 maximum =   1.7947651083473615E-001
+
+ total of   9.9218750000000000E+001% with average of   1.2880522229164965E-002
+
+ Finished simulation 84
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.2265625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.2890625000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.4843750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0086289986909091E-002 maximum =   1.3290783600629494E-001
+     threshold 2 number =    255 average =   8.6292297627718218E-003 maximum =   1.1375116682592079E-001
+     threshold 3 number =    255 average =   1.8614455274256703E-002 maximum =   1.5753734465833280E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2443325007979204E-002
+
+ Finished simulation 85
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.9921875000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.3750000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   3.6328125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.0265099730767774E-002 maximum =   8.1439381381765763E-002
+     threshold 2 number =    254 average =   1.6030132038145108E-002 maximum =   1.5645384561778586E-001
+     threshold 3 number =    254 average =   1.1111394838667178E-002 maximum =   9.0793512798236775E-002
+
+ total of   9.9218750000000000E+001% with average of   1.2468875535860020E-002
+
+ Finished simulation 86
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   7.8125000000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.0234375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.1953125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    253 average =   7.1353692335414604E-003 maximum =   4.4226062214152706E-002
+     threshold 2 number =    253 average =   1.4820553974614540E-002 maximum =   1.6713971076875933E-001
+     threshold 3 number =    253 average =   1.4290335377892784E-002 maximum =   1.1818812141892499E-001
+
+ total of   9.8828125000000000E+001% with average of   1.2082086195349596E-002
+
+ Finished simulation 87
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.5000000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.6953125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.8046875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0300172324603772E-002 maximum =   9.1701947394413175E-002
+     threshold 2 number =    255 average =   1.0704041643723685E-002 maximum =   7.4440214255781068E-002
+     threshold 3 number =    255 average =   1.2350786519251727E-002 maximum =   1.1114143029877432E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1118333495859728E-002
+
+ Finished simulation 88
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   8.2031250000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.1406250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.0390625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   8.5779076543560442E-003 maximum =   9.6178094280921500E-002
+     threshold 2 number =    254 average =   1.6063497976799863E-002 maximum =   1.2420494076083066E-001
+     threshold 3 number =    254 average =   1.4201284130494039E-002 maximum =   9.2833391120094033E-002
+
+ total of   9.9218750000000000E+001% with average of   1.2947563253883316E-002
+
+ Finished simulation 89
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.4375000000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.3437500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.2187500000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.3702914206912553E-002 maximum =   7.2525898620217633E-002
+     threshold 2 number =    255 average =   9.1791468568333482E-003 maximum =   6.4487957955363773E-002
+     threshold 3 number =    255 average =   1.3182978761951101E-002 maximum =   1.2901037225362233E-001
+
+ total of   9.9609375000000000E+001% with average of   1.2021679941899002E-002
+
+ Finished simulation 90
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.5234375000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.2500000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   7.2265625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   9.4055952750104789E-003 maximum =   1.0516087289752679E-001
+     threshold 2 number =    255 average =   8.8183445908029522E-003 maximum =   6.3386293833784912E-002
+     threshold 3 number =    255 average =   1.7233533440841328E-002 maximum =   1.8853550454649304E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1819157768884921E-002
+
+ Finished simulation 91
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   3.1640625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   1.0156250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.8203125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.1045043450285905E-002 maximum =   7.1319854325450183E-002
+     threshold 2 number =    255 average =   8.7665217830495620E-003 maximum =   7.0801295884473592E-002
+     threshold 3 number =    255 average =   1.5666579793636410E-002 maximum =   1.0449536325162267E-001
+
+ total of   9.9609375000000000E+001% with average of   1.1826048342323958E-002
+
+ Finished simulation 92
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.4218750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.0312500000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.5468750000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   1.2139310135981176E-002 maximum =   1.0943660384621556E-001
+     threshold 2 number =    254 average =   1.0463067632251050E-002 maximum =   9.3308433641808297E-002
+     threshold 3 number =    254 average =   1.6760225022670518E-002 maximum =   1.4978475650430623E-001
+
+ total of   9.9218750000000000E+001% with average of   1.3120867596967583E-002
+
+ Finished simulation 93
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.4062500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.1484375000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.4453125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   7.9633660579849531E-003 maximum =   8.5828510893427579E-002
+     threshold 2 number =    255 average =   9.8655975579778413E-003 maximum =   1.2124589258929985E-001
+     threshold 3 number =    255 average =   1.7461164148028063E-002 maximum =   9.6725413680226358E-002
+
+ total of   9.9609375000000000E+001% with average of   1.1763375921330284E-002
+
+ Finished simulation 94
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   4.2968750000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.7500000000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.8203125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   6.9875783888261834E-003 maximum =   5.9211796985692011E-002
+     threshold 2 number =    254 average =   1.5182820822976296E-002 maximum =   2.0395164339714733E-001
+     threshold 3 number =    254 average =   1.7103246965773519E-002 maximum =   9.5633153286896366E-002
+
+ total of   9.9218750000000000E+001% with average of   1.3091215392525333E-002
+
+ Finished simulation 95
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   2.1093750000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.2031250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.6875000000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   1.0387519072734644E-002 maximum =   1.3026283289248985E-001
+     threshold 2 number =    255 average =   1.2520899825570178E-002 maximum =   1.7588352417084663E-001
+     threshold 3 number =    255 average =   1.2940773373369832E-002 maximum =   9.8712484379998355E-002
+
+ total of   9.9609375000000000E+001% with average of   1.1949730757224886E-002
+
+ Finished simulation 96
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   7.0312500000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   3.8671875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.4296875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   6.5082203817939475E-003 maximum =   4.3326106726671254E-002
+     threshold 2 number =    255 average =   1.5789394869426324E-002 maximum =   1.9679777708975499E-001
+     threshold 3 number =    255 average =   1.6806756246868931E-002 maximum =   1.5953389355250014E-001
+
+ total of   9.9609375000000000E+001% with average of   1.3034790499363067E-002
+
+ Finished simulation 97
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   1.6015625000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.1406250000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.2578125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   8.7316320550868218E-003 maximum =   1.3226090844420391E-001
+     threshold 2 number =    254 average =   1.5896821159480462E-002 maximum =   1.6346060238380089E-001
+     threshold 3 number =    254 average =   1.2829108707474167E-002 maximum =   9.6547120703498579E-002
+
+ total of   9.9218750000000000E+001% with average of   1.2485853974013817E-002
+
+ Finished simulation 98
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   7.8125000000000000E-002
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   2.6171875000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   6.6015625000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    254 average =   5.6698337675837648E-003 maximum =   5.1669417587725919E-002
+     threshold 2 number =    254 average =   1.5242022784366521E-002 maximum =   1.7970585050854926E-001
+     threshold 3 number =    254 average =   1.6119578542438433E-002 maximum =   8.3730077590822183E-002
+
+ total of   9.9218750000000000E+001% with average of   1.2343811698129571E-002
+
+ Finished simulation 99
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   0.0000000000000000E+000
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   4.8828125000000000E-001
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   5.1171875000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    255 average =   6.7314977973720411E-003 maximum =   2.8002249652822178E-002
+     threshold 2 number =    255 average =   1.7665154417807985E-002 maximum =   1.3915922445299345E-001
+     threshold 3 number =    255 average =   1.3804931779589056E-002 maximum =   8.2085400750141368E-002
+
+ total of   9.9609375000000000E+001% with average of   1.2733861331589694E-002
+
+ Finished simulation **
+     threshold   1 input cdf =   2.0000000000000001E-001 realization cdf =   4.8437500000000000E-001
+     threshold   2 input cdf =   2.9999999999999999E-001 realization cdf =   8.9843750000000000E-002
+     threshold   3 input cdf =   5.0000000000000000E-001 realization cdf =   4.2578125000000000E-001
+
+ Summary of order relations: 
+     threshold 1 number =    253 average =   1.7102801886946850E-002 maximum =   9.4562729066960088E-002
+     threshold 2 number =    253 average =   1.0008018995777123E-002 maximum =   1.3661629169978196E-001
+     threshold 3 number =    253 average =   1.3918419786364723E-002 maximum =   1.2889770659612299E-001
+
+ total of   9.8828125000000000E+001% with average of   1.3676413556362899E-002

@@ -3665,3 +3665,72 @@ Measured with a scratch program (not committed): 1 000 values `{0, 0.001,
   positive.
 
 Consequence: D-080's zero rule is amended (below).
+
+## Finding F-042: sisim's data search pairs coordinates with other data's values (2026-12-01)
+Read from `vendor/gslib-2.0/src/` and confirmed by a reference run.
+
+- **`sisim`** (`SISIM.FOR` l. 606–614): under `sstrat = 0`, `setsupr` sorts
+  the data by super block. It sorts `x, y, z`, the array in its `vr` slot and
+  `nsec` secondary arrays (`SETSUPR.FOR` l. 101–102), but `sisim` passes
+  the data indices `actloc` in the `vr` slot, with `nsec = 0`. The values
+  and indicators `vr(nd, ·)` are therefore **not** sorted with their
+  coordinates. The remapping through `actloc` after the search is
+  commented out (l. 773–776). From then on every datum's location is
+  paired with another datum's value: in the hold-at-node step (l. 679–717)
+  and in every kriging system (`krige`, `x(index)` with `vr(index, icut)`).
+- **Confirmed:** a first `stats_sk` fixture (`gaussian_on_grid.dat`, 12 data
+  at node centres, not in super-block order) held, in all 100
+  realizations, each datum's value at **another** datum's node (e.g. the
+  value of the datum at (3.5, 5.5) at the node of the datum at (11.5, 1.5)).
+- **Not affected:** `sstrat = 1` (no super-block sort), and data already in
+  super-block order (the sort is then the identity; confirmed with
+  `gaussian_on_grid_sorted.dat`, reproduced at its nodes in every
+  realization).
+- **`sisim_lm`** (l. 551–560): the same call with `nsec = 1`, and `sec1` is
+  declared nowhere, so it is an implicit scalar, and `sortem` sorts `nd`
+  values "in" it: writes past a scalar, **undefined behaviour**. This
+  resolves the `TODO(parity-verify)` on `nsec = 1` (F-038).
+- **`sisim_gs`** (l. 606–615, 759–764): sorts copies (`xold`, …), so its
+  values stay with their coordinates, but `srchsupr` then walks the
+  **unsorted** `x, y, z` with the sorted copies' block counts `nisb`, so
+  it can select the wrong data. Read from the source; not run.
+
+## D-081: sisim's sorting defect, and how parity is tested around it
+- Status: decided
+- Topic: sisim.md (step 7)
+- Question: What is done about F-042, and how are the statistical
+  fixtures kept meaningful?
+- Options: a defect with no legacy policy, conditional cases with the
+  two-part search; the same plus a data suite already in super-block order
+  so the data search also has a conditional case; a recorded source patch
+  in the oracle build.
+- Decision (owner): **a defect, no legacy policy** (scrambled conditioning
+  has no use), as `picksup` (D-025). The conditional statistical cases use
+  the two-part search (`sstrat = 1`), except `stats_sk`, which keeps the
+  data search on a new suite already in super-block order
+  (`gaussian_on_grid_sorted`), so GSLIB's sort is the identity; its data
+  reproduction check confirms that. `sisim_lm` and `sisim_gs` fixtures
+  (step 9) use `sstrat = 1`.
+- Rationale: precedence 2 and *Legacy behaviour*; the oracle stays stock
+  GSLIB.
+- Consequences: ROADMAP §2 lists the defect; the `nsec = 1` item of §6 is
+  resolved (undefined behaviour).
+
+## Finding F-043: GSLIB's order-relation count measures solver rounding (2026-12-01)
+Found while implementing step 7.
+
+- `ordrel` counts a threshold whenever its corrected value differs **at
+  all** (`ccdf(i).ne.ccdfo(i)`). Where every neighbour is below a
+  threshold, OK's estimate `Σ wᵢ` is 1 only up to rounding, so whether it is
+  "corrected" depends on whether the solver rounds it above 1. That
+  differs between `ksol` and gslib-rs's factorisation.
+- Evidence (`stats_ok`, top threshold): GSLIB counts corrections at 14.9%
+  of nodes, gslib-rs at 19.1% (6.9 SE). Counting only corrections above
+  1e-12, gslib-rs's rate falls to 3.9%. GSLIB's own report gives a mean
+  correction of 0.0026 at that threshold against 0.011–0.014 at the others:
+  most of its counted corrections are tiny too.
+- Consequence (within D-076): the statistical comparison uses the
+  **total correction size per node** (`nviol × aviol / N` from GSLIB's
+  report, `OrderViolations::total / N` in gslib-rs). Rounding-sized
+  corrections add ~1e-16 each, so it compares the behaviour; the counts
+  are printed for information.

@@ -146,6 +146,7 @@ behaviour in this table are recalled from memory until checked off in §6.
 | `beyond` `cut(0)` | read out of bounds when a threshold is at or below the first table value (F-039) | −∞ (D-078) | none (undefined in GSLIB) |
 | Categorical draw at p = 0 | first category, even with probability 0 (F-039) | first category with positive probability (D-078) | none (measure zero) |
 | Lag moments (`gamv` types 3, −3, 4) | one-pass `E[x²] − E[x]²`, which cancels when a lag's values are nearly equal; the correlogram is 0 when `σ_t·σ_h < 1e-20` | centred co-moments; a correlogram lag whose variance is exactly 0 is undefined (D-080, F-041) | `MomentArithmetic::GslibOnePass` |
+| sisim data search (`sstrat = 0`) | `setsupr` sorts the data's coordinates but not their values, so every datum's location is paired with another datum's value (F-042; `sisim_lm` also sorts an undeclared scalar, undefined behaviour) | values stay with their coordinates (D-081) | none (a defect) |
 | Power model nugget | **defect:** the nugget cancels out of γ (`cova3` puts `c0` in `cmax`, F-006) | the nugget applies at every h > 0 | not planned (GSLIB defect) |
 
 ## 3. Validation strategy
@@ -279,9 +280,11 @@ reference run, and say which.
 - [x] GSLIB's super-block selection (`picksup`) can miss data inside the
   search ellipsoid under a rotated anisotropic search: confirmed by the
   `kt3d/picksup_probe` fixture (150 of 1 764 nodes). F-015.
-- [ ] `sisim_lm` calls `setsupr` with `nsec = 1` where `sisim` uses 0
-  (F-038): its effect on the data search's order is unchecked;
-  `docs/spec/sisim.md` (blocks the `sisim_lm` fixture with `sstrat = 0`)
+- [x] `sisim_lm` calls `setsupr` with `nsec = 1` where `sisim` uses 0:
+  `sec1` is undeclared (an implicit scalar), so the sort writes past it,
+  undefined behaviour; and the data's values are not sorted with their
+  coordinates, as in `sisim`. Read from the source; `sisim`'s case
+  confirmed by a reference run (F-042, D-081)
 - [ ] `sortem`'s order of equal tabulated values with different weights
   (`ccdf::ReferenceDistribution` keeps input order); `docs/spec/sisim.md`
 - [ ] `sasim` schedule parameters (`t0, redfac, ka, k, num, Omin`) and

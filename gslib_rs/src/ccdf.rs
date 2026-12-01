@@ -196,6 +196,12 @@ impl OrderViolations {
         self.count.get(k).copied()
     }
 
+    /// The total size of threshold `k`'s changes (0 if it never changed).
+    #[must_use]
+    pub fn total(&self, k: usize) -> Option<f64> {
+        self.total.get(k).copied()
+    }
+
     /// The mean size of threshold `k`'s changes, or `None` if it never
     /// changed (GSLIB reports 0).
     #[must_use]
