@@ -273,9 +273,12 @@ reference run, and say which.
   every stochastic program from its source (`sgsim`, `sisim`, `sasim`,
   `lusim`, `ellipsim`, `draw`, …; 69069 in `SGSIM.PAR` and `SISIM.PAR`).
   F-016. §2, `cli/src/main.rs`
-- [ ] Grid conventions: `xmn` is the first cell's centre, x-fastest order:
+- [x] Grid conventions: `xmn` is the first cell's centre, x-fastest order:
   `simulation/grid.rs`. Confirmed for `kt3d` (`KT3D.FOR` lines 636–641,
-  F-029); `sgsim` not yet checked
+  F-029), and for `sgsim` and `sisim` by their fixtures: the exact ones
+  compare every node's value by index with the predicted path (F-017,
+  `sisim` step 6), the conditional ones find each datum's value at the node
+  this convention gives (F-018, `sisim` steps 7–8)
 - [x] Search parameter names (`ndmax`, `nodmax`, `radius`): `ndmin, ndmax`,
   `noct`, `radius radius1 radius2`, `sang1..3` in `KT3D.FOR`; `nodmax`,
   `sstrat` in `SGSIM.FOR`. F-012.
