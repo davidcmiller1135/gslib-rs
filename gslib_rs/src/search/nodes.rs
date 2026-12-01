@@ -173,6 +173,12 @@ impl NodeSearch {
         self.reach
     }
 
+    /// At most this many nodes are selected (GSLIB `nodmax`).
+    #[must_use]
+    pub const fn max_nodes(&self) -> usize {
+        self.max_nodes
+    }
+
     /// The grid shape this search was built for.
     #[must_use]
     pub const fn counts(&self) -> [usize; 3] {

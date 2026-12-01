@@ -534,6 +534,7 @@ mod tests {
                 ),
                 nodes: SearchEllipsoid::isotropic(6.0).unwrap(),
                 max_nodes: 10,
+                max_soft_nodes: 4,
                 extent: TableExtent::Ellipsoid,
                 multiple_grid: Some(2),
             };

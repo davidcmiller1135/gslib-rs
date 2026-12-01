@@ -165,6 +165,7 @@ mod sisim {
             ),
             nodes: ellipsoid,
             max_nodes: usize::try_from(p.max_nodes).unwrap(),
+            max_soft_nodes: 1,
             extent: TableExtent::Gslib { max: [71, 71, 1] },
             multiple_grid: (p.multiple_grid > 0).then(|| usize::try_from(p.multiple_grid).unwrap()),
         };
