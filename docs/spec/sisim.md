@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
 Status: **specified** (grill session 2026-11-30, decisions D-068 to D-079,
-findings F-037 to F-040); steps 1–5 done. GSLIB facts are in
+findings F-037 to F-040); steps 1–6 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -370,8 +370,28 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
        12 data and 12 nodes): 2.63 s planned sequentially, 0.70 s on 4
        threads (3.7×), identical output.
    - Tests: SI3, SI4, SI5.
-6. **Exact fixtures** (recipe case generator; harness). Tests: SI22.
-   Depends on 1 and 5 (uses ACORN and `gslib_path`, already done).
+6. **Exact fixtures** (done: `oracle-case::sisim` writes `SISIM.FOR`'s
+   parameter file; six cases under `tests/fixtures/gslib/sisim/`
+   (`beyond_linear`, `beyond_power`, `beyond_hyperbolic`,
+   `beyond_tabulated` on `weighted.dat`, `categorical`, `multiple_grid`),
+   no data and a radius below the spacing; `harness/tests/sisim.rs`).
+   - Evidence:
+     - all 2 520 values of GSLIB's six runs reproduced **bit for bit**,
+       twice: from the building blocks (ACORN, `gslib_path`,
+       `Tails::quantile`, `draw_category`) and by the kernel
+       (`IndicatorSimulation::realization` fed the ACORN stream, continuing
+       across realizations), with GSLIB's tabulated tails;
+     - with the default tails, 5 of the 360 tabulated draws change: F-039's
+       defects (D-078, D-079) on real draws;
+     - 6 planted bugs, 4 caught (default tails in the kernel, a fused
+       `powint`, an ulp in the table's cdf, one more grid level); the
+       survivors are a value-preserving control and a strict `≤` in the
+       categorical draw, which only a draw exactly on 0.25 or 0.5 shows
+       (`ccdf`'s unit tests cover it).
+   - Adding the generator changed the recipe, so every fixture was
+     regenerated: all 70 existing outputs are byte-identical (R3), only
+     their provenance changed.
+   - Tests: SI22.
 7. **Statistical fixtures, hard data** (continuous SK, OK, median IK,
    categorical, multiple grid). Tests: SI23, SI24 for those cases.
    Depends on 5.
