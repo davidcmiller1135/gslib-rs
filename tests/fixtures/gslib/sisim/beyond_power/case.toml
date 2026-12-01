@@ -1,0 +1,17 @@
+schema = 1
+program = "sisim"
+description = "Exact stream (D-076 A, SI22), as beyond_linear with power options: lower omega 2.5, middle omega 0.5, upper omega 1.5."
+
+[parameters]
+thresholds = [1.0, 2.5, 4.0]
+global = [0.15, 0.5, 0.8]
+grid_counts = [12, 10, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 2
+seed = 4321
+search_radius = 0.5
+bounds = [0.0, 10.0]
+lower = { option = 2, parameter = 2.5 }
+middle = { option = 2, parameter = 0.5 }
+upper = { option = 2, parameter = 1.5 }

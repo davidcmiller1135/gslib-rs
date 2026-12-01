@@ -1,0 +1,11 @@
+# Written by `cargo xtask oracle generate`. Do not edit.
+schema = 1
+source_manifest_sha256 = "ba4fdf5e629e413b157c3bf58ae4f712fd7dbbb4e79cb269e6f59469bf610f12"
+compiler = "GNU Fortran (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0"
+compiler_flags = ["-fdefault-real-8", "-fdefault-double-8", "-std=legacy", "-fno-automatic", "-O0", "-ffp-contract=off", "-ffixed-line-length-none"]
+rewrite_rules_version = 1
+case_sha256 = "d5a1b0f17ad419aabb3031019561b8446db1a392cdf2be35952fec6ad5ba00ca"
+recipe_sha256 = "ebd8fb5dbeae275f56627656514626414d4ce360c113da4780877ec6418f5e85"
+recipe_commit = "6a04ce813a988ff90954c6f0995d4509a1623f7d"
+generated_utc = "2026-12-01T17:39:30Z"
+command_line = ["target/debug/xtask", "oracle", "generate", "--program", "sisim"]

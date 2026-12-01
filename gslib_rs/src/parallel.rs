@@ -59,6 +59,7 @@ use crate::error::{Error, Result};
 use crate::geometry::Point3;
 use crate::random::{Seed, Stream};
 use crate::sample::Sample;
+use crate::simulation::{IndicatorRealization, IndicatorSimulation};
 use crate::variogram::{Lag, LagScheme, LagSums, PairPlan};
 
 /// Apply `f` to every item in parallel and return the results in item
@@ -121,6 +122,31 @@ where
         let stream = u64::try_from(k)
             .map_err(|_| Error::invalid("realization", format!("index {k} exceeds u64")))?;
         simulate(k, &mut seed.realization(stream))
+    })
+}
+
+/// One realization of indicator simulation, its path positions planned in
+/// parallel, chunk by chunk (D-069, `docs/spec/sisim.md` step 5).
+///
+/// The kriging systems, which dominate the cost, are solved on many
+/// threads; the cheap pass that needs earlier values stays sequential.
+///
+/// Bit for bit [`IndicatorSimulation::realization`] for any thread count
+/// (SI3, SI4): each position's plan is computed by the same arithmetic,
+/// collected in position order, and the chunks are fixed by the algorithm.
+///
+/// # Errors
+/// As [`IndicatorSimulation::realization`]: the first error in path order.
+pub fn indicator_realization(
+    simulation: &IndicatorSimulation<'_>,
+    uniform: &mut impl FnMut() -> f64,
+) -> Result<IndicatorRealization> {
+    simulation.realization_with(uniform, |path, positions| {
+        // `collect` into a `Vec` keeps position order.
+        positions
+            .into_par_iter()
+            .map(|p| simulation.plan_at(path, p))
+            .collect()
     })
 }
 
@@ -432,6 +458,126 @@ mod tests {
         match realizations(seed, 12, failing) {
             Err(Error::InvalidInput { reason, .. }) => assert_eq!(reason, "realization 3 failed"),
             other => panic!("expected realization 3's error, got {other:?}"),
+        }
+    }
+
+    // --- Indicator simulation (sisim spec step 5, SI3, SI4) ---------------
+
+    mod indicator {
+        use super::*;
+        use crate::ccdf::{LowerTail, Middle, Tails, UpperTail};
+        use crate::search::TableExtent;
+        use crate::simulation::{
+            Axis, Grid, IndicatorConditioning, IndicatorConfig, IndicatorKriging, IndicatorModels,
+            IndicatorSearch, Secondary, SisimPolicies, Variable,
+        };
+        use rand::RngExt;
+
+        fn grid(side: usize) -> Grid {
+            let axis = Axis {
+                count: side,
+                first_center: 0.5,
+                spacing: 1.0,
+            };
+            let one = Axis {
+                count: 1,
+                first_center: 0.5,
+                spacing: 1.0,
+            };
+            Grid::new(axis, axis, one).unwrap()
+        }
+
+        fn setup() -> (IndicatorConfig, Vec<Sample>, IndicatorSearch) {
+            let tails = Tails::new(
+                LowerTail::Linear,
+                Middle::Linear,
+                UpperTail::Linear,
+                0.0,
+                5.0,
+                None,
+            )
+            .unwrap();
+            let variable =
+                Variable::continuous(vec![1.0, 2.5, 4.0], vec![0.2, 0.5, 0.85], tails).unwrap();
+            let model = |range: f64| {
+                CovarianceModel::try_from(
+                    VariogramModel::new(
+                        0.05,
+                        vec![Structure::isotropic(Kind::Spherical, 0.2, range).unwrap()],
+                    )
+                    .unwrap(),
+                )
+                .unwrap()
+            };
+            let config = IndicatorConfig::new(
+                variable,
+                IndicatorModels::Full(vec![model(4.0), model(7.0), model(5.0)]),
+                IndicatorKriging::Ordinary,
+                Secondary::None,
+                SisimPolicies::default(),
+            )
+            .unwrap();
+            let data = (0..25)
+                .map(|i| {
+                    let t = f64::from(i);
+                    let at = Point3::new(
+                        (t * 7.31).rem_euclid(70.0),
+                        (t * 3.17).rem_euclid(70.0),
+                        0.0,
+                    );
+                    Sample::new(at, 2.4_f64.mul_add((t * 0.37).sin(), 2.5)).unwrap()
+                })
+                .collect();
+            let search = IndicatorSearch {
+                conditioning: IndicatorConditioning::Search(
+                    DataSearch::new(SearchEllipsoid::isotropic(10.0).unwrap(), 0, 8).unwrap(),
+                ),
+                nodes: SearchEllipsoid::isotropic(6.0).unwrap(),
+                max_nodes: 10,
+                max_soft_nodes: 4,
+                extent: TableExtent::Ellipsoid,
+                multiple_grid: Some(2),
+            };
+            (config, data, search)
+        }
+
+        /// SI4: a planned realization on 70 × 70 nodes (two chunks) is the
+        /// sequential one, bit for bit, with 1, 2 and 8 threads.
+        #[test]
+        fn indicator_realizations_are_identical_for_any_thread_count() {
+            let (config, data, search) = setup();
+            let g = grid(70);
+            let sim = IndicatorSimulation::new(&config, &data, &g, &search).unwrap();
+            let seed = Seed(20_261_201);
+            let mut stream = seed.realization(0);
+            let sequential = sim.realization(&mut || stream.random::<f64>()).unwrap();
+            for threads in pools() {
+                let mut fresh = seed.realization(0);
+                let parallel = with_threads(threads, || {
+                    indicator_realization(&sim, &mut || fresh.random::<f64>())
+                })
+                .unwrap()
+                .unwrap();
+                assert!(parallel == sequential, "{threads} threads");
+            }
+        }
+
+        /// SI4 (P5, RN2): realization k of a parallel batch is realization k
+        /// alone.
+        #[test]
+        fn indicator_realization_k_alone_equals_the_batch() {
+            let (config, data, search) = setup();
+            let g = grid(24);
+            let sim = IndicatorSimulation::new(&config, &data, &g, &search).unwrap();
+            let seed = Seed(7);
+            let batch = realizations(seed, 4, |_, stream| {
+                indicator_realization(&sim, &mut || stream.random::<f64>())
+            })
+            .unwrap();
+            let mut stream = seed.realization(2);
+            let alone = sim.realization(&mut || stream.random::<f64>()).unwrap();
+            assert_eq!(batch[2], alone);
+            assert!(batch[1] != alone, "different streams");
         }
     }
 }

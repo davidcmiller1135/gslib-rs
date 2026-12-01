@@ -1,0 +1,54 @@
+
+ Threshold number  1 =   1.0000000000000000E+000
+           global prob value =   1.4999999999999999E-001
+           number of structures =   1
+           nugget effect        =   0.0000000000000000E+000
+           type of structure   1 =   1
+           aa parameter         =   1.0000000000000000E+001
+           cc parameter         =   1.0000000000000000E+000
+           ang1, ang2, ang3     =   0.0000000000000000E+000  0.0000000000000000E+000  0.0000000000000000E+000
+           anis1, anis2         =   1.0000000000000000E+000  1.0000000000000000E+000
+
+ Threshold number  2 =   2.5000000000000000E+000
+           global prob value =   5.0000000000000000E-001
+           number of structures =   1
+           nugget effect        =   0.0000000000000000E+000
+           type of structure   1 =   1
+           aa parameter         =   1.0000000000000000E+001
+           cc parameter         =   1.0000000000000000E+000
+           ang1, ang2, ang3     =   0.0000000000000000E+000  0.0000000000000000E+000  0.0000000000000000E+000
+           anis1, anis2         =   1.0000000000000000E+000  1.0000000000000000E+000
+
+ Threshold number  3 =   4.0000000000000000E+000
+           global prob value =   8.0000000000000004E-001
+           number of structures =   1
+           nugget effect        =   0.0000000000000000E+000
+           type of structure   1 =   1
+           aa parameter         =   1.0000000000000000E+001
+           cc parameter         =   1.0000000000000000E+000
+           ang1, ang2, ang3     =   0.0000000000000000E+000  0.0000000000000000E+000  0.0000000000000000E+000
+           anis1, anis2         =   1.0000000000000000E+000  1.0000000000000000E+000
+
+ Finished simulation  1
+     threshold   1 input cdf =   1.4999999999999999E-001 realization cdf =   1.3333333333333333E-001
+     threshold   2 input cdf =   5.0000000000000000E-001 realization cdf =   4.3333333333333335E-001
+     threshold   3 input cdf =   8.0000000000000004E-001 realization cdf =   7.1666666666666667E-001
+
+ Summary of order relations: 
+     threshold 1 number =      0 average =   0.0000000000000000E+000 maximum =  -1.0000000000000000E+000
+     threshold 2 number =      0 average =   0.0000000000000000E+000 maximum =  -1.0000000000000000E+000
+     threshold 3 number =      0 average =   0.0000000000000000E+000 maximum =  -1.0000000000000000E+000
+
+ total of   0.0000000000000000E+000% with average of   0.0000000000000000E+000
+
+ Finished simulation  2
+     threshold   1 input cdf =   1.4999999999999999E-001 realization cdf =   2.1666666666666667E-001
+     threshold   2 input cdf =   5.0000000000000000E-001 realization cdf =   5.5000000000000004E-001
+     threshold   3 input cdf =   8.0000000000000004E-001 realization cdf =   7.5833333333333330E-001
+
+ Summary of order relations: 
+     threshold 1 number =      0 average =   0.0000000000000000E+000 maximum =  -1.0000000000000000E+000
+     threshold 2 number =      0 average =   0.0000000000000000E+000 maximum =  -1.0000000000000000E+000
+     threshold 3 number =      0 average =   0.0000000000000000E+000 maximum =  -1.0000000000000000E+000
+
+ total of   0.0000000000000000E+000% with average of   0.0000000000000000E+000

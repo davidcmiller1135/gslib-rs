@@ -1,0 +1,14 @@
+schema = 1
+program = "sisim"
+description = "Exact stream (D-076 A, SI22), categorical: three categories with a global pdf summing exactly to 1 in binary, drawn as the first category whose cumulative probability reaches acorni."
+
+[parameters]
+categorical = true
+thresholds = [0.0, 1.0, 2.0]
+global = [0.25, 0.25, 0.5]
+grid_counts = [12, 10, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 3
+seed = 69069
+search_radius = 0.5

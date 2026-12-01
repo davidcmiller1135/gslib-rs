@@ -53,7 +53,7 @@ Status key: ✅ done · 🟡 partial · ⬜ missing.
 
 | GSLIB | Status | gslib-rs | Missing for parity |
 |---|---|---|---|
-| `sgsim` | 🟡 | `simulation::sgsim` on a `Grid` with separate data and node searches (`search::NodeSearch`, GSLIB's covariance-ranked "spiral" table), `sgsim` CLI; statistical parity fixtures (F-018) and GSLIB's random stream reproduced bit for bit (F-017) | **covariance lookup table** for the kriging matrices; multiple-grid refinement; assigning data to grid nodes; locally varying mean; collocated cokriging with a secondary variable |
+| `sgsim` | 🟡 | `simulation::sgsim` on a `Grid` with separate data and node searches (`search::NodeSearch`, GSLIB's covariance-ranked "spiral" table), `sgsim` CLI; statistical parity fixtures (F-018) and GSLIB's random stream reproduced bit for bit (F-017) | **covariance lookup table** for the kriging matrices (built: `simulation::CovarianceTable`, used by `sisim` from its step 4; `sgsim` to adopt it); multiple-grid refinement; assigning data to grid nodes; locally varying mean; collocated cokriging with a secondary variable |
 | `sisim` | 🟡 | `simulation::sisim` (one threshold); spec `docs/spec/sisim.md` (D-068…D-077), also covering `sisim_gs` and `sisim_lm` | multiple thresholds; categorical; full and median IK; OK; soft data; Markov–Bayes; gridded secondary; prior means; order-relation corrections; `beyond` tails; covariance table; plan/pass kernel |
 | `sasim` | 🟡 | `simulation::sasim` | conditional-distribution objective; **incremental objective updates** (currently a full recompute per perturbation); variogram objectives in several directions; CLI subcommand |
 | `anneal` | ⬜ | | post-processing of an existing realization by annealing |
@@ -140,6 +140,15 @@ behaviour in this table are recalled from memory until checked off in §6.
 | Soft datum at a hard datum (sisim) | dropped silently (F-037) | error (D-074) | `SoftAtHard::Drop` |
 | Missing gridded secondary (sisim_gs) | −99 falls in calibration class 1 and conditions the node (F-038) | no soft datum at that node (D-074) | none (a defect) |
 | Invalid prior mean (sisim_lm) | replaced by a path-dependent value that persists across realizations (F-038) | error (D-074) | none (not reproducible) |
+| `beyond` lower option 3, inverse | the fallbacks interpolate with p, not the rescaled probability, and towards the table's first value, not the threshold: non-monotone, can exceed the threshold (F-039) | rescaled probability; option 1 when no table value is below the threshold (D-078) | `LowerTabulated::GslibRawProbability` |
+| `beyond` upper option 3, inverse | past the table's last cdf, a straight line restarts at the last threshold: non-monotone (F-039) | continues from the last table value to `zmax` (D-079) | `UpperTabulated::GslibRestartAtThreshold` |
+| `beyond` tabulated options, forward | upper option 3 off by one bracket; forward and inverse disagree beside thresholds (F-039) | `InvalidInput` until the `postik` spec (D-078) | n/a |
+| `beyond` `cut(0)` | read out of bounds when a threshold is at or below the first table value (F-039) | −∞ (D-078) | none (undefined in GSLIB) |
+| Categorical draw at p = 0 | first category, even with probability 0 (F-039) | first category with positive probability (D-078) | none (measure zero) |
+| Lag moments (`gamv` types 3, −3, 4) | one-pass `E[x²] − E[x]²`, which cancels when a lag's values are nearly equal; the correlogram is 0 when `σ_t·σ_h < 1e-20` | centred co-moments; a correlogram lag whose variance is exactly 0 is undefined (D-080, F-041) | `MomentArithmetic::GslibOnePass` |
+| sisim data search (`sstrat = 0`) | `setsupr` sorts the data's coordinates but not their values, so every datum's location is paired with another datum's value (F-042; `sisim_lm` also sorts an undeclared scalar, undefined behaviour) | values stay with their coordinates (D-081) | none (a defect) |
+| sisim soft node missing at a threshold | the negative code is used as an indicator in the system (F-044) | the soft node is left out of that threshold's system (SI18) | none (a defect) |
+| sisim soft draw with missing thresholds | missing codes clamped to 0 before `ordrel` (F-044) | the corrected cdf at the present thresholds; a categorical one is an error | none |
 | Power model nugget | **defect:** the nugget cancels out of γ (`cova3` puts `c0` in `cmax`, F-006) | the nugget applies at every h > 0 | not planned (GSLIB defect) |
 
 ## 3. Validation strategy
@@ -223,7 +232,8 @@ Once parity is solid:
   D-069): weights planned in parallel, a GPU benchmark of the batched
   solves, and, as opt-in extensions that change the statistics or the
   path, one path shared across realizations or a conflict-free parallel
-  path schedule.
+  path schedule. The planned kernel is done for `sisim`
+  (`parallel::indicator_realization`, 3.7× on 4 cores).
 - **Fast neighbourhoods:** a k-d tree as a third exact `Neighbourhood`, and
   streaming over large grids. (The exact super-block is done, about 48×
   faster than brute force on 20 000 data. An *approximate* search would
@@ -263,18 +273,25 @@ reference run, and say which.
   every stochastic program from its source (`sgsim`, `sisim`, `sasim`,
   `lusim`, `ellipsim`, `draw`, …; 69069 in `SGSIM.PAR` and `SISIM.PAR`).
   F-016. §2, `cli/src/main.rs`
-- [ ] Grid conventions: `xmn` is the first cell's centre, x-fastest order:
+- [x] Grid conventions: `xmn` is the first cell's centre, x-fastest order:
   `simulation/grid.rs`. Confirmed for `kt3d` (`KT3D.FOR` lines 636–641,
-  F-029); `sgsim` not yet checked
+  F-029), and for `sgsim` and `sisim` by their fixtures: the exact ones
+  compare every node's value by index with the predicted path (F-017,
+  `sisim` step 6), the conditional ones find each datum's value at the node
+  this convention gives (F-018, `sisim` steps 7–8)
 - [x] Search parameter names (`ndmax`, `nodmax`, `radius`): `ndmin, ndmax`,
   `noct`, `radius radius1 radius2`, `sang1..3` in `KT3D.FOR`; `nodmax`,
   `sstrat` in `SGSIM.FOR`. F-012.
 - [x] GSLIB's super-block selection (`picksup`) can miss data inside the
   search ellipsoid under a rotated anisotropic search: confirmed by the
   `kt3d/picksup_probe` fixture (150 of 1 764 nodes). F-015.
-- [ ] `sisim_lm` calls `setsupr` with `nsec = 1` where `sisim` uses 0
-  (F-038): its effect on the data search's order is unchecked;
-  `docs/spec/sisim.md` (blocks the `sisim_lm` fixture with `sstrat = 0`)
+- [x] `sisim_lm` calls `setsupr` with `nsec = 1` where `sisim` uses 0:
+  `sec1` is undeclared (an implicit scalar), so the sort writes past it,
+  undefined behaviour; and the data's values are not sorted with their
+  coordinates, as in `sisim`. Read from the source; `sisim`'s case
+  confirmed by a reference run (F-042, D-081)
+- [ ] `sortem`'s order of equal tabulated values with different weights
+  (`ccdf::ReferenceDistribution` keeps input order); `docs/spec/sisim.md`
 - [ ] `sasim` schedule parameters (`t0, redfac, ka, k, num, Omin`) and
   objective normalisation by initial values: `simulation/sasim.rs`
 - [x] `gamv` lag definition: centres `(il−2)·xlag`, inclusive `±xltol`

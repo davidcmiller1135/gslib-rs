@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 106577bd927a78e6d590ffc2d03bc72a2501d58605f1455a0fd50ab12d93d303 # shrinks to (t, f, values, weights) = ([0.5], [0.345008076723508], [46.8390861378201], [0.7843749132382036]), mut ps = [0.13995871463489482, 0.7597654063182885]
+cc 930a0cfdcb7c04048d5b2f269e1d2597258f12a18f39e78abfb8d723e043cc9e # shrinks to (t, f, values, weights) = ([0.5], [0.0], [34.60452365292587, 48.9212392612858], [0.0, 1.3676441378025015]), mut ps = [0.8205566677458991, 0.387157449067199]
+cc dfdac7830d53383cd80cd604f836e7b8c88c7dbd8f6a52b5739c2eb2b2d76c78 # shrinks to (t, f, values, weights) = ([11.958027116153284], [0.9083724004491568], [7.36039318830654, 17.25190692428759], [0.4919026762265163, 1.4419606004275525]), mut ps = [0.9152485073282605, 0.46643687822936303]
+cc 8893aa41f6a6a32065b5aa5fd8740966a1d456c0a78526d05560d0ce75febfd9 # shrinks to (t, f, _, _) = ([20.087192305417798, 20.08661152837036, 32.11072059787029, 0.5], [0.9567457397766213, 0.8797710224603051, 0.26957761493309346, 0.11502051723546122], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), p = 0.3574213859457314

@@ -1,0 +1,37 @@
+schema = 1
+program = "sisim"
+description = "Statistical parity (D-076 B, SI23): as stats_soft_mb without Markov-Bayes, on soft_on_grid's crisp probabilities Q1-Q3 (0 or 1). GSLIB draws each soft-held node once per run (D-074's defect; gslib-rs's SoftDraw::OncePerRun); with crisp classes every draw has the same indicators, so the once-per-run draw cannot bias the ensemble statistics, which use indicators only. Soft nodes (at most 2 per system) enter other nodes' systems with their prior probabilities until their turn."
+inputs = ["gaussian_on_grid.dat", "soft_on_grid.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 100
+search_radius = 12.0
+max_data = 8
+max_nodes = 12
+seed = 7913
+thresholds = [-0.8, 0.0, 0.8]
+global = [0.2, 0.5, 0.8]
+bounds = [-4.0, 4.0]
+data = "gaussian_on_grid.dat"
+coordinate_columns = [1, 2, 3]
+variable_column = 4
+assign_to_nodes = true
+
+[parameters.soft]
+file = "soft_on_grid.dat"
+coordinate_columns = [1, 2, 3]
+indicator_columns = [7, 8, 9]
+max_soft_nodes = 2
+
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [6.0, 6.0, 6.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [9.0, 9.0, 9.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 2, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [7.0, 7.0, 7.0] }]

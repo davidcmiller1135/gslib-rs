@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use oracle_case::{backtr, gamv, kt3d, nscore, parse_case, sgsim, sha256_hex, vmodel};
+use oracle_case::{backtr, gamv, kt3d, nscore, parse_case, sgsim, sha256_hex, sisim, vmodel};
 
 use super::{AppResult, BuildOutcome, FLAGS, rewrite};
 
@@ -77,6 +77,20 @@ fn prepare(program: &str, parameters: &toml::Table, inputs: &[String]) -> AppRes
             Ok(Run {
                 par: p.to_par(),
                 outputs: vec![sgsim::OUTPUT_FILE],
+            })
+        }
+        "sisim" => {
+            let p = sisim::Params::from_table(parameters)?;
+            let mut files: Vec<&str> = [&p.data, &p.table]
+                .into_iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            files.extend(p.soft.as_ref().map(|s| s.file.as_str()));
+            require_inputs(&files, inputs)?;
+            Ok(Run {
+                par: p.to_par(),
+                outputs: vec![sisim::OUTPUT_FILE, sisim::DEBUG_FILE],
             })
         }
         other => Err(format!("no fixture generator for {other} yet").into()),
@@ -335,8 +349,12 @@ mod tests {
     #[test]
     fn only_known_programs_have_generators() {
         assert!(
+            prepare("sisim_gs", &toml::Table::new(), &[]).is_err(),
+            "sisim_gs has no generator yet"
+        );
+        assert!(
             prepare("sisim", &toml::Table::new(), &[]).is_err(),
-            "sisim has no generator yet"
+            "an empty sisim case is invalid"
         );
         let t: toml::Table = "data = \"a.dat\"\nvariable_column = 4".parse().unwrap();
         assert!(

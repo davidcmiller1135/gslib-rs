@@ -3472,3 +3472,302 @@ line numbers are in the variant's file. Everything not listed is as F-037.
   `OnEmptyPdf::GslibUnest`, `SoftDraw::OncePerRun`, `SoftAtHard::Drop`,
   `TableExtent::Gslib` and the two-part search's legacy policies.
   Fixed-format output waits for the `.par` adapter (D5).
+
+## Finding F-039: beyond, locate and powint, checked by gfortran probes (2026-11-30)
+Read from `vendor/gslib-2.0/src/GSLIB/{BEYOND,LOCATE,POWINT}.FOR` and
+checked by small programs calling the vendored routines, built with the
+reference flags (gfortran 13.3.0, `-fdefault-real-8 -fdefault-double-8
+-std=legacy -fno-automatic -O0 -ffp-contract=off`). The probes are not
+committed; their inputs and outputs are below.
+
+- **`locate` is strict below:** it returns `j` with `xx(j) < x ≤ xx(j+1)`,
+  0 if `x ≤ xx(1)`, `n` if `x ≥ xx(n)` (`LOCATE.FOR`, `x.gt.xx(jm)`).
+  Probe: on `[1.5, 2.5, 3.5, 4.5, 5.5]`, `locate(2.5) = 1`,
+  `locate(2.6) = 2`.
+- **`powint`:** `ylow + (yhigh − ylow)·((x − xlow)/(xhigh − xlow))^pow`,
+  or `(yhigh + ylow)/2` when `xhigh − xlow < 1e-20`.
+- **Lower tail option 3, inverse: a defect.** When the rescaled probability
+  `temp = p·cdf(iupp)/ccdf(1)` falls at or below the table's first cdf
+  value, the fallback interpolates with `p` instead of `temp` (`BEYOND.FOR`
+  l. 140–146). Probe: threshold 3.0 with ccdf 0.5, table values
+  `1, 2, 4, 5` with cdf `0.05, 0.10, 0.6, 0.9`, `zmin = 0`: p = 0.15, 0.20,
+  0.25 give z = 3, 4, 5 (at or above the threshold, in the "lower tail"),
+  then p = 0.30 gives 1.2. The quantile function is not monotone. This is
+  the direction `sisim` draws with.
+- **Lower tail option 3, inverse, with no usable table value below the
+  first threshold** (`iupp` 0 or `ng`, l. 130–134): despite its comment
+  ("straight linear interpolation if no data") GSLIB interpolates from
+  `zmin` towards the table's *first value* with the table's *first cdf*,
+  not towards the threshold (`cut(1)`, `cdf(1)` where `ccut(1)`, `ccdf(1)`
+  fit the comment and the middle and upper fallbacks). Probe: threshold 0.5
+  with ccdf 0.345, one table value 46.839 (cdf 0.5), `zmax = 50`: p = 0.14
+  gives z = 13.114920, far above the threshold. Found by the property test,
+  confirmed by the probe.
+- **Upper tail option 3, inverse, past the table** (l. 330–332): when the
+  rescaled probability passes the table's last cdf value (always below 1,
+  a step midpoint), GSLIB restarts a straight line from the last
+  *threshold* to `zmax` with the raw probability, so the quantile drops:
+  threshold 0.5 with ccdf 0, table 34.60, 48.92 with weights 0 and 1.37
+  gives z = 45.69 at p = 0.387 and 41.12 at p = 0.82. Found by the property
+  test; the arithmetic is read from the source (no probe).
+- **Upper tail option 3, forward (z → p): a defect.** `if(cut(idat).lt.zval)
+  idat = idat + 1` after a strict `locate` always moves to the bracket
+  above z, which is then extrapolated downward. Probe: thresholds 1, 2
+  with ccdf 0.3, 0.6, table `1.5 … 5.5` with cdf `0.1, 0.3, 0.35, 0.7, 0.9`:
+  z = 3.0 (above the last threshold) gives p = 0.529, below that
+  threshold's 0.6. (With a linear table cdf the error cancels, which hid it
+  in a first probe.) The inverse is correct.
+- **The tabulated options' two directions are not inverses** near the
+  thresholds: the inverses never produce values in the gaps between a
+  threshold and the nearest table value on the inside, while the forward
+  directions extrapolate there.
+- **Out-of-bounds reads:** middle and upper option 3 read `cut(0)` when a
+  threshold is at or below the first table value (`if(cut(ilow).lt.…)`
+  after `locate` returned 0). Its value is whatever precedes `gcut` in
+  memory; the evident intent is "no table value below", i.e. −∞.
+- **Middle option 3's overwrite (D-073) is redundant in bounds:** given
+  `ilow < iupp` inside the table, `temp ∈ (cdf(ilow), cdf(iupp)]`, so the
+  located bracket satisfies `cut(idat+1) ≤ cut(iupp) < ccut(cchigh)` and
+  `0 < idat < ng`, and the guarded and the overwriting expressions are the
+  same. They differ only after an out-of-bounds `cut(0)` read. The fix of
+  D-073 therefore changes no in-bounds value; SI13's regression test
+  becomes a property test that the two agree wherever both are in bounds.
+- **Conditioning of the round trip** (found by the property test, not a
+  GSLIB fact): in a narrow interval with a large probability jump (width
+  5.8e-4, jump 0.61), one ulp of z moves the cdf by about 1e-11, so the
+  inverse can only be checked at z's precision, not by a bound on p.
+- **Categorical draw at p = 0:** `cdfval ≤ cum` picks the first category
+  even when its probability is 0. For p > 0 a zero-probability category
+  can never be first to reach p, so only p = 0 is affected.
+
+## D-078: beyond's tabulated options
+- Status: decided
+- Topic: sisim.md (step 1)
+- Question: What is done about F-039's defects in `beyond`'s tabulated
+  options and its out-of-bounds read?
+- Options: fix lower option 3, no legacy policy; the same with GSLIB's
+  arithmetic as a legacy policy; also fix and implement the tabulated
+  forward directions now.
+- Decision:
+  1. **Lower option 3, inverse:** the fallback interpolates with the
+     rescaled probability (`temp`), so the quantile is monotone and stays
+     at or below the threshold. GSLIB's arithmetic is the legacy policy
+     `LowerTabulated::GslibRawProbability` (owner's choice), so exact
+     fixtures can match bit for bit. *Amended while implementing:* the
+     other fallback of the same option (no usable table value below the
+     threshold, F-039) has the same defect class and is fixed the same way,
+     as option 1 (linear from `zmin` to the threshold), the same legacy
+     policy reproducing GSLIB; accepted by the owner (2026-11-30).
+  2. **Forward direction (z → p):** options 1, 2 and 4 now. The tabulated
+     options return `Error::InvalidInput` until the `postik` spec decides
+     them (the upper option's off-by-one, the gaps beside thresholds).
+  3. **`cut(0)`** is taken as −∞; documented, and listed in ROADMAP §2.
+  4. **Categorical draw:** the first category with positive probability
+     whose cumulative reaches p, which differs from GSLIB only at p = 0.
+- Rationale: precedence 2 and *Legacy behaviour* (fix known defects, keep
+  GSLIB's as an explicit policy where parity work needs it); `sisim` needs
+  only the inverse.
+- Consequences: `LowerTabulated` joins `--gslib-compat`'s policies (D-077).
+  SI13 is amended (F-039).
+
+## D-079: beyond's upper tabulated option past the table
+- Status: decided
+- Topic: sisim.md (step 1)
+- Question: What is done about upper option 3 restarting from the last
+  threshold past the table's last cdf value (F-039), which is not
+  monotone?
+- Options: fix with a legacy policy; fix without one; reproduce GSLIB.
+- Decision: **fix, with a legacy policy** (owner). Past the table the
+  inverse interpolates from the last table value (at its cdf) to `zmax`
+  (at 1), the counterpart of D-078's lower fix.
+  `UpperTabulated::GslibRestartAtThreshold` reproduces GSLIB.
+- Rationale: precedence 2 and *Legacy behaviour*, as D-078. With D-078 and
+  this fix, the inverse is monotone and bounded for every option on 20 000
+  random cases.
+- Consequences: `UpperTail::Tabulated` carries the policy;
+  `--gslib-compat` selects it (D-077).
+
+## D-080: gamv moments: stable co-moments, GSLIB's one-pass as legacy
+- Status: decided
+- Topic: gamv.md (raised by PLAN §5a)
+- Question: How are a lag's means, variances and covariances computed,
+  given that GSLIB's one-pass `E[x²] − E[x]²` (`GAMV.FOR` l. 811–866)
+  cancels catastrophically when a lag's values are nearly equal (PLAN §5a:
+  ρ = 1.0000000055)?
+- Options: stable co-moments with a legacy policy; one-pass shifted by
+  each variable's global mean; GSLIB's arithmetic only, with the test's
+  bound derived from the conditioning; compensated raw sums.
+- Decision: **stable co-moments, with a legacy policy** (owner).
+  - Per lag and per row block, a Welford-style accumulator of the count,
+    means, centred sums of squares and the centred co-moment. Blocks are
+    merged in block order with the pairwise formulas of Chan, Golub and
+    LeVeque and of Pébay, so the result is the same for any thread count
+    (D-031, P1).
+  - Types 3 (covariance), −3 and 4 (correlogram) use the centred
+    quantities. A variance within `k·n·ε·E[x²]` of 0 is undefined for the
+    correlogram (`gamma: None`, D-049) instead of a ratio of rounding
+    noise; `k` is fixed in the implementation step, with the evidence.
+    *Amended in the implementation step (F-041):* that bound is the
+    one-pass formula's and would discard correct centred variances; a
+    correlogram lag is undefined when its tail or head variance is
+    **exactly 0** (all its values equal).
+  - Legacy `MomentArithmetic::GslibOnePass` reproduces GSLIB's sums and
+    formulas (and its `EPSLON` test and 0) for exact comparisons;
+    `--gslib-compat` selects it.
+  - The harness compares the default against GSLIB's fixtures within
+    GSLIB's own cancellation bound, about `c·cond·ε` with
+    `cond = E[x²]/var` per lag, derived and documented in the step.
+- Rationale: precedence 1 (numerical correctness) over legacy rounding,
+  which remains available as a named policy (*Legacy behaviour*). The merge
+  formulas fit the fixed-block parallel reduction already in place.
+- Consequences:
+  - a new `gamv` spec step, before any further `gamv` work; the existing
+    17 fixtures must still pass, within the derived bound;
+  - `correlogram_is_bounded` keeps its `1 + 1e-9` bound (it should then
+    hold), and PLAN §5a's case becomes a regression test;
+  - the zero-variance rule changes what is reported for a constant lag;
+    listed in ROADMAP §2.
+
+## Finding F-040: Median IK ranks the node search by threshold max(K/2, 1)'s own model (2026-11-30)
+Read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR` (no run).
+
+- `readparm` (l. 511–536) reads all `K` variograms, then under median IK
+  copies the one nearest `cutmik` into **slot 1 only**.
+- `ctable` (l. 956–982), called afterwards from `sisim` (l. 624), ranks
+  the spiral node search with slot `ilooku = max(ncut/2, 1)`. For `K ≥ 4`
+  that slot still holds its own threshold's model, not the median one; for
+  `K ≤ 3` it is slot 1, the median model.
+- Kriging under median IK uses slot 1 only (`krige` with `icut = 1`).
+
+Consequence, within D-075 (not a new decision): `IndicatorModels::Median`
+holds the kriging model and the ranking model separately;
+`IndicatorModels::median_gslib` builds them by GSLIB's rule from all `K`
+models. The covariance table needs only the kriging model under median IK.
+
+## Finding F-041: Welford's variance needs no "near zero" rule (2026-11-30)
+Measured with a scratch program (not committed): 1 000 values `{0, 0.001,
+…, 0.999}` (variance 0.08333325) shifted by a constant.
+
+| shift | Welford, relative error | one-pass `E[x²] − E[x]²` | `4·n·ε·E[x²]` |
+|---|---|---|---|
+| 0 | 6.7e-16 | 4.0e-15 | 7.4e-14 |
+| 10⁴ | 2.1e-13 | 4.9e-7 | 8.9e-5 |
+| 10⁸ | 2.6e-9 | 1.2e2 (wrong) | 8.9e3 |
+
+- At a shift of 10⁸ Welford's variance is right to the precision of the
+  shifted inputs themselves (an ulp of 10⁸ is 1.5e-8), while the one-pass
+  formula is off by a factor of 120.
+- D-080's planned rule, "undefined within `k·n·ε·E[x²]` of 0", is the
+  one-pass formula's error bound. Applied to Welford's results it would
+  call the correct variance 0.0833 undefined (it is below 8.9e3).
+- Welford's sum of squared deviations is exactly 0 when, and only when,
+  every value is equal (each deviation is then exactly 0); otherwise it is
+  positive.
+
+Consequence: D-080's zero rule is amended (below).
+
+## Finding F-042: sisim's data search pairs coordinates with other data's values (2026-12-01)
+Read from `vendor/gslib-2.0/src/` and confirmed by a reference run.
+
+- **`sisim`** (`SISIM.FOR` l. 606–614): under `sstrat = 0`, `setsupr` sorts
+  the data by super block. It sorts `x, y, z`, the array in its `vr` slot and
+  `nsec` secondary arrays (`SETSUPR.FOR` l. 101–102), but `sisim` passes
+  the data indices `actloc` in the `vr` slot, with `nsec = 0`. The values
+  and indicators `vr(nd, ·)` are therefore **not** sorted with their
+  coordinates. The remapping through `actloc` after the search is
+  commented out (l. 773–776). From then on every datum's location is
+  paired with another datum's value: in the hold-at-node step (l. 679–717)
+  and in every kriging system (`krige`, `x(index)` with `vr(index, icut)`).
+- **Confirmed:** a first `stats_sk` fixture (`gaussian_on_grid.dat`, 12 data
+  at node centres, not in super-block order) held, in all 100
+  realizations, each datum's value at **another** datum's node (e.g. the
+  value of the datum at (3.5, 5.5) at the node of the datum at (11.5, 1.5)).
+- **Not affected:** `sstrat = 1` (no super-block sort), and data already in
+  super-block order (the sort is then the identity; confirmed with
+  `gaussian_on_grid_sorted.dat`, reproduced at its nodes in every
+  realization).
+- **`sisim_lm`** (l. 551–560): the same call with `nsec = 1`, and `sec1` is
+  declared nowhere, so it is an implicit scalar, and `sortem` sorts `nd`
+  values "in" it: writes past a scalar, **undefined behaviour**. This
+  resolves the `TODO(parity-verify)` on `nsec = 1` (F-038).
+- **`sisim_gs`** (l. 606–615, 759–764): sorts copies (`xold`, …), so its
+  values stay with their coordinates, but `srchsupr` then walks the
+  **unsorted** `x, y, z` with the sorted copies' block counts `nisb`, so
+  it can select the wrong data. Read from the source; not run.
+
+## D-081: sisim's sorting defect, and how parity is tested around it
+- Status: decided
+- Topic: sisim.md (step 7)
+- Question: What is done about F-042, and how are the statistical
+  fixtures kept meaningful?
+- Options: a defect with no legacy policy, conditional cases with the
+  two-part search; the same plus a data suite already in super-block order
+  so the data search also has a conditional case; a recorded source patch
+  in the oracle build.
+- Decision (owner): **a defect, no legacy policy** (scrambled conditioning
+  has no use), as `picksup` (D-025). The conditional statistical cases use
+  the two-part search (`sstrat = 1`), except `stats_sk`, which keeps the
+  data search on a new suite already in super-block order
+  (`gaussian_on_grid_sorted`), so GSLIB's sort is the identity; its data
+  reproduction check confirms that. `sisim_lm` and `sisim_gs` fixtures
+  (step 9) use `sstrat = 1`.
+- Rationale: precedence 2 and *Legacy behaviour*; the oracle stays stock
+  GSLIB.
+- Consequences: ROADMAP §2 lists the defect; the `nsec = 1` item of §6 is
+  resolved (undefined behaviour).
+
+## Finding F-043: GSLIB's order-relation count measures solver rounding (2026-12-01)
+Found while implementing step 7.
+
+- `ordrel` counts a threshold whenever its corrected value differs **at
+  all** (`ccdf(i).ne.ccdfo(i)`). Where every neighbour is below a
+  threshold, OK's estimate `Σ wᵢ` is 1 only up to rounding, so whether it is
+  "corrected" depends on whether the solver rounds it above 1. That
+  differs between `ksol` and gslib-rs's factorisation.
+- Evidence (`stats_ok`, top threshold): GSLIB counts corrections at 14.9%
+  of nodes, gslib-rs at 19.1% (6.9 SE). Counting only corrections above
+  1e-12, gslib-rs's rate falls to 3.9%. GSLIB's own report gives a mean
+  correction of 0.0026 at that threshold against 0.011–0.014 at the others:
+  most of its counted corrections are tiny too.
+- Consequence (within D-076): the statistical comparison uses the
+  **total correction size per node** (`nviol × aviol / N` from GSLIB's
+  report, `OrderViolations::total / N` in gslib-rs). Rounding-sized
+  corrections add ~1e-16 each, so it compares the behaviour; the counts
+  are printed for information.
+
+## Finding F-044: How sisim uses point soft data (2026-12-01)
+Read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`; the statistical
+fixtures `stats_soft_mb` and `stats_soft_drawn` (step 8) agree with
+gslib-rs implementing it.
+
+- **One list:** soft data are appended to the hard data (`nd` grows past
+  `nhd`, l. 465–475), so they are searched, held at nodes and sorted
+  (F-042) together; under `sstrat = 0` a soft datum competes with hard data
+  for `ndmax`, and two data on one node keep the closer (the later on a
+  tie, l. 690–697), hard or soft.
+- **A node holding a soft datum** has `sim = UNEST` and `tmp = id`
+  (l. 709–717). The node search accepts it while `tmp > 0.5`, counting it
+  against `maxsec` (l. 1088–1092) and `nodmax`; `krige` uses its prior
+  probabilities as indicators and flags it soft (l. 1206–1210). At the
+  node's own turn `tmp` is reset to 0 (l. 822), so afterwards it is an
+  ordinary simulated node.
+- **Without Markov–Bayes** its value is the one drawn in `readparm`
+  (l. 743–746; D-074). **With Markov–Bayes** it is simulated, and its own
+  soft datum is found first: the spiral table holds offset (0, 0, 0)
+  (`ctable` loops over every offset within the radius, the zero offset
+  included), and the node passes `tmp > 0.5`.
+- **Missing values:** a soft datum found by the data search is left out of
+  a threshold where its value is negative (l. 1158–1160), but a soft
+  **node's** value is used as is (l. 1208–1209): a missing code enters the
+  system as an indicator. A defect; gslib-rs leaves the soft node out of
+  that threshold's system too (D-074's rule, SI18).
+- **Median IK with Markov–Bayes:** the one system is built at `icut = 1`,
+  with `beez(1)`, threshold 1's `B`, whichever model median IK uses.
+- **The soft draw** in `readparm` corrects the soft probabilities with
+  `ordrel`, which clamps a missing (negative) code to 0. gslib-rs draws
+  from the corrected cdf at the present thresholds instead (a categorical
+  datum with a missing probability, or one missing everywhere, held
+  without Markov–Bayes, is an error).
+- **Statistics:** GSLIB's once-per-run draws make its realizations share
+  soft-held values, so `stats_soft_drawn` uses crisp (0 or 1)
+  probabilities: every draw then has the same indicators.

@@ -63,6 +63,7 @@ struct Offset {
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeSearch {
     counts: [usize; 3],
+    reach: [usize; 3],
     table: Vec<Offset>,
     max_nodes: usize,
     per_octant: Option<NonZeroUsize>,
@@ -152,6 +153,7 @@ impl NodeSearch {
         table.sort_unstable_by(order);
         Ok(Self {
             counts,
+            reach: [ex, ey, ez],
             table,
             max_nodes,
             per_octant,
@@ -162,6 +164,19 @@ impl NodeSearch {
     #[must_use]
     pub fn offsets(&self) -> Vec<[i64; 3]> {
         self.table.iter().map(|o| o.cells).collect()
+    }
+
+    /// The largest offset the table holds along each axis, in cells: no
+    /// selected node is farther from its target.
+    #[must_use]
+    pub const fn reach(&self) -> [usize; 3] {
+        self.reach
+    }
+
+    /// At most this many nodes are selected (GSLIB `nodmax`).
+    #[must_use]
+    pub const fn max_nodes(&self) -> usize {
+        self.max_nodes
     }
 
     /// The grid shape this search was built for.

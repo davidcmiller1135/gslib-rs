@@ -13,7 +13,7 @@
 
 use std::convert::Infallible;
 
-use rand::{SeedableRng, TryRng};
+use rand::{Rng, RngExt, SeedableRng, TryRng};
 use rand_chacha::ChaCha8Rng;
 
 use crate::error::{Error, Result};
@@ -141,6 +141,13 @@ impl TryRng for Acorn {
     }
 }
 
+/// A source of uniforms in [0, 1) drawn from `rng` (e.g. a realization's
+/// [`Stream`]), in the form kernels that consume uniforms one at a time
+/// take (`simulation::IndicatorSimulation::realization`).
+pub fn uniforms<R: Rng + ?Sized>(rng: &mut R) -> impl FnMut() -> f64 + '_ {
+    move || rng.random::<f64>()
+}
+
 /// GSLIB `sgsim`'s random path (`SGSIM.FOR` lines 814–842; RN5): the order
 /// in which a realization visits the nodes of `grid`, as 0-based indices.
 ///
@@ -154,7 +161,21 @@ impl TryRng for Acorn {
 /// unspecified).
 #[must_use]
 pub fn gslib_path(acorn: &mut Acorn, grid: &Grid, multiple_grid: Option<usize>) -> Vec<usize> {
-    let mut keys: Vec<f64> = (0..grid.len()).map(|_| acorn.next_acorni()).collect();
+    gslib_path_with(&mut || acorn.next_acorni(), grid, multiple_grid)
+}
+
+/// [`gslib_path`] with the draws taken from any source of uniforms.
+///
+/// The same rule then runs on a realization's default stream
+/// (`docs/spec/sisim.md` `SI2a`); with [`Acorn::next_acorni`] it is
+/// [`gslib_path`].
+#[must_use]
+pub fn gslib_path_with(
+    uniform: &mut impl FnMut() -> f64,
+    grid: &Grid,
+    multiple_grid: Option<usize>,
+) -> Vec<usize> {
+    let mut keys: Vec<f64> = (0..grid.len()).map(|_| uniform()).collect();
     if let Some(levels) = multiple_grid {
         let [nx, ny, nz] = grid.counts();
         for imult in 1..=levels {

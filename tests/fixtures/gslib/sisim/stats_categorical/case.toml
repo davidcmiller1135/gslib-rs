@@ -1,0 +1,26 @@
+schema = 1
+program = "sisim"
+description = "Statistical parity (D-076 B, SI23): 100 unconditional realizations of three categories on 16 x 16 nodes, simple kriging, full IK; per-realization category proportions, indicator semivariograms along x and y at lags 1-6, and order-relation violation rates (from the debugging file), compared with gslib-rs ensemble means within 5 standard errors."
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 100
+search_radius = 12.0
+max_data = 8
+max_nodes = 12
+seed = 5791
+categorical = true
+thresholds = [0.0, 1.0, 2.0]
+global = [0.2, 0.3, 0.5]
+
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [6.0, 6.0, 6.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [9.0, 9.0, 9.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 2, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [7.0, 7.0, 7.0] }]

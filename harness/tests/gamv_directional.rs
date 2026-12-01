@@ -26,7 +26,9 @@
 
 #[cfg(test)]
 mod gamv_directional {
-    use gslib_rs::variogram::{DirectionalVariogram, GamvLag, LagScheme, Separation, gamv};
+    use gslib_rs::variogram::{
+        DirectionalVariogram, GamvLag, LagScheme, MomentArithmetic, Separation, gamv,
+    };
     use harness::compare::{Comparison, DIRECT};
     use harness::gamv::legacy::{Legacy, build};
     use harness::gamv::{Row, Table, parse_output};
@@ -298,9 +300,15 @@ mod gamv_directional {
 
     /// Compare one fixture; returns its mismatches.
     fn check(f: &Fixture) -> Vec<String> {
+        check_with(f, MomentArithmetic::GslibOnePass)
+    }
+
+    /// Compare one fixture with the lag moments computed by `moments`.
+    fn check_with(f: &Fixture, moments: MomentArithmetic) -> Vec<String> {
         let name = f.dir.file_name().unwrap().to_string_lossy().into_owned();
         let p = Params::from_table(&f.case.parameters).unwrap();
-        let legacy = build(&f.dir, &p).unwrap();
+        let mut legacy = build(&f.dir, &p).unwrap();
+        legacy.request.policies.moments = moments;
         let text = std::fs::read_to_string(f.dir.join(OUTPUT_FILE)).unwrap();
         let tables = parse_output(&text).unwrap();
         let non_finite = tables
@@ -330,6 +338,28 @@ mod gamv_directional {
             .collect();
         assert!(!fixtures.is_empty(), "no gamv fixtures found");
         let failures: Vec<String> = fixtures.iter().flat_map(check).collect();
+        assert!(
+            failures.is_empty(),
+            "{} mismatches:\n{}",
+            failures.len(),
+            failures.join("\n")
+        );
+    }
+
+    /// D-080: with the default centred moments, every fixture still matches
+    /// GSLIB at D-015's tolerance, relative to `|m_t·m_h|` for covariances,
+    /// which bounds GSLIB's own cancellation error on these data.
+    #[test]
+    fn centred_moments_match_gslib() {
+        let fixtures: Vec<_> = oracle_case::discover(&harness::fixture_root())
+            .unwrap()
+            .into_iter()
+            .filter(|f| f.case.program == "gamv")
+            .collect();
+        let failures: Vec<String> = fixtures
+            .iter()
+            .flat_map(|f| check_with(f, MomentArithmetic::Centred))
+            .collect();
         assert!(
             failures.is_empty(),
             "{} mismatches:\n{}",

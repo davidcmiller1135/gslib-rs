@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
-Status: **specified** (grill session 2026-11-30, decisions D-068 to D-077,
-findings F-037 and F-038); not implemented. GSLIB facts are in
+Status: **specified** (grill session 2026-11-30, decisions D-068 to D-081,
+findings F-037 to F-044); steps 1–8 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -81,6 +81,12 @@ the `.par` adapter (D5), the exact-stream mode, `bicalib`.
   `OnEmptyPdf::GslibUnest`, fused loop); a draw above the sum by `≤ K·ε`
   takes the last positive category; `beyond`'s middle-3 overwrite is a
   fixed defect; all `beyond` options, as a shared pure function.
+- **`beyond`'s tabulated options** (D-078, F-039): lower option 3's
+  fallback uses the rescaled probability (legacy
+  `LowerTabulated::GslibRawProbability`); the tabulated forward direction
+  waits for `postik`; `cut(0)` is −∞. Upper option 3 continues past the
+  table from its last value to `zmax` (D-079; legacy
+  `UpperTabulated::GslibRestartAtThreshold`).
 - **Soft-data defects** (D-074): soft nodes without Markov–Bayes are drawn
   per realization (legacy `SoftDraw::OncePerRun`); soft at hard is an error
   (legacy `SoftAtHard::Drop`); a missing gridded secondary is no soft
@@ -99,10 +105,8 @@ the `.par` adapter (D5), the exact-stream mode, `bicalib`.
 
 ## Open questions
 
-- **TODO(parity-verify):** `sisim_lm` calls `setsupr` with `nsec = 1`
-  where `sisim` uses 0 (F-038); what the extra array does to the data
-  search's order is unchecked. It blocks only the `sisim_lm` fixture's
-  data search under `sstrat = 0` (ROADMAP §6).
+- Resolved: `sisim_lm`'s `nsec = 1` (F-042: undefined behaviour); its
+  fixtures use `sstrat = 1` (D-081).
 - Deferred by D-068, not open: 3-D fixtures, the `.par` adapter, the
   exact-stream mode, `bicalib`.
 
@@ -149,8 +153,11 @@ within 5 combined standard errors (D-011, D-040).
   a system as a datum, appears as a node, and counts against `nodmax`. With
   `ndmax = 2` and three data in range of which the nearest is held, the
   system holds one datum (truncation before removal, D-070).
-- **SI7 Covariance table.** Table entries equal direct evaluation within
-  `4ε·C(0)` (property test over models and grids); the node search is
+- **SI7 Covariance table.** Table entries equal direct evaluation between
+  node coordinates within `4ε·C(0) + L·4√3·ε·M`, with `M` the coordinates'
+  magnitude and `L = 3·C(0)/a_min` the model's largest slope (property test
+  over models and grids; the first bound, `4ε·C(0)` alone, ignored the
+  rounding of the coordinates themselves and failed far from the origin); the node search is
   ranked by threshold `max(⌊K/2⌋, 1)`: with thresholds of different
   ranges, swapping the ranking threshold's model changes the neighbourhood,
   swapping another does not.
@@ -182,11 +189,19 @@ within 5 combined standard errors (D-011, D-040).
   mean, max per threshold) equal GSLIB's definitions. Property: the output
   is a valid cdf (non-decreasing, in [0, 1]) or a pdf summing to 1 within
   `K·ε`, or the input has every value ≤ 0 (categorical).
-- **SI13 `beyond`.** Pure function, both directions, every option;
-  inverse then forward round-trips within `1e-12` relative where both are
-  defined; the result lies in `[zmin, zmax]`; middle option 3 returns the
-  guarded value (a regression test at an input where GSLIB's overwrite
-  differs).
+- **SI13 `beyond`.** Pure function. The inverse (p → z) for every
+  option, the forward (z → p) for options 1, 2 and 4, the tabulated
+  forward an error until `postik` (D-078). The inverse is non-decreasing in
+  p and lies in `[zmin, zmax]` (property tests, every option, the fixed
+  lower option 3 included); for options 1, 2 and 4 the
+  inverse is the forward's inverse to z's precision: p lies within `1e-12`
+  of the forward cdf 4 ulps either side of z (a bound on p alone fails
+  where the cdf is steep, F-039's note on conditioning). Lower option 3 under
+  `LowerTabulated::GslibRawProbability` reproduces F-039's probe values,
+  and `UpperTabulated::GslibRestartAtThreshold` GSLIB's restart (D-079);
+  middle option 3's guarded and overwriting expressions agree wherever both
+  are in bounds (F-039); a threshold at or below the first table value
+  reads `cut(0)` as −∞.
 - **SI14 Empty pdf.** An all-zero corrected pdf is `Error::InvalidInput`
   naming the node; under `OnEmptyPdf::GslibUnest` the node is `None` and
   no later system contains it.
@@ -221,8 +236,9 @@ within 5 combined standard errors (D-011, D-040).
   option (tabulated included) and a categorical case; middle-3 overwrite
   cases explained by reproducing GSLIB's arithmetic and counted.
 - **SI23 Statistical fixtures.** The nine cases of D-076: ensemble means
-  of proportions, indicator variograms (x, y, lags 1–6) and violation
-  rates within 5 SE of GSLIB's; data exact at their nodes in both.
+  of proportions, indicator variograms (x, y, lags 1–6) and order-relation
+  corrections (total size per node, F-043) within 5 SE of GSLIB's; data
+  exact at their nodes in both.
 - **SI24 Mutation checks.** Each comparison catches planted bugs; counts
   recorded in the finding.
 
@@ -242,30 +258,187 @@ within 5 combined standard errors (D-011, D-040).
 
 Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
 
-1. **`beyond` and `ordrel` as pure functions** (`transform` or a new
-   `ccdf` module). Tests: SI12, SI13, SI15. No dependencies.
-2. **Configuration types and validation** (`Variable`, `IndicatorModels`,
-   `IndicatorKriging`, `Secondary`, `Tails`, policies). Tests: SI1, SI2.
-   The `z ≤ t` fix lands here with its regression test.
-3. **Covariance table** (per threshold, flat; node-search ranking by a
-   given threshold). Tests: SI7. Shared with `sgsim` later.
-4. **Fused reference loop, hard data only** (continuous and categorical,
-   full and median IK, SK and OK, data at nodes, singular and empty
-   systems, empty pdf). Tests: SI6, SI8, SI9, SI10, SI11, SI14. Depends on
-   1–3.
-5. **Plan and pass** (chunks of path positions, pre-drawn uniforms,
-   `parallel` planning). Tests: SI3, SI4, SI5. Depends on 4.
-6. **Exact fixtures** (recipe case generator; harness). Tests: SI22.
-   Depends on 1 and 5 (uses ACORN and `gslib_path`, already done).
-7. **Statistical fixtures, hard data** (continuous SK, OK, median IK,
-   categorical, multiple grid). Tests: SI23, SI24 for those cases.
-   Depends on 5.
-8. **Point soft data and Markov–Bayes** (`sisim`). Tests: SI16–SI19 and
-   their two statistical cases.
+1. **`beyond` and `ordrel` as pure functions** (done: `gslib_rs::ccdf`:
+   `correct_cdf`, `correct_pdf`, `OrderViolations`, `draw_category`, `Ccdf`,
+   `ReferenceDistribution`, `Tails` with every lower, middle and upper
+   option, the inverse for all and the forward for options 1, 2 and 4).
+   - Evidence:
+     - GSLIB's values from F-039's gfortran probes reproduced: lower
+       option 3 under the legacy policy (nine draws and the no-table case)
+       and upper option 3's inverse;
+     - property tests: corrected cdfs valid and pdfs summing to 1; the
+       inverse monotone and in `[zmin, zmax]` for every option combination
+       (also at 20 000 cases); options 1, 2, 4 invert the forward to z's precision;
+       middle option 3's overwrite equal to the guarded value in bounds;
+     - the property test found two more defects, lower option 3's no-table
+       fallback and upper option 3 past the table (F-039, D-078 amended,
+       D-079), both now fixed with legacy policies;
+     - 8 planted bugs, 8 caught (`ordrel` up-pass only, `locate`
+       non-strict, each of the three tabulated fixes reverted, a strict
+       categorical draw, no step midpoint, `cut(0)` as +∞).
+   - Tests: SI12, SI13, SI15.
+2. **Configuration types and validation** (done: `simulation::indicator`:
+   `Variable` (continuous with `Tails`, categorical), `IndicatorModels`,
+   `IndicatorKriging` with `PriorMeans`, `Secondary` with `SoftData` and
+   `GriddedSecondary`/`Calibration`, `SisimPolicies` and `IndicatorConfig`,
+   which checks the parts against each other and offers `check_grid`,
+   `hard_indicators` and `soft_rows`. The `z ≤ t` fix in
+   `simulation::sisim`, with its regression test).
+   - Settled while implementing, within D-071 and D-074:
+     - point soft data's `B` must lie in [−1, 1], its theoretical range
+       (GSLIB's `sisim` does not check it; `sisim_gs` requires [0, 1],
+       kept for the calibration);
+     - prior means with soft or gridded data are refused: GSLIB has no
+       such program;
+     - under `CategoryMatch::GslibRounded`, Fortran's truncation maps
+       category −1 to 0, so with negative codes a datum can match two
+       categories, as in GSLIB (documented and tested).
+   - Evidence: 8 planted bugs, 8 caught (`z < t` in either place, `floor`
+     for Fortran's `int`, a loosened pdf tolerance, no Gaussian check,
+     `SoftAtHard::Drop` ignored, the last tie for the median threshold, the
+     calibration class boundary).
+   - Tests: SI1, SI2.
+3. **Covariance table** (done: `simulation::CovarianceTable`, flat blocks
+   x fastest, one per kriging model, spanning twice the node search's
+   reach (`NodeSearch::reach`) capped by the grid, `None` outside, where the
+   caller evaluates the model as GSLIB falls back to `cova3`;
+   `IndicatorModels::ranking` gives GSLIB's ranking model;
+   `IndicatorModels::Median` holds a separate ranking model, built by
+   `median_gslib` (F-040)).
+   - SI7's tolerance was corrected while implementing: `4ε·C(0)` alone
+     ignored the rounding of node coordinates far from the origin (a
+     property-test case at −990 with 0.1 spacing differed by 5e-14); the
+     bound now adds the model's slope times that rounding.
+   - Evidence: the property test at 5 000 cases; GSLIB's slot for K = 1…7
+     and for median IK; a ranking-threshold swap changes the node search's
+     order and any other swap does not; 6 planted bugs, 6 caught (an axis
+     spacing swapped, an off-by-one bound, the table not doubled, a missing
+     stride, a shifted ranking slot, median IK ranked by its own model).
+   - Tests: SI7.
+4. **Fused reference loop, hard data only** (done: `simulation::sis`:
+   `IndicatorSimulation::new(config, data, grid, &IndicatorSearch)` holds
+   the data at nodes, the node search ranked by GSLIB's threshold and the
+   covariance table; `realization(&mut uniform)` returns
+   `IndicatorRealization { values, violations }`. Each simulated node is
+   planned from which nodes are informed, then estimated and drawn from the
+   current values, interleaved: the fused loop. Supporting changes:
+   `Error::AtNode`, `linalg::gslib_ksol_singular`,
+   `random::gslib_path_with`).
+   - Settled while implementing, within the decisions:
+     - D-072's `OnSingular::GslibZero` with `SingularTest::GslibKsol` is
+       one policy, `IndicatorSingular::GslibZero`, since `sisim` always
+       uses the two together; `kt3d`'s enums are unchanged;
+     - errors name the node and threshold (`Error::AtNode`); the
+       realization is named by the caller that runs realizations (step 10);
+     - the categorical global pdf, typed within `1e-6` of 1 (D-071), is
+       normalised before drawing from it, so a draw cannot fall past it;
+     - uniforms are accepted in [0, 1];
+     - the node search's ellipsoid is its own parameter (GSLIB uses the
+       data search's), and an ordinary system is bordered by the sill, as
+       `kriging` does, so the rank test stays unit-free;
+     - soft and gridded secondary data and prior means are rejected with a
+       clear error until steps 8 and 9.
+   - Evidence: hand-computed two-datum SK, OK and median-IK systems; each
+     threshold kriged with its own model; GSLIB's at-node distance and tie
+     rule; truncation before removal; singular, empty and all-zero cases
+     under both policies; the global branch, also under OK; order
+     violations counted; 11 planted bugs, 11 caught (2 only after adding
+     the global-branch-under-OK and order-violation tests they exposed).
+   - Tests: SI6, SI8, SI9, SI10, SI11, SI14.
+5. **Plan and pass** (done: `IndicatorSimulation::path` draws the path
+   and every simulated node's uniform first; `plan_at` plans one path
+   position from the locations and the path only; `realization_with` plans
+   chunks of `PLAN_CHUNK = 4096` positions with a given planner and passes
+   them in path order, reporting the first error in path order;
+   `realization` plans sequentially and `parallel::indicator_realization`
+   with rayon. Under `OnEmptyPdf::GslibUnest` the fused loop runs, as D-069
+   requires).
+   - Evidence:
+     - SI3: planned equals fused, bit for bit, for continuous and
+       categorical, full and median IK, SK and OK, both search strategies,
+       the multiple grid and the legacy policies, on 24 × 24 (one chunk)
+       and 70 × 70 (two chunks); the same first error;
+     - SI4: 70 × 70 bit-identical with 1, 2 and 8 threads; realization 2
+       alone equals realization 2 of a parallel batch;
+     - SI5: plans made with one set of values, passed with another at the
+       same locations, give the second set's fused realization;
+     - 6 planted bugs, 5 caught; the sixth (a node counted as informing
+       itself) is equivalent, since the node search's table excludes the
+       zero offset (S8);
+     - timing (release, 4 cores, 150 × 150 nodes, 5 thresholds, 200 data,
+       12 data and 12 nodes): 2.63 s planned sequentially, 0.70 s on 4
+       threads (3.7×), identical output.
+   - Tests: SI3, SI4, SI5.
+6. **Exact fixtures** (done: `oracle-case::sisim` writes `SISIM.FOR`'s
+   parameter file; six cases under `tests/fixtures/gslib/sisim/`
+   (`beyond_linear`, `beyond_power`, `beyond_hyperbolic`,
+   `beyond_tabulated` on `weighted.dat`, `categorical`, `multiple_grid`),
+   no data and a radius below the spacing; `harness/tests/sisim.rs`).
+   - Evidence:
+     - all 2 520 values of GSLIB's six runs reproduced **bit for bit**,
+       twice: from the building blocks (ACORN, `gslib_path`,
+       `Tails::quantile`, `draw_category`) and by the kernel
+       (`IndicatorSimulation::realization` fed the ACORN stream, continuing
+       across realizations), with GSLIB's tabulated tails;
+     - with the default tails, 5 of the 360 tabulated draws change: F-039's
+       defects (D-078, D-079) on real draws;
+     - 6 planted bugs, 4 caught (default tails in the kernel, a fused
+       `powint`, an ulp in the table's cdf, one more grid level); the
+       survivors are a value-preserving control and a strict `≤` in the
+       categorical draw, which only a draw exactly on 0.25 or 0.5 shows
+       (`ccdf`'s unit tests cover it).
+   - Adding the generator changed the recipe, so every fixture was
+     regenerated: all 70 existing outputs are byte-identical (R3), only
+     their provenance changed.
+   - Tests: SI22.
+7. **Statistical fixtures, hard data** (done: five cases, 100
+   realizations on 16 × 16 nodes each; `harness/tests/sisim_stats.rs`).
+   - Cases: `stats_sk` (data search, on `gaussian_on_grid_sorted`, D-081),
+     `stats_ok`, `stats_median`, `stats_multiple_grid` (two-part search, on
+     `gaussian_on_grid`), `stats_categorical` (unconditional). The recipe
+     keeps `sisim.dbg` for GSLIB's order-relation report.
+   - Found on the way: GSLIB's data search scrambles values against
+     coordinates (F-042, D-081); GSLIB's correction count measures solver
+     rounding, so the correction size per node is compared instead (F-043).
+   - Evidence: 45 statistics per case (proportion, x and y indicator
+     variograms at lags 1–6, correction size per node, per threshold;
+     rates printed only), worst 1.96 SE; the data reproduced exactly at
+     their nodes in every realization of both. Planted kernel bugs: weights
+     10% low (67 mismatches), the wrong SK mean (90), held data not used as
+     nodes (63), only 4 nodes kept (18) caught; ignoring the multiple grid
+     is not visible statistically on 16 × 16 (the exact `multiple_grid`
+     fixture pins that path). The five cases run on scoped threads (24 s
+     in a debug build, 82 s sequentially).
+   - Tests: SI23, SI24 for these cases.
+8. **Point soft data and Markov–Bayes** (done: the kernel takes
+   `Secondary::Soft`; `IndicatorSearch::max_soft_nodes` (`maxsec`);
+   `IndicatorSimulation::with_soft_uniforms` for `SoftDraw::OncePerRun`;
+   F-044).
+   - Kernel: hard and kept soft data form one list (searched and held
+     together); a soft-held node is soft until its turn (value-free);
+     without Markov–Bayes it is drawn from its corrected soft distribution
+     (per realization by default), with Markov–Bayes it is simulated, its
+     own soft datum first; a value missing at a threshold leaves only that
+     threshold's system, soft nodes included (a GSLIB defect fixed, F-044);
+     Markov–Bayes scales soft covariances by `B`, `B²` and `B` (median IK:
+     threshold 1's `B`, as GSLIB).
+   - Recipe: soft data in the case schema; suite `soft_on_grid` (30 node
+     centres, smooth P1–P3 and crisp Q1–Q3); cases `stats_soft_mb`
+     (Markov–Bayes, smooth, `maxsec` 1) and `stats_soft_drawn` (no
+     Markov–Bayes, crisp, `maxsec` 2, compared under `OncePerRun`), both
+     with the two-part search (F-042).
+   - Evidence: SI16 (400 realizations follow the soft cdf; once-per-run
+     fixed and required), SI17, SI18, SI19 (a hand-built Markov–Bayes
+     system), the own datum first, the `maxsec` limit, planned = fused with
+     soft data under both searches; the two fixtures within 1.69 and
+     1.82 SE (all seven cases pass); planted soft bugs caught statistically
+     5 of 5 (Markov–Bayes off: 8 mismatches; soft diagonal `B²`: 5; own
+     datum left out: 1; `maxsec` ignored: 1, after lowering the fixtures'
+     `maxsec` from 4, where it was invisible; priors replaced by 0.5: 66).
+   - Tests: SI16–SI19, SI23 and SI24 for these cases.
 9. **Gridded secondary (`sisim_gs`) and prior means (`sisim_lm`).** Tests:
-   SI20, SI21, their statistical cases. The `sisim_lm` case with
-   `sstrat = 0` is **blocked on parity-verify** (`nsec = 1`); use
-   `sstrat = 1` until checked.
+   SI20, SI21, their statistical cases, with `sstrat = 1` (D-081: GSLIB's
+   data search is broken in both variants, F-042).
 10. **CLI.** Tests: SI25, SI26. Depends on 8 and 9.
 
 Later, outside this spec: `sgsim` adopts the table and the plan (D-069,

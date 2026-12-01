@@ -102,9 +102,28 @@ pub enum Error {
     #[error("model has no finite sill, so it has no covariance; use ordinary kriging")]
     NoCovariance,
 
+    /// An error while simulating one node of a grid, with where it happened
+    /// (D-072). The cause is kept as is, so its kind can still be matched.
+    #[error("node {node} at {location:?}{}: {source}", threshold_suffix(*.threshold))]
+    AtNode {
+        /// The node's index (x fastest).
+        node: usize,
+        /// The node's location.
+        location: crate::geometry::Point3,
+        /// The threshold or category (0-based), where one is concerned.
+        threshold: Option<usize>,
+        /// What went wrong.
+        #[source]
+        source: Box<Self>,
+    },
+
     /// Rendering a plot failed.
     #[error("plotting failed: {0}")]
     Plot(String),
+}
+
+fn threshold_suffix(threshold: Option<usize>) -> String {
+    threshold.map_or_else(String::new, |k| format!(", threshold {k}"))
 }
 
 /// `Result` specialised to [`Error`].
