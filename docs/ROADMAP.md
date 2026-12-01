@@ -147,6 +147,8 @@ behaviour in this table are recalled from memory until checked off in §6.
 | Categorical draw at p = 0 | first category, even with probability 0 (F-039) | first category with positive probability (D-078) | none (measure zero) |
 | Lag moments (`gamv` types 3, −3, 4) | one-pass `E[x²] − E[x]²`, which cancels when a lag's values are nearly equal; the correlogram is 0 when `σ_t·σ_h < 1e-20` | centred co-moments; a correlogram lag whose variance is exactly 0 is undefined (D-080, F-041) | `MomentArithmetic::GslibOnePass` |
 | sisim data search (`sstrat = 0`) | `setsupr` sorts the data's coordinates but not their values, so every datum's location is paired with another datum's value (F-042; `sisim_lm` also sorts an undeclared scalar, undefined behaviour) | values stay with their coordinates (D-081) | none (a defect) |
+| sisim soft node missing at a threshold | the negative code is used as an indicator in the system (F-044) | the soft node is left out of that threshold's system (SI18) | none (a defect) |
+| sisim soft draw with missing thresholds | missing codes clamped to 0 before `ordrel` (F-044) | the corrected cdf at the present thresholds; a categorical one is an error | none |
 | Power model nugget | **defect:** the nugget cancels out of γ (`cova3` puts `c0` in `cmax`, F-006) | the nugget applies at every h > 0 | not planned (GSLIB defect) |
 
 ## 3. Validation strategy

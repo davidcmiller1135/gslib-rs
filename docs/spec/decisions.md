@@ -3734,3 +3734,40 @@ Found while implementing step 7.
   report, `OrderViolations::total / N` in gslib-rs). Rounding-sized
   corrections add ~1e-16 each, so it compares the behaviour; the counts
   are printed for information.
+
+## Finding F-044: How sisim uses point soft data (2026-12-01)
+Read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`; the statistical
+fixtures `stats_soft_mb` and `stats_soft_drawn` (step 8) agree with
+gslib-rs implementing it.
+
+- **One list:** soft data are appended to the hard data (`nd` grows past
+  `nhd`, l. 465–475), so they are searched, held at nodes and sorted
+  (F-042) together; under `sstrat = 0` a soft datum competes with hard data
+  for `ndmax`, and two data on one node keep the closer (the later on a
+  tie, l. 690–697), hard or soft.
+- **A node holding a soft datum** has `sim = UNEST` and `tmp = id`
+  (l. 709–717). The node search accepts it while `tmp > 0.5`, counting it
+  against `maxsec` (l. 1088–1092) and `nodmax`; `krige` uses its prior
+  probabilities as indicators and flags it soft (l. 1206–1210). At the
+  node's own turn `tmp` is reset to 0 (l. 822), so afterwards it is an
+  ordinary simulated node.
+- **Without Markov–Bayes** its value is the one drawn in `readparm`
+  (l. 743–746; D-074). **With Markov–Bayes** it is simulated, and its own
+  soft datum is found first: the spiral table holds offset (0, 0, 0)
+  (`ctable` loops over every offset within the radius, the zero offset
+  included), and the node passes `tmp > 0.5`.
+- **Missing values:** a soft datum found by the data search is left out of
+  a threshold where its value is negative (l. 1158–1160), but a soft
+  **node's** value is used as is (l. 1208–1209): a missing code enters the
+  system as an indicator. A defect; gslib-rs leaves the soft node out of
+  that threshold's system too (D-074's rule, SI18).
+- **Median IK with Markov–Bayes:** the one system is built at `icut = 1`,
+  with `beez(1)`, threshold 1's `B`, whichever model median IK uses.
+- **The soft draw** in `readparm` corrects the soft probabilities with
+  `ordrel`, which clamps a missing (negative) code to 0. gslib-rs draws
+  from the corrected cdf at the present thresholds instead (a categorical
+  datum with a missing probability, or one missing everywhere, held
+  without Markov–Bayes, is an error).
+- **Statistics:** GSLIB's once-per-run draws make its realizations share
+  soft-held values, so `stats_soft_drawn` uses crisp (0 or 1)
+  probabilities: every draw then has the same indicators.

@@ -41,7 +41,8 @@ mod sisim_stats {
     use gslib_rs::search::{DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent};
     use gslib_rs::simulation::{
         Axis, Grid, IndicatorConditioning, IndicatorConfig, IndicatorKriging, IndicatorModels,
-        IndicatorSearch, IndicatorSimulation, Secondary, SisimPolicies, Variable,
+        IndicatorSearch, IndicatorSimulation, Secondary, SisimPolicies, SoftData, SoftDraw,
+        Variable,
     };
     use harness::compare::Comparison;
     use oracle_case::Fixture;
@@ -74,8 +75,42 @@ mod sisim_stats {
             .collect()
     }
 
-    /// The case as a gslib-rs configuration, with default policies.
-    fn config(p: &Params) -> IndicatorConfig {
+    /// The case's point soft data: GSLIB reads a negative value as missing
+    /// (none here).
+    fn soft(f: &Fixture, p: &Params) -> Secondary {
+        let Some(soft) = &p.soft else {
+            return Secondary::None;
+        };
+        let file = parse_gslib(&std::fs::read_to_string(f.dir.join(&soft.file)).unwrap()).unwrap();
+        let col = |c: u32| file.column(usize::try_from(c - 1).unwrap()).unwrap();
+        let [cx, cy, cz] = soft.coordinate_columns.map(col);
+        let columns: Vec<Vec<f64>> = soft.indicator_columns.iter().map(|&c| col(c)).collect();
+        let locations = (0..file.nrows())
+            .map(|i| Point3::new(cx[i], cy[i], cz[i]))
+            .collect();
+        let indicators = (0..file.nrows())
+            .flat_map(|i| {
+                columns
+                    .iter()
+                    .map(move |c| Some(c[i]).filter(|v| *v >= 0.0))
+            })
+            .collect();
+        Secondary::Soft(
+            SoftData::new(
+                locations,
+                p.thresholds.len(),
+                indicators,
+                soft.markov_bayes.clone(),
+            )
+            .unwrap(),
+        )
+    }
+
+    /// The case as a gslib-rs configuration, with default policies except,
+    /// without Markov–Bayes, GSLIB's soft draws once per run (the
+    /// fixtures' soft data are then crisp, so the draws cannot bias the
+    /// statistics).
+    fn config(f: &Fixture, p: &Params) -> IndicatorConfig {
         let variable = if p.categorical {
             Variable::categorical(p.thresholds.clone(), p.global.clone()).unwrap()
         } else {
@@ -109,14 +144,15 @@ mod sisim_stats {
         } else {
             IndicatorKriging::Simple
         };
-        IndicatorConfig::new(
-            variable,
-            models,
-            kriging,
-            Secondary::None,
-            SisimPolicies::default(),
-        )
-        .unwrap()
+        let soft_draw = match &p.soft {
+            Some(s) if s.markov_bayes.is_none() => SoftDraw::OncePerRun,
+            Some(_) | None => SoftDraw::PerRealization,
+        };
+        let policies = SisimPolicies {
+            soft_draw,
+            ..SisimPolicies::default()
+        };
+        IndicatorConfig::new(variable, models, kriging, soft(f, p), policies).unwrap()
     }
 
     /// gslib-rs's realizations, each on stream k of the case's seed, with
@@ -126,8 +162,8 @@ mod sisim_stats {
     /// corrections as (count, total size).
     type Run = (Vec<f64>, Vec<(usize, f64)>);
 
-    fn ours(p: &Params, g: &Grid, data: &[Sample]) -> Vec<Run> {
-        let config = config(p);
+    fn ours(fixture: &Fixture, p: &Params, lattice: &Grid, data: &[Sample]) -> Vec<Run> {
+        let config = config(fixture, p);
         let ellipsoid = SearchEllipsoid::isotropic(p.search_radius).unwrap();
         let search = IndicatorSearch {
             conditioning: if p.assign_to_nodes {
@@ -142,11 +178,19 @@ mod sisim_stats {
             },
             nodes: ellipsoid,
             max_nodes: usize::try_from(p.max_nodes).unwrap(),
-            max_soft_nodes: 1,
+            max_soft_nodes: p
+                .soft
+                .as_ref()
+                .map_or(1, |s| usize::try_from(s.max_soft_nodes).unwrap()),
             extent: TableExtent::Gslib { max: [71, 71, 1] },
             multiple_grid: (p.multiple_grid > 0).then(|| usize::try_from(p.multiple_grid).unwrap()),
         };
-        let sim = IndicatorSimulation::new(&config, data, g, &search).unwrap();
+        let mut sim = IndicatorSimulation::new(&config, data, lattice, &search).unwrap();
+        if config.policies().soft_draw == SoftDraw::OncePerRun {
+            // The once-per-run draws come from a stream of their own.
+            let mut stream = Seed(u64::from(p.seed)).realization(u64::MAX);
+            sim = sim.with_soft_uniforms(&mut uniforms(&mut stream)).unwrap();
+        }
         let k = p.thresholds.len();
         (0..u64::from(p.realizations))
             .map(|r| {
@@ -260,7 +304,7 @@ mod sisim_stats {
             &std::fs::read_to_string(f.dir.join(DEBUG_FILE)).unwrap(),
             thresholds,
         );
-        let ours = ours(&p, &lattice, &data);
+        let ours = ours(f, &p, &lattice, &data);
         let mut cmp = Comparison::new(&f.case);
         let runs = usize::try_from(p.realizations).unwrap();
         cmp.structure(
@@ -363,7 +407,7 @@ mod sisim_stats {
             .filter(|f| f.case.program == "sisim")
             .filter(|f| statistical(&Params::from_table(&f.case.parameters).unwrap()))
             .collect();
-        assert_eq!(fixtures.len(), 5, "the five statistical cases");
+        assert_eq!(fixtures.len(), 7, "the seven statistical cases");
         // The cases are independent: check them on scoped threads, then
         // gather the failures in fixture order.
         let failures: Vec<String> = std::thread::scope(|scope| {

@@ -1,6 +1,6 @@
 schema = 1
 program = "sisim"
-description = "Statistical parity (D-076 B, SI23): 100 realizations on 16 x 16 nodes, SK, full IK, conditioned on gaussian_on_grid's 12 hard data and soft_on_grid's 30 soft data (smooth prior probabilities P1-P3) with Markov-Bayes (B = 0.6, 0.5, 0.6), at most 4 soft nodes per system, the two-part search (sstrat = 1; F-042). Soft-held nodes are simulated in every realization, their own soft datum first. Compared with gslib-rs's ensemble within 5 standard errors; hard data reproduced at their nodes."
+description = "Statistical parity (D-076 B, SI23): 100 realizations on 16 x 16 nodes, SK, full IK, conditioned on gaussian_on_grid's 12 hard data and soft_on_grid's 30 soft data (smooth prior probabilities P1-P3) with Markov-Bayes (B = 0.6, 0.5, 0.6), at most 1 soft node per system (SISIM.PAR's default), the two-part search (sstrat = 1; F-042). Soft-held nodes are simulated in every realization, their own soft datum first. Compared with gslib-rs's ensemble within 5 standard errors; hard data reproduced at their nodes."
 inputs = ["gaussian_on_grid.dat", "soft_on_grid.dat"]
 
 [parameters]
@@ -25,7 +25,7 @@ file = "soft_on_grid.dat"
 coordinate_columns = [1, 2, 3]
 indicator_columns = [4, 5, 6]
 markov_bayes = [0.6, 0.5, 0.6]
-max_soft_nodes = 4
+max_soft_nodes = 1
 
 [[parameters.models]]
 nugget = 0.05

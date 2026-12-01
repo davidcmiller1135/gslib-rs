@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
 Status: **specified** (grill session 2026-11-30, decisions D-068 to D-081,
-findings F-037 to F-043); steps 1–7 done. GSLIB facts are in
+findings F-037 to F-044); steps 1–8 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -410,8 +410,32 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
      fixture pins that path). The five cases run on scoped threads (24 s
      in a debug build, 82 s sequentially).
    - Tests: SI23, SI24 for these cases.
-8. **Point soft data and Markov–Bayes** (`sisim`). Tests: SI16–SI19 and
-   their two statistical cases.
+8. **Point soft data and Markov–Bayes** (done: the kernel takes
+   `Secondary::Soft`; `IndicatorSearch::max_soft_nodes` (`maxsec`);
+   `IndicatorSimulation::with_soft_uniforms` for `SoftDraw::OncePerRun`;
+   F-044).
+   - Kernel: hard and kept soft data form one list (searched and held
+     together); a soft-held node is soft until its turn (value-free);
+     without Markov–Bayes it is drawn from its corrected soft distribution
+     (per realization by default), with Markov–Bayes it is simulated, its
+     own soft datum first; a value missing at a threshold leaves only that
+     threshold's system, soft nodes included (a GSLIB defect fixed, F-044);
+     Markov–Bayes scales soft covariances by `B`, `B²` and `B` (median IK:
+     threshold 1's `B`, as GSLIB).
+   - Recipe: soft data in the case schema; suite `soft_on_grid` (30 node
+     centres, smooth P1–P3 and crisp Q1–Q3); cases `stats_soft_mb`
+     (Markov–Bayes, smooth, `maxsec` 1) and `stats_soft_drawn` (no
+     Markov–Bayes, crisp, `maxsec` 2, compared under `OncePerRun`), both
+     with the two-part search (F-042).
+   - Evidence: SI16 (400 realizations follow the soft cdf; once-per-run
+     fixed and required), SI17, SI18, SI19 (a hand-built Markov–Bayes
+     system), the own datum first, the `maxsec` limit, planned = fused with
+     soft data under both searches; the two fixtures within 1.69 and
+     1.82 SE (all seven cases pass); planted soft bugs caught statistically
+     5 of 5 (Markov–Bayes off: 8 mismatches; soft diagonal `B²`: 5; own
+     datum left out: 1; `maxsec` ignored: 1, after lowering the fixtures'
+     `maxsec` from 4, where it was invisible; priors replaced by 0.5: 66).
+   - Tests: SI16–SI19, SI23 and SI24 for these cases.
 9. **Gridded secondary (`sisim_gs`) and prior means (`sisim_lm`).** Tests:
    SI20, SI21, their statistical cases, with `sstrat = 1` (D-081: GSLIB's
    data search is broken in both variants, F-042).

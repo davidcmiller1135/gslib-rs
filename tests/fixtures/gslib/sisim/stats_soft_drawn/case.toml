@@ -1,6 +1,6 @@
 schema = 1
 program = "sisim"
-description = "Statistical parity (D-076 B, SI23): as stats_soft_mb without Markov-Bayes, on soft_on_grid's crisp probabilities Q1-Q3 (0 or 1). GSLIB draws each soft-held node once per run (D-074's defect; gslib-rs's SoftDraw::OncePerRun); with crisp classes every draw has the same indicators, so the once-per-run draw cannot bias the ensemble statistics, which use indicators only. Soft nodes enter other nodes' systems with their prior probabilities until their turn."
+description = "Statistical parity (D-076 B, SI23): as stats_soft_mb without Markov-Bayes, on soft_on_grid's crisp probabilities Q1-Q3 (0 or 1). GSLIB draws each soft-held node once per run (D-074's defect; gslib-rs's SoftDraw::OncePerRun); with crisp classes every draw has the same indicators, so the once-per-run draw cannot bias the ensemble statistics, which use indicators only. Soft nodes (at most 2 per system) enter other nodes' systems with their prior probabilities until their turn."
 inputs = ["gaussian_on_grid.dat", "soft_on_grid.dat"]
 
 [parameters]
@@ -24,7 +24,7 @@ assign_to_nodes = true
 file = "soft_on_grid.dat"
 coordinate_columns = [1, 2, 3]
 indicator_columns = [7, 8, 9]
-max_soft_nodes = 4
+max_soft_nodes = 2
 
 [[parameters.models]]
 nugget = 0.05
