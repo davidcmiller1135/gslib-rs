@@ -48,6 +48,29 @@ pub struct IndicatorModel {
     pub structures: Vec<Structure>,
 }
 
+/// Point soft indicator data (`sisim`'s "file with soft indicator input").
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SoftParams {
+    /// The soft data file.
+    pub file: String,
+    /// 1-based columns of x, y and z (0: not used).
+    #[serde(default = "default_coordinates")]
+    pub coordinate_columns: [u32; 3],
+    /// 1-based column of each threshold's prior probability.
+    pub indicator_columns: Vec<u32>,
+    /// `B(z)` per threshold for Markov–Bayes (`imbsim = 1`); absent: off.
+    #[serde(default)]
+    pub markov_bayes: Option<Vec<f64>>,
+    /// `maxsec`: at most this many soft nodes per system.
+    #[serde(default = "default_max_soft")]
+    pub max_soft_nodes: u32,
+}
+
+const fn default_max_soft() -> u32 {
+    1
+}
+
 /// A tail or middle option and its parameter (`ltail ltpar`, …).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,6 +157,9 @@ pub struct Params {
     /// One model per threshold (default: spherical, sill 1, range 10).
     #[serde(default)]
     pub models: Vec<IndicatorModel>,
+    /// Point soft data; absent: none (the soft file does not exist).
+    #[serde(default)]
+    pub soft: Option<SoftParams>,
 }
 
 const fn default_coordinates() -> [u32; 3] {
@@ -226,6 +252,19 @@ impl Params {
         if options.contains(&3) && p.table.is_none() {
             return Err("an option 3 needs a table file".to_owned());
         }
+        if let Some(soft) = &p.soft {
+            if soft.indicator_columns.len() != k
+                || soft.indicator_columns.contains(&0)
+                || soft.markov_bayes.as_ref().is_some_and(|b| b.len() != k)
+            {
+                return Err(
+                    "soft data need one indicator column (and one B) per threshold".to_owned(),
+                );
+            }
+            if soft.file.trim().is_empty() || soft.file.len() > 40 {
+                return Err(format!("{}: file names have 1 to 40 characters", soft.file));
+            }
+        }
         for name in [&p.data, &p.table].into_iter().flatten() {
             if name.trim().is_empty() || name.len() > 40 {
                 return Err(format!("{name}: file names have 1 to 40 characters"));
@@ -260,6 +299,44 @@ impl Params {
         } else {
             self.models.clone()
         }
+    }
+
+    /// The soft data's four lines: the file, its columns, `imbsim`, `B(z)`.
+    /// Without soft data the file does not exist and `readparm` skips the
+    /// other three lines.
+    fn soft_lines(&self) -> String {
+        let columns = |c: &[u32]| c.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+        self.soft.as_ref().map_or_else(
+            || {
+                format!(
+                    "{NO_SOFT_FILE}   \\file with soft indicator input\n\
+                     1 2 0 3   \\columns for X,Y,Z, and indicators\n\
+                     0   \\Markov-Bayes simulation (0=no,1=yes)\n\
+                     0.5   \\calibration B(z) values"
+                )
+            },
+            |soft| {
+                let b = soft.markov_bayes.as_ref().map_or_else(
+                    || "0.5".to_owned(),
+                    |b| {
+                        b.iter()
+                            .map(|v| format!("{v:?}"))
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    },
+                );
+                format!(
+                    "{}   \\file with soft indicator input\n\
+                     {} {}   \\columns for X,Y,Z, and indicators\n\
+                     {}   \\Markov-Bayes simulation (0=no,1=yes)\n\
+                     {b}   \\calibration B(z) values",
+                    soft.file,
+                    columns(&soft.coordinate_columns),
+                    columns(&soft.indicator_columns),
+                    u8::from(soft.markov_bayes.is_some()),
+                )
+            },
+        )
     }
 
     /// `zmin zmax`, the three options and the tabulated-values file.
@@ -363,10 +440,7 @@ impl Params {
             "{cx} {cy} {cz} {}   \\columns for X,Y,Z, and variable",
             self.variable_column
         ));
-        line(format!("{NO_SOFT_FILE}   \\file with soft indicator input"));
-        line("1 2 0 3   \\columns for X,Y,Z, and indicators".to_owned());
-        line("0   \\Markov-Bayes simulation (0=no,1=yes)".to_owned());
-        line("0.5   \\calibration B(z) values".to_owned());
+        line(self.soft_lines());
         line("-1.0e21 1.0e21   \\trimming limits".to_owned());
         // The bounds, tail options and tabulated values.
         let mut tail = String::new();
@@ -388,7 +462,10 @@ impl Params {
             "{}   \\maximum previous nodes for each kriging",
             self.max_nodes
         ));
-        line("1   \\maximum soft indicator nodes for kriging".to_owned());
+        line(format!(
+            "{}   \\maximum soft indicator nodes for kriging",
+            self.soft.as_ref().map_or(1, |s| s.max_soft_nodes)
+        ));
         line(format!(
             "{}   \\assign data to nodes? (0=no,1=yes)",
             u8::from(self.assign_to_nodes)
@@ -441,6 +518,22 @@ mod tests {
         assert!(lines[38].starts_with("0 "), "SK: {par}");
         // Two thresholds, one structure each: three lines per model.
         assert_eq!(lines.len(), 39 + 2 * 3);
+    }
+
+    #[test]
+    fn soft_data_lines() {
+        let with_soft = PARAMS.to_owned()
+            + "\n[soft]\nfile = \"soft.dat\"\ncoordinate_columns = [1, 2, 3]\nindicator_columns = [4, 5]\nmarkov_bayes = [0.6, 0.5]\nmax_soft_nodes = 4";
+        let par = parse(&with_soft).unwrap().to_par();
+        let lines: Vec<&str> = par.lines().collect();
+        assert!(lines[10].starts_with("soft.dat "), "{par}");
+        assert!(lines[11].starts_with("1 2 3 4 5 "), "{par}");
+        assert!(lines[12].starts_with("1 "), "Markov-Bayes on: {par}");
+        assert!(lines[13].starts_with("0.6 0.5 "), "{par}");
+        assert!(lines[31].starts_with("4 "), "maxsec: {par}");
+        assert_eq!(lines.len(), 39 + 2 * 3, "the same layout");
+        let wrong = PARAMS.to_owned() + "\n[soft]\nfile = \"soft.dat\"\nindicator_columns = [4]";
+        assert!(parse(&wrong).is_err(), "one column per threshold");
     }
 
     #[test]

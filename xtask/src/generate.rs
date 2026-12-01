@@ -81,11 +81,12 @@ fn prepare(program: &str, parameters: &toml::Table, inputs: &[String]) -> AppRes
         }
         "sisim" => {
             let p = sisim::Params::from_table(parameters)?;
-            let files: Vec<&str> = [&p.data, &p.table]
+            let mut files: Vec<&str> = [&p.data, &p.table]
                 .into_iter()
                 .flatten()
                 .map(String::as_str)
                 .collect();
+            files.extend(p.soft.as_ref().map(|s| s.file.as_str()));
             require_inputs(&files, inputs)?;
             Ok(Run {
                 par: p.to_par(),

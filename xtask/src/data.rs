@@ -313,6 +313,49 @@ fn gaussian_on_grid_sorted(rng: &mut ChaCha8Rng) -> Rows {
     data
 }
 
+const SOFT_COLUMNS: &[&str] = &["X", "Y", "Z", "P1", "P2", "P3", "Q1", "Q2", "Q3"];
+
+/// Soft indicator data for `sisim` at 30 node centres of the 16 x 16 grid of
+/// `gaussian_on_grid`, none at one of its data's nodes: P1-P3 the prior
+/// probability of being at or below -0.8, 0 and 0.8 under a smooth local
+/// mean (`Φ((t − m)/0.6)`, `m = 0.8·sin(x/4)·cos(y/5)`), Q1-Q3 the same
+/// rounded to 0 or 1 (crisp classes).
+fn soft_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let mut hard = ChaCha8Rng::seed_from_u64(13);
+    let taken: Vec<(f64, f64)> = gaussian_on_grid(&mut hard)
+        .rows
+        .iter()
+        .filter_map(|r| Some((*r.first()?, *r.get(1)?)))
+        .collect();
+    let mut nodes: Vec<(f64, f64)> = Vec::new();
+    while nodes.len() < 30 {
+        let centre = |k: u32| f64::from(k) + 0.5;
+        let node = (
+            centre(rng.random_range(0..16_u32)),
+            centre(rng.random_range(0..16_u32)),
+        );
+        if !nodes.contains(&node) && !taken.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    let rows = nodes
+        .into_iter()
+        .map(|(x, y)| {
+            let m = 0.8 * (x / 4.0).sin() * (y / 5.0).cos();
+            let p: Vec<f64> = [-0.8, 0.0, 0.8]
+                .iter()
+                .map(|t| rounded(gslib_rs::transform::standard_normal_cdf((t - m) / 0.6), 4))
+                .collect();
+            let q: Vec<f64> = p.iter().map(|v| v.round()).collect();
+            [vec![x, y, 0.5], p, q].concat()
+        })
+        .collect();
+    Rows {
+        names: SOFT_COLUMNS,
+        rows,
+    }
+}
+
 /// A 7 x 7 regular 2-D grid (spacing 1, origin 0, x fastest) with a normal
 /// V and a positive lognormal W.
 fn grid_2d(rng: &mut ChaCha8Rng) -> Rows {
@@ -413,7 +456,7 @@ fn secondary_grid(_: &mut ChaCha8Rng) -> Rows {
 }
 
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 18] = [
+pub(crate) const SUITES: [Suite; 19] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -510,6 +553,13 @@ pub(crate) const SUITES: [Suite; 18] = [
         seed: 18,
         note: "As gaussian_on_grid (12 standard normal values at distinct node centres of a 16 x 16 grid), with the rows in node order: already in GSLIB's super-block order, so sisim's data search keeps each value with its coordinates despite F-042's sorting defect.",
         build: gaussian_on_grid_sorted,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "soft_on_grid",
+        seed: 19,
+        note: "Soft indicator data for sisim at 30 node centres of gaussian_on_grid's 16 x 16 grid, none at its data's nodes: P1-P3 smooth prior probabilities of being at or below -0.8, 0 and 0.8, Q1-Q3 the same rounded to 0 or 1 (crisp classes).",
+        build: soft_on_grid,
         format: Format::Gslib,
     },
     Suite {
