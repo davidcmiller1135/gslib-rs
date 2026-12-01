@@ -1,0 +1,30 @@
+schema = 1
+program = "sisim"
+description = "Statistical parity (D-076 B, SI23): 100 realizations on 16 x 16 nodes, conditioned on 12 data at node centres; per-realization proportions at or below each threshold, indicator semivariograms along x and y at lags 1-6, and order-relation violation rates (from the debugging file), compared with gslib-rs ensemble means within 5 standard errors; the data reproduced at their nodes. Continuous, three thresholds, simple kriging, full IK with a model per threshold."
+inputs = ["gaussian_on_grid.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 100
+search_radius = 12.0
+max_data = 8
+max_nodes = 12
+seed = 1357
+thresholds = [-0.8, 0.0, 0.8]
+global = [0.2, 0.5, 0.8]
+bounds = [-4.0, 4.0]
+data = "gaussian_on_grid.dat"
+coordinate_columns = [1, 2, 3]
+variable_column = 4
+
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [6.0, 6.0, 6.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [9.0, 9.0, 9.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 2, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [7.0, 7.0, 7.0] }]

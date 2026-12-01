@@ -24,6 +24,10 @@ use crate::vmodel::{MAX_STRUCTURES, Structure};
 
 /// The realizations file the recipe asks `sisim` to write.
 pub const OUTPUT_FILE: &str = "sisim.out";
+/// The debugging file: at every debugging level `sisim` writes there, per
+/// realization, the cdf it reproduced and its order-relation corrections
+/// per threshold (`SISIM.FOR` l. 855–888).
+pub const DEBUG_FILE: &str = "sisim.dbg";
 /// A data file name that the case never provides (unconditional).
 pub const NO_DATA_FILE: &str = "nodata.dat";
 /// A soft data file name that the case never provides.
@@ -369,7 +373,7 @@ impl Params {
         self.write_distribution(&mut tail);
         line(tail.trim_end().to_owned());
         line("0   \\debugging level: 0,1,2,3".to_owned());
-        line("sisim.dbg   \\file for debugging output".to_owned());
+        line(format!("{DEBUG_FILE}   \\file for debugging output"));
         line(format!("{OUTPUT_FILE}   \\file for simulation output"));
         line(format!("{}   \\number of realizations", self.realizations));
         line(format!("{nx} {xmn:?} {xsiz:?}   \\nx,xmn,xsiz"));

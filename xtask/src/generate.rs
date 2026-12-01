@@ -89,7 +89,7 @@ fn prepare(program: &str, parameters: &toml::Table, inputs: &[String]) -> AppRes
             require_inputs(&files, inputs)?;
             Ok(Run {
                 par: p.to_par(),
-                outputs: vec![sisim::OUTPUT_FILE],
+                outputs: vec![sisim::OUTPUT_FILE, sisim::DEBUG_FILE],
             })
         }
         other => Err(format!("no fixture generator for {other} yet").into()),
