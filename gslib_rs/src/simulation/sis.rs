@@ -38,7 +38,9 @@
 use nalgebra::{DMatrix, DVector};
 
 use crate::ccdf::{Ccdf, OrderViolations, correct_cdf, correct_pdf, draw_category};
-use crate::error::{Error, Result};
+use std::ops::Range;
+
+use crate::error::{Error, Result, check_lengths};
 use crate::geometry::Point3;
 use crate::linalg::{Rank, gslib_ksol_singular, solve_general, solve_spd, symmetric_matrix};
 use crate::model::CovarianceModel;
@@ -87,6 +89,44 @@ pub struct IndicatorSearch {
     pub extent: TableExtent,
     /// The multiple-grid levels (`mults = 1`, `nmult`), or `None`.
     pub multiple_grid: Option<usize>,
+}
+
+/// Path positions planned at a time (D-069).
+///
+/// Fixed by the algorithm, not the thread count, so a planned realization
+/// does not depend on how a chunk is computed. It bounds the memory the plans
+/// of one chunk take.
+pub const PLAN_CHUNK: usize = 4096;
+
+/// A realization's random path and its simulated nodes' uniforms
+/// ([`IndicatorSimulation::path`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct RealizationPath {
+    /// Node indices in visiting order.
+    order: Vec<usize>,
+    /// Each node's position in `order`.
+    rank: Vec<usize>,
+    /// The uniform of each position; NaN for a node holding a datum.
+    uniforms: Vec<f64>,
+}
+
+impl RealizationPath {
+    /// The nodes in visiting order.
+    #[must_use]
+    pub fn order(&self) -> &[usize] {
+        &self.order
+    }
+}
+
+/// The plan of one path position ([`IndicatorSimulation::plan_at`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlannedNode(Planned);
+
+#[derive(Debug, Clone, PartialEq)]
+enum Planned {
+    /// The node holds a datum.
+    Held,
+    Node(NodePlan),
 }
 
 /// One realization: a value per node (x fastest), and the order-relation
@@ -237,23 +277,134 @@ impl<'a> IndicatorSimulation<'a> {
         })
     }
 
-    /// One realization, drawing its uniforms in [0, 1] from `uniform`: the
-    /// path's first, then one per simulated node in path order (`SI2a`).
+    /// The realization's random path and the uniform of every simulated
+    /// node, drawn from `uniform` before anything else, in the order the
+    /// fused loop consumes them (`SI2a`): one per node for the path, then
+    /// one per simulated node in path order.
+    pub fn path(&self, uniform: &mut impl FnMut() -> f64) -> RealizationPath {
+        let order = gslib_path_with(uniform, self.grid, self.multiple_grid);
+        let mut rank = vec![0; order.len()];
+        for (position, &node) in order.iter().enumerate() {
+            if let Some(r) = rank.get_mut(node) {
+                *r = position;
+            }
+        }
+        let uniforms = order
+            .iter()
+            .map(|&node| {
+                if self.is_held(node) {
+                    f64::NAN
+                } else {
+                    uniform()
+                }
+            })
+            .collect();
+        RealizationPath {
+            order,
+            rank,
+            uniforms,
+        }
+    }
+
+    /// The plan of path position `position` (D-069): which data and nodes
+    /// its systems hold and their weights. It depends on the path and the
+    /// locations only, never on a value, so any positions may be planned in
+    /// any order, on any thread.
+    ///
+    /// # Errors
+    /// As [`IndicatorSimulation::realization`], for this position's systems;
+    /// [`Error::InvalidInput`] if `position` is outside the path.
+    pub fn plan_at(&self, path: &RealizationPath, position: usize) -> Result<PlannedNode> {
+        let node = *path.order.get(position).ok_or_else(|| {
+            Error::invalid("path position", format!("{position} is outside the path"))
+        })?;
+        if self.is_held(node) {
+            return Ok(PlannedNode(Planned::Held));
+        }
+        // Informed: held, or earlier in the path (every earlier node is
+        // simulated, since only `OnEmptyPdf::GslibUnest` can leave one
+        // empty, and that policy runs the fused loop).
+        let informed =
+            |i: usize| self.is_held(i) || path.rank.get(i).is_some_and(|&r| r < position);
+        self.plan(node, informed)
+            .map(|p| PlannedNode(Planned::Node(p)))
+    }
+
+    /// One realization, drawing its uniforms in [0, 1] from `uniform`
+    /// ([`IndicatorSimulation::path`]), planned position by position in
+    /// chunks of [`PLAN_CHUNK`] and passed in path order. Bit for bit the
+    /// fused loop's result (SI3).
     ///
     /// # Errors
     /// [`Error::AtNode`] around a singular system, a too-small OK system, an
-    /// all-zero pdf (D-072, D-073), or a uniform outside [0, 1].
+    /// all-zero pdf (D-072, D-073), or a uniform outside [0, 1]: the first in
+    /// path order.
     pub fn realization(&self, uniform: &mut impl FnMut() -> f64) -> Result<IndicatorRealization> {
-        let k = self.config.variable().len();
+        self.realization_with(uniform, |path, positions| {
+            positions.map(|p| self.plan_at(path, p)).collect()
+        })
+    }
+
+    /// [`IndicatorSimulation::realization`] with the planning of each chunk
+    /// done by `plan_chunk`, which must return the plan of every position of
+    /// the range it is given, in order: e.g. computed in parallel
+    /// ([`crate::parallel::indicator_realization`]). The chunks are fixed by
+    /// the algorithm ([`PLAN_CHUNK`]), so the result does not depend on how
+    /// `plan_chunk` computes them.
+    ///
+    /// Under [`OnEmptyPdf::GslibUnest`] a node can stay uninformed, which
+    /// depends on values, so the fused loop runs instead and `plan_chunk`
+    /// is not called (D-069).
+    ///
+    /// # Errors
+    /// As [`IndicatorSimulation::realization`]; [`Error::LengthMismatch`] if
+    /// `plan_chunk` returns the wrong number of plans.
+    pub fn realization_with<P>(
+        &self,
+        uniform: &mut impl FnMut() -> f64,
+        mut plan_chunk: P,
+    ) -> Result<IndicatorRealization>
+    where
+        P: FnMut(&RealizationPath, Range<usize>) -> Vec<Result<PlannedNode>>,
+    {
+        if self.config.policies().empty_pdf == OnEmptyPdf::GslibUnest {
+            return self.fused(uniform);
+        }
+        let path = self.path(uniform);
+        let (mut values, mut violations) = self.start();
+        let len = path.order.len();
+        let mut start = 0;
+        while start < len {
+            let positions = start..len.min(start.saturating_add(PLAN_CHUNK));
+            let plans = plan_chunk(&path, positions.clone());
+            check_lengths("plans of a chunk", positions.len(), plans.len())?;
+            for (position, plan) in positions.clone().zip(plans) {
+                let Planned::Node(plan) = plan?.0 else {
+                    continue;
+                };
+                let (Some(&node), Some(&u)) =
+                    (path.order.get(position), path.uniforms.get(position))
+                else {
+                    continue;
+                };
+                let value = self.draw(node, &plan, &values, u, &mut violations)?;
+                if let Some(slot) = values.get_mut(node) {
+                    *slot = value;
+                }
+            }
+            start = positions.end;
+        }
+        Ok(IndicatorRealization { values, violations })
+    }
+
+    /// The fused loop (step 4): each node planned from the current values
+    /// and drawn at once. The reference the planned realization is checked
+    /// against, and the loop [`OnEmptyPdf::GslibUnest`] needs.
+    pub(crate) fn fused(&self, uniform: &mut impl FnMut() -> f64) -> Result<IndicatorRealization> {
         let path = gslib_path_with(uniform, self.grid, self.multiple_grid);
-        let mut values: Vec<Option<f64>> = self
-            .held
-            .iter()
-            .map(|row| row.and_then(|r| self.data.get(r)).map(Sample::value))
-            .collect();
-        let mut violations = OrderViolations::new(k);
+        let (mut values, mut violations) = self.start();
         for &node in &path {
-            if self.held.get(node).copied().flatten().is_some() {
+            if self.is_held(node) {
                 continue;
             }
             let plan = self.plan(node, |i| values.get(i).copied().flatten().is_some())?;
@@ -264,6 +415,20 @@ impl<'a> IndicatorSimulation<'a> {
             }
         }
         Ok(IndicatorRealization { values, violations })
+    }
+
+    /// The held data's values, and no violations yet.
+    fn start(&self) -> (Vec<Option<f64>>, OrderViolations) {
+        let values = self
+            .held
+            .iter()
+            .map(|row| row.and_then(|r| self.data.get(r)).map(Sample::value))
+            .collect();
+        (values, OrderViolations::new(self.config.variable().len()))
+    }
+
+    fn is_held(&self, node: usize) -> bool {
+        self.held.get(node).copied().flatten().is_some()
     }
 
     /// The plan of `node`, given which nodes are informed (D-069): value-free.
@@ -1137,5 +1302,197 @@ mod tests {
             SisimPolicies::default(),
         );
         assert!(IndicatorSimulation::new(&with_prior, &[], &g, &search(4, 1.0)).is_err());
+    }
+
+    // --- Step 5: plan and pass -------------------------------------------
+
+    fn plane(n: usize) -> Grid {
+        let axis = Axis {
+            count: n,
+            first_center: 0.5,
+            spacing: 1.0,
+        };
+        let one = Axis {
+            count: 1,
+            first_center: 0.5,
+            spacing: 1.0,
+        };
+        Grid::new(axis, axis, one).unwrap()
+    }
+
+    fn scattered_data(n: usize, side: f64, categorical: bool) -> Vec<Sample> {
+        (0..n)
+            .map(|i| {
+                let step = f64::from(u32::try_from(i).unwrap());
+                let east = (step * 7.31).rem_euclid(side);
+                let north = (step * 3.17).rem_euclid(side);
+                let value = if categorical {
+                    f64::from(u8::from((step * 0.61).sin() > 0.0)) * 7.0
+                } else {
+                    2.4_f64.mul_add((step * 0.37).sin(), 2.5)
+                };
+                Sample::new(Point3::new(east, north, 0.0), value).unwrap()
+            })
+            .collect()
+    }
+
+    /// Every configuration the planned realization is checked on.
+    fn configurations() -> Vec<(String, IndicatorConfig, Vec<Sample>, IndicatorSearch)> {
+        let categorical = || Variable::categorical(vec![0.0, 7.0], vec![0.45, 0.55]).unwrap();
+        let model = cov(Kind::Spherical, 6.0);
+        let median = IndicatorModels::Median {
+            model: model.clone(),
+            ranking: model,
+        };
+        let plane_search = |two_part: bool, multiple_grid: Option<usize>| IndicatorSearch {
+            conditioning: if two_part {
+                IndicatorConditioning::AssignToNodes {
+                    shared: OnSharedNode::KeepClosest,
+                    outside: OutsideGrid::Error,
+                }
+            } else {
+                IndicatorConditioning::Search(
+                    DataSearch::new(SearchEllipsoid::isotropic(8.0).unwrap(), 0, 8).unwrap(),
+                )
+            },
+            nodes: SearchEllipsoid::isotropic(6.0).unwrap(),
+            max_nodes: 8,
+            extent: TableExtent::Ellipsoid,
+            multiple_grid,
+        };
+        let defaults = SisimPolicies::default();
+        vec![
+            (
+                "continuous SK full".into(),
+                config(continuous(), full(2), IndicatorKriging::Simple, defaults),
+                scattered_data(15, 24.0, false),
+                plane_search(false, None),
+            ),
+            (
+                "continuous OK median, multiple grid".into(),
+                config(continuous(), median, IndicatorKriging::Ordinary, defaults),
+                scattered_data(15, 24.0, false),
+                plane_search(false, Some(2)),
+            ),
+            (
+                "categorical SK, two-part search".into(),
+                config(categorical(), full(2), IndicatorKriging::Simple, defaults),
+                scattered_data(20, 24.0, true),
+                plane_search(true, None),
+            ),
+            (
+                "categorical OK, legacy policies".into(),
+                config(
+                    categorical(),
+                    full(2),
+                    IndicatorKriging::Ordinary,
+                    SisimPolicies {
+                        empty_pdf: OnEmptyPdf::Error,
+                        ..SisimPolicies::gslib()
+                    },
+                ),
+                scattered_data(20, 24.0, true),
+                plane_search(false, None),
+            ),
+        ]
+    }
+
+    #[test]
+    fn planned_realizations_equal_the_fused_loop() {
+        // SI3, on a 24 × 24 grid (one chunk) and a 70 × 70 grid (two chunks).
+        for side in [24, 70] {
+            let g = plane(side);
+            for (name, c, data, search) in configurations() {
+                let sim = IndicatorSimulation::new(&c, &data, &g, &search).unwrap();
+                // Three seeds in one chunk; one across two chunks.
+                for seed in 0..if side == 24 { 3 } else { 1 } {
+                    let planned = sim.realization(&mut uniforms(seed)).unwrap();
+                    let fused = sim.fused(&mut uniforms(seed)).unwrap();
+                    assert!(planned == fused, "{name}, side {side}, seed {seed}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn planned_and_fused_report_the_same_first_error() {
+        // Two coincident data: every node in their reach fails; the first
+        // in path order is reported by both.
+        let data = [at(1.3, 0.7), at(1.3, 2.0)];
+        let g = line(30);
+        let c = config(
+            continuous(),
+            full(2),
+            IndicatorKriging::Simple,
+            SisimPolicies::default(),
+        );
+        let sim = IndicatorSimulation::new(&c, &data, &g, &search(4, 3.0)).unwrap();
+        for seed in 0..5 {
+            let planned = sim.realization(&mut uniforms(seed)).unwrap_err();
+            let fused = sim.fused(&mut uniforms(seed)).unwrap_err();
+            assert_eq!(planned.to_string(), fused.to_string());
+        }
+    }
+
+    #[test]
+    fn plans_read_no_values() {
+        // SI5: plans made with one set of values, passed with another at
+        // the same locations, give the second set's fused realization.
+        let g = plane(24);
+        for (name, c, data, search) in configurations() {
+            let shuffled: Vec<Sample> = data
+                .iter()
+                .zip(data.iter().rev())
+                .map(|(at_here, value_from)| {
+                    Sample::new(at_here.location(), value_from.value()).unwrap()
+                })
+                .collect();
+            let first = IndicatorSimulation::new(&c, &data, &g, &search).unwrap();
+            let second = IndicatorSimulation::new(&c, &shuffled, &g, &search).unwrap();
+            let borrowed = second
+                .realization_with(&mut uniforms(9), |path, positions| {
+                    positions.map(|p| first.plan_at(path, p)).collect()
+                })
+                .unwrap();
+            assert!(
+                borrowed == second.fused(&mut uniforms(9)).unwrap(),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_planner_returning_too_few_plans_is_an_error() {
+        let g = line(5);
+        let c = config(
+            continuous(),
+            full(2),
+            IndicatorKriging::Simple,
+            SisimPolicies::default(),
+        );
+        let sim = IndicatorSimulation::new(&c, &[], &g, &search(4, 3.0)).unwrap();
+        let short = sim.realization_with(&mut uniforms(1), |_, _| Vec::new());
+        assert!(matches!(short, Err(Error::LengthMismatch { .. })));
+        assert!(
+            sim.plan_at(&sim.path(&mut uniforms(1)), 5).is_err(),
+            "outside the path"
+        );
+    }
+
+    #[test]
+    fn unestimated_nodes_use_the_fused_loop() {
+        // Under OnEmptyPdf::GslibUnest the planner is never called.
+        let categorical = Variable::categorical(vec![0.0, 1.0], vec![0.4, 0.6]).unwrap();
+        let policies = SisimPolicies {
+            empty_pdf: OnEmptyPdf::GslibUnest,
+            ..SisimPolicies::default()
+        };
+        let c = config(categorical, full(2), IndicatorKriging::Simple, policies);
+        let g = line(6);
+        let sim = IndicatorSimulation::new(&c, &[], &g, &search(4, 3.0)).unwrap();
+        let r = sim
+            .realization_with(&mut uniforms(2), |_, _| panic!("planner called"))
+            .unwrap();
+        assert_eq!(r, sim.fused(&mut uniforms(2)).unwrap());
     }
 }

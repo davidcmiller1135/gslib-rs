@@ -60,7 +60,9 @@ letting results depend on the number of threads or the hardware.
   indicator simulation is split into a value-free plan (neighbourhoods and
   weights, planned in fixed chunks of path positions, in parallel) and a
   sequential pass. Output is bit-identical to the fused loop for any
-  thread count. `sgsim` can adopt the same split later.
+  thread count. `sgsim` can adopt the same split later. Done for `sisim`
+  (its step 5): `parallel::indicator_realization`, 3.7× on 4 cores for one
+  150 × 150 realization, bit-identical for 1, 2 and 8 threads.
 
 ## Open questions
 

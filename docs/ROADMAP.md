@@ -229,7 +229,8 @@ Once parity is solid:
   D-069): weights planned in parallel, a GPU benchmark of the batched
   solves, and, as opt-in extensions that change the statistics or the
   path, one path shared across realizations or a conflict-free parallel
-  path schedule.
+  path schedule. The planned kernel is done for `sisim`
+  (`parallel::indicator_realization`, 3.7× on 4 cores).
 - **Fast neighbourhoods:** a k-d tree as a third exact `Neighbourhood`, and
   streaming over large grids. (The exact super-block is done, about 48×
   faster than brute force on 20 000 data. An *approximate* search would

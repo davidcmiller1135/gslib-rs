@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
 Status: **specified** (grill session 2026-11-30, decisions D-068 to D-079,
-findings F-037 to F-040); steps 1–4 done. GSLIB facts are in
+findings F-037 to F-040); steps 1–5 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -346,8 +346,30 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
      violations counted; 11 planted bugs, 11 caught (2 only after adding
      the global-branch-under-OK and order-violation tests they exposed).
    - Tests: SI6, SI8, SI9, SI10, SI11, SI14.
-5. **Plan and pass** (chunks of path positions, pre-drawn uniforms,
-   `parallel` planning). Tests: SI3, SI4, SI5. Depends on 4.
+5. **Plan and pass** (done: `IndicatorSimulation::path` draws the path
+   and every simulated node's uniform first; `plan_at` plans one path
+   position from the locations and the path only; `realization_with` plans
+   chunks of `PLAN_CHUNK = 4096` positions with a given planner and passes
+   them in path order, reporting the first error in path order;
+   `realization` plans sequentially and `parallel::indicator_realization`
+   with rayon. Under `OnEmptyPdf::GslibUnest` the fused loop runs, as D-069
+   requires).
+   - Evidence:
+     - SI3: planned equals fused, bit for bit, for continuous and
+       categorical, full and median IK, SK and OK, both search strategies,
+       the multiple grid and the legacy policies, on 24 × 24 (one chunk)
+       and 70 × 70 (two chunks); the same first error;
+     - SI4: 70 × 70 bit-identical with 1, 2 and 8 threads; realization 2
+       alone equals realization 2 of a parallel batch;
+     - SI5: plans made with one set of values, passed with another at the
+       same locations, give the second set's fused realization;
+     - 6 planted bugs, 5 caught; the sixth (a node counted as informing
+       itself) is equivalent, since the node search's table excludes the
+       zero offset (S8);
+     - timing (release, 4 cores, 150 × 150 nodes, 5 thresholds, 200 data,
+       12 data and 12 nodes): 2.63 s planned sequentially, 0.70 s on 4
+       threads (3.7×), identical output.
+   - Tests: SI3, SI4, SI5.
 6. **Exact fixtures** (recipe case generator; harness). Tests: SI22.
    Depends on 1 and 5 (uses ACORN and `gslib_path`, already done).
 7. **Statistical fixtures, hard data** (continuous SK, OK, median IK,

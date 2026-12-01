@@ -25,6 +25,6 @@ pub use sasim::{
 pub use sequential::{DataConditioning, Searches, sgsim, sisim};
 pub use sis::{
     GSLIB_AT_NODE, IndicatorConditioning, IndicatorRealization, IndicatorSearch,
-    IndicatorSimulation,
+    IndicatorSimulation, PLAN_CHUNK, PlannedNode, RealizationPath,
 };
 pub use table::CovarianceTable;
