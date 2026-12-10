@@ -10,14 +10,16 @@ and findings: `docs/spec/decisions.md`.
 - **`main` holds all work to date.** PR #4 (the harness, missing values,
   search, parallelism, the RNG building blocks, `sgsim` statistical
   parity), PR #5 (directional `gamv`), PR #7 (`kt3d` completeness), PR #8
-  (the `sisim` spec) and PR #9 (`sisim` steps 1–8 and the `gamv` moments
-  fix) are merged. `sisim` steps 9 (`sisim_gs`, `sisim_lm`) and 10 (the
-  CLI) are on branch `claude/elegant-mccarthy-7t093z`, not yet merged;
-  with them the `sisim` spec is implemented.
+  (the `sisim` spec), PR #9 (`sisim` steps 1–8 and the `gamv` moments
+  fix) and PR #11 (`sisim` steps 9 and 10: `sisim_gs`, `sisim_lm` and the
+  CLI) are merged. The `sisim` spec is implemented.
 - **Checks are local** (D-053): there is no CI. Every check in `AGENTS.md`
-  passes, with 85 reference fixtures (`oracle status`: none from an older
-  recipe), 22 synthetic data suites, decisions D-001…D-082 and findings
-  F-001…F-044.
+  passes except `cargo deny check`, whose advisories fail on yanked
+  versions pinned in `Cargo.lock` (pin-project-lite, serde, sha2).
+  Updating the lock file changes the recipe, so every fixture must then be
+  regenerated (R3); that is its own PR. There are 85 reference fixtures
+  (`oracle status`: none from an older recipe), 22 synthetic data suites,
+  decisions D-001…D-082 and findings F-001…F-044.
 
 ### Milestones
 
