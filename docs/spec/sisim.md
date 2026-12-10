@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
-Status: **specified** (grill session 2026-11-30, decisions D-068 to D-081,
-findings F-037 to F-044); steps 1–8 done. GSLIB facts are in
+Status: **specified** (grill session 2026-11-30, decisions D-068 to D-082,
+findings F-037 to F-044); steps 1–9 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -107,6 +107,8 @@ the `.par` adapter (D5), the exact-stream mode, `bicalib`.
 
 - Resolved: `sisim_lm`'s `nsec = 1` (F-042: undefined behaviour); its
   fixtures use `sstrat = 1` (D-081).
+- Resolved: `sisim_lm`'s priors where nothing is found need not be a
+  distribution in GSLIB; here they must be one (D-082).
 - Deferred by D-068, not open: 3-D fixtures, the `.par` adapter, the
   exact-stream mode, `bicalib`.
 
@@ -226,7 +228,10 @@ within 5 combined standard errors (D-011, D-040).
   `> v_n` → `n + 1`; `B` checked in [0, 1]; the collocated secondary is in
   every node's system; a missing secondary is no soft datum.
 - **SI21 Prior means (`sisim_lm`).** A prior outside (0, 1] or missing is
-  an error naming node and threshold.
+  an error naming node and threshold; a node's priors that are not a cdf
+  (non-decreasing) or a pdf (summing to 1 within `1e-6`) are an error
+  naming the node (D-082). Where nothing is found, the node's priors are
+  drawn from (a pdf normalised as the global one).
 
 ### Parity (D-076)
 
@@ -436,9 +441,43 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
      datum left out: 1; `maxsec` ignored: 1, after lowering the fixtures'
      `maxsec` from 4, where it was invisible; priors replaced by 0.5: 66).
    - Tests: SI16–SI19, SI23 and SI24 for these cases.
-9. **Gridded secondary (`sisim_gs`) and prior means (`sisim_lm`).** Tests:
-   SI20, SI21, their statistical cases, with `sstrat = 1` (D-081: GSLIB's
-   data search is broken in both variants, F-042).
+9. **Gridded secondary (`sisim_gs`) and prior means (`sisim_lm`)** (done:
+   the kernel takes `Secondary::Gridded` and
+   `IndicatorKriging::SimpleWithPrior`; D-082).
+   - Kernel: under `sisim_gs` every node holding no hard datum and with a
+     secondary value is a soft node until its turn (`Holding::Secondary`),
+     its indicators the calibration's priors of its class, Markov–Bayes
+     always on with the calibration's `B`, no `maxsec`; the collocated
+     secondary is the node's own soft datum, first in its system; a missing
+     secondary holds nothing (D-074). Under `sisim_lm` SK's mean is the
+     target's prior at every threshold (F-038), also for an empty system,
+     and nothing found draws the node's priors.
+   - Settled while implementing: the priors drawn where nothing is found
+     must be valid, checked in `IndicatorConfig::new` (D-082, owner).
+   - Recipe: `oracle_case::sisim::Params` takes `[gridded]` (`sisim_gs`)
+     or `[prior_means]` (`sisim_lm`), checked per program, with each
+     variant's parameter-file layout; suites `secondary_on_grid`,
+     `prior_on_grid` (one column per threshold, as `sisim_lm` requires)
+     and `calibration_on_grid` (`bicalib`'s layout); cases
+     `sisim_gs/stats_gs` and `sisim_lm/stats_lm` (100 realizations,
+     16 × 16, `gaussian_on_grid`'s hard data, `sstrat = 1`). The recipe
+     changed, so all 85 fixtures were regenerated: the 83 earlier outputs
+     are byte-identical (R3).
+   - Evidence: SI20 and SI21 by hand (class boundary, `B` per threshold in
+     a two-neighbour Markov–Bayes system, the collocated datum first, no
+     `maxsec`, a missing secondary, SK around the target's prior, nothing
+     found, an empty system, a normalised pdf); SI3 and SI10 for both under
+     both searches; `stats_gs` within 2.31 SE and `stats_lm` within 1.29 SE
+     (all nine cases pass), data exact at their nodes in both. Planted
+     bugs, 7 of 7 caught by the unit tests, 6 of 7 by the fixtures:
+     Markov–Bayes off for gridded data (23 mismatches), the collocated
+     secondary left out (7), `maxsec` applied (11), `B²` on the soft
+     diagonal (34), the global cdf as SK's mean (2), no constant term (32);
+     nothing found drawing the global cdf is invisible on the fixture
+     (radius 12 always finds something) and was missed by the first unit
+     test too, whose node had priors equal to the global cdf; the test now
+     uses a node whose priors differ.
+   - Tests: SI20, SI21, SI23 and SI24 for these cases.
 10. **CLI.** Tests: SI25, SI26. Depends on 8 and 9.
 
 Later, outside this spec: `sgsim` adopts the table and the plan (D-069,

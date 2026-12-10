@@ -143,6 +143,13 @@ mod sisim_stats {
         )
     }
 
+    /// `sisim_lm`'s prior means: one column per threshold, one row per node.
+    fn priors(f: &Fixture, file: &str, k: usize) -> PriorMeans {
+        let file = parse_gslib(&std::fs::read_to_string(f.dir.join(file)).unwrap()).unwrap();
+        let values: Vec<Option<f64>> = file.rows().flatten().copied().map(Some).collect();
+        PriorMeans::new(k, &values).unwrap()
+    }
+
     /// The case as a gslib-rs configuration, with default policies except,
     /// without Markov–Bayes, GSLIB's soft draws once per run (the
     /// fixtures' soft data are then crisp, so the draws cannot bias the
@@ -176,17 +183,16 @@ mod sisim_stats {
             }
             None => IndicatorModels::Full(models),
         };
-        let kriging = if let Some(prior) = &p.prior_means {
-            // One column per threshold, one row per node (`sisim_lm`).
-            let file =
-                parse_gslib(&std::fs::read_to_string(f.dir.join(&prior.file)).unwrap()).unwrap();
-            let values: Vec<Option<f64>> = file.rows().flatten().copied().map(Some).collect();
-            IndicatorKriging::SimpleWithPrior(PriorMeans::new(p.thresholds.len(), &values).unwrap())
-        } else if p.ordinary {
-            IndicatorKriging::Ordinary
-        } else {
-            IndicatorKriging::Simple
-        };
+        let kriging = p.prior_means.as_ref().map_or_else(
+            || {
+                if p.ordinary {
+                    IndicatorKriging::Ordinary
+                } else {
+                    IndicatorKriging::Simple
+                }
+            },
+            |prior| IndicatorKriging::SimpleWithPrior(priors(f, &prior.file, p.thresholds.len())),
+        );
         let soft_draw = match &p.soft {
             Some(s) if s.markov_bayes.is_none() => SoftDraw::OncePerRun,
             Some(_) | None => SoftDraw::PerRealization,

@@ -2011,11 +2011,13 @@ mod tests {
             SisimPolicies::default(),
         );
         let sim = IndicatorSimulation::new(&c, &[], &g, &search(4, 0.5)).unwrap();
-        let plan = sim.plan_hard(2, |_| false).unwrap();
+        // Node 3's priors (0.4, 0.75) differ from the global cdf (0.3, 0.7);
+        // node 2's equal it, so they would not tell the two apart.
+        let plan = sim.plan_hard(3, |_| false).unwrap();
         assert_eq!(plan, NodePlan::Global);
-        let p = sim.probabilities(2, &plan, &[None; 5]).unwrap();
+        let p = sim.probabilities(3, &plan, &[None; 5]).unwrap();
         assert!(
-            (p[0] - 0.3).abs() < 1e-15 && (p[1] - 0.7).abs() < 1e-15,
+            (p[0] - 0.4).abs() < 1e-15 && (p[1] - 0.75).abs() < 1e-15,
             "{p:?}"
         );
         let held = [at(1.0, 2.0)];
