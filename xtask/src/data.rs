@@ -38,6 +38,15 @@ enum Format {
     Gslib,
     /// Bare whitespace-separated rows, 6 decimals: e.g. a `backtr` table.
     Columns,
+    /// GSLIB (Geo-EAS) with no coordinates: every column a value (6
+    /// decimals), e.g. `sisim_lm`'s prior means, one column per threshold.
+    GslibValues,
+    /// `bicalib`'s calibration table, as `sisim_gs` reads it
+    /// (`SISIM_GS.FOR` l. 293–316): a title, the number of secondary
+    /// thresholds, one per line, a header, one row of primary probabilities
+    /// per secondary class, a header, one `B(z)` per line. The rows are the
+    /// secondary thresholds, then the table, then the `B` values.
+    Calibration,
 }
 
 /// Column names and rows of a data set.
@@ -56,8 +65,11 @@ impl Suite {
     pub(crate) fn text(&self) -> String {
         let data = self.rows();
         let mut out = String::new();
+        if self.format == Format::Calibration {
+            return self.calibration_text(&data);
+        }
         // Writing to a String cannot fail.
-        if self.format == Format::Gslib {
+        if matches!(self.format, Format::Gslib | Format::GslibValues) {
             let _ = writeln!(
                 out,
                 "gslib-rs synthetic suite '{}' (seed {})",
@@ -81,6 +93,43 @@ impl Suite {
                 })
                 .collect();
             let _ = writeln!(out, "{}", fields.join(" "));
+        }
+        out
+    }
+
+    /// [`Format::Calibration`]'s text.
+    fn calibration_text(&self, data: &Rows) -> String {
+        let mut out = String::new();
+        let fixed = |v: &[f64]| {
+            v.iter()
+                .map(|x| format!("{x:.6}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let (Some(cuts), Some(b)) = (data.rows.first(), data.rows.last()) else {
+            return out;
+        };
+        let table = data.rows.get(1..data.rows.len() - 1).unwrap_or(&[]);
+        // Writing to a String cannot fail.
+        let _ = writeln!(
+            out,
+            "gslib-rs synthetic calibration '{}' (seed {})",
+            self.name, self.seed
+        );
+        let _ = writeln!(out, "{}", cuts.len());
+        for c in cuts {
+            let _ = writeln!(out, "{c:.6}");
+        }
+        let _ = writeln!(
+            out,
+            "prior probability of each threshold per secondary class"
+        );
+        for row in table {
+            let _ = writeln!(out, "{}", fixed(row));
+        }
+        let _ = writeln!(out, "Markov-Bayes B(z) per threshold");
+        for v in b {
+            let _ = writeln!(out, "{v:.6}");
         }
         out
     }
@@ -341,7 +390,7 @@ fn soft_on_grid(rng: &mut ChaCha8Rng) -> Rows {
     let rows = nodes
         .into_iter()
         .map(|(x, y)| {
-            let m = 0.8 * (x / 4.0).sin() * (y / 5.0).cos();
+            let m = local_mean(x, y);
             let p: Vec<f64> = [-0.8, 0.0, 0.8]
                 .iter()
                 .map(|t| rounded(gslib_rs::transform::standard_normal_cdf((t - m) / 0.6), 4))
@@ -354,6 +403,75 @@ fn soft_on_grid(rng: &mut ChaCha8Rng) -> Rows {
         names: SOFT_COLUMNS,
         rows,
     }
+}
+
+/// `soft_on_grid`'s smooth local mean, `0.8·sin(x/4)·cos(y/5)`.
+fn local_mean(x: f64, y: f64) -> f64 {
+    0.8 * (x / 4.0).sin() * (y / 5.0).cos()
+}
+
+/// The thresholds of the `*_on_grid` indicator suites.
+const ON_GRID_THRESHOLDS: [f64; 3] = [-0.8, 0.0, 0.8];
+
+/// The node centres of `gaussian_on_grid`'s 16 x 16 grid, x fastest.
+fn on_grid_nodes() -> impl Iterator<Item = (f64, f64)> {
+    let centre = |k: u32| f64::from(k) + 0.5;
+    (0..16_u32).flat_map(move |j| (0..16_u32).map(move |i| (centre(i), centre(j))))
+}
+
+/// A gridded secondary variable for `sisim_gs` on `gaussian_on_grid`'s 16 x
+/// 16 grid (x fastest): S the local mean of `soft_on_grid` plus noise of
+/// standard deviation 0.3, no missing value (GSLIB puts a trimmed one in
+/// class 1, D-074).
+fn secondary_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let rows = on_grid_nodes()
+        .map(|(x, y)| {
+            let s = 0.3f64.mul_add(normal(rng), local_mean(x, y));
+            vec![x, y, 0.5, rounded(s, 4)]
+        })
+        .collect();
+    Rows {
+        names: &["X", "Y", "Z", "S"],
+        rows,
+    }
+}
+
+/// Prior indicator means for `sisim_lm` on the same grid, one column per
+/// threshold (as `sisim_lm` requires): `Φ((t − m)/0.6)` at -0.8, 0 and 0.8
+/// under `soft_on_grid`'s local mean, to 4 decimals. A valid cdf at every
+/// node, in (0, 1] (D-074, D-082).
+fn prior_on_grid(_: &mut ChaCha8Rng) -> Rows {
+    let rows = on_grid_nodes()
+        .map(|(x, y)| {
+            let m = local_mean(x, y);
+            ON_GRID_THRESHOLDS
+                .iter()
+                .map(|t| rounded(gslib_rs::transform::standard_normal_cdf((t - m) / 0.6), 4))
+                .collect()
+        })
+        .collect();
+    Rows {
+        names: &["P1", "P2", "P3"],
+        rows,
+    }
+}
+
+/// A calibration table for `secondary_on_grid` in `bicalib`'s format:
+/// secondary thresholds -0.4, 0 and 0.4; in the class centred at c (-0.6,
+/// -0.2, 0.2, 0.6) the prior of each threshold t is `Φ((t − c)/0.6)`, to 4
+/// decimals; `B(z)` 0.5, 0.4, 0.5.
+fn calibration_on_grid(_: &mut ChaCha8Rng) -> Rows {
+    let mut rows = vec![vec![-0.4, 0.0, 0.4]];
+    for c in [-0.6, -0.2, 0.2, 0.6] {
+        rows.push(
+            ON_GRID_THRESHOLDS
+                .iter()
+                .map(|t| rounded(gslib_rs::transform::standard_normal_cdf((t - c) / 0.6), 4))
+                .collect(),
+        );
+    }
+    rows.push(vec![0.5, 0.4, 0.5]);
+    Rows { names: &[], rows }
 }
 
 /// A 7 x 7 regular 2-D grid (spacing 1, origin 0, x fastest) with a normal
@@ -456,7 +574,7 @@ fn secondary_grid(_: &mut ChaCha8Rng) -> Rows {
 }
 
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 19] = [
+pub(crate) const SUITES: [Suite; 22] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -590,6 +708,27 @@ pub(crate) const SUITES: [Suite; 19] = [
         build: secondary_grid,
         format: Format::Gslib,
     },
+    Suite {
+        name: "secondary_on_grid",
+        seed: 20,
+        note: "A gridded secondary variable S on gaussian_on_grid's 16 x 16 grid (x fastest): soft_on_grid's local mean plus noise (sd 0.3), none missing: sisim_gs's secondary file.",
+        build: secondary_on_grid,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "prior_on_grid",
+        seed: 21,
+        note: "Prior indicator means P1-P3 (thresholds -0.8, 0, 0.8) on the same grid, one column per threshold and no coordinates, from soft_on_grid's local mean: sisim_lm's prior file, a valid cdf in (0, 1] at every node.",
+        build: prior_on_grid,
+        format: Format::GslibValues,
+    },
+    Suite {
+        name: "calibration_on_grid",
+        seed: 22,
+        note: "A bicalib calibration table for secondary_on_grid (secondary thresholds -0.4, 0, 0.4; priors of -0.8, 0, 0.8 per class; B = 0.5, 0.4, 0.5): sisim_gs's calibration file.",
+        build: calibration_on_grid,
+        format: Format::Calibration,
+    },
 ];
 
 #[cfg(test)]
@@ -685,7 +824,10 @@ mod tests {
 
     #[test]
     fn written_text_parses_back_to_the_same_rows() {
-        for s in SUITES.iter().filter(|s| s.format == Format::Gslib) {
+        for s in SUITES
+            .iter()
+            .filter(|s| matches!(s.format, Format::Gslib | Format::GslibValues))
+        {
             let parsed = gslib_rs::io::parse_gslib(&s.text()).unwrap();
             let rows = s.rows();
             assert_eq!(parsed.nrows(), rows.rows.len(), "{}", s.name);
@@ -698,6 +840,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn indicator_grids_fit_sisim_gs_and_sisim_lm() {
+        let secondary = suite("secondary_on_grid").rows().rows;
+        assert_eq!(secondary.len(), 256);
+        assert!((secondary[1][0] - 1.5).abs() < 1e-12 && (secondary[16][1] - 1.5).abs() < 1e-12);
+        let priors = suite("prior_on_grid").rows().rows;
+        assert_eq!(priors.len(), 256);
+        for p in &priors {
+            assert_eq!(p.len(), 3, "one column per threshold");
+            assert!(
+                p[0] > 0.0 && p[2] <= 1.0 && p[0] <= p[1] && p[1] <= p[2],
+                "{p:?}"
+            );
+        }
+        let header = suite("prior_on_grid").text();
+        assert!(
+            header.lines().nth(1) == Some("3"),
+            "three columns: {header}"
+        );
+        let cal = suite("calibration_on_grid").text();
+        let lines: Vec<&str> = cal.lines().collect();
+        // Title, count, 3 thresholds, header, 4 classes, header, 3 B values.
+        assert_eq!(lines.len(), 1 + 1 + 3 + 1 + 4 + 1 + 3, "{cal}");
+        assert_eq!(lines[1], "3");
+        assert_eq!(lines[6].split_whitespace().count(), 3, "{cal}");
+        assert_eq!(lines[13], "0.500000");
     }
 
     #[test]

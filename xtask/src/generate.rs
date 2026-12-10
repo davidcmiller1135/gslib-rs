@@ -79,14 +79,19 @@ fn prepare(program: &str, parameters: &toml::Table, inputs: &[String]) -> AppRes
                 outputs: vec![sgsim::OUTPUT_FILE],
             })
         }
-        "sisim" => {
+        "sisim" | "sisim_gs" | "sisim_lm" => {
             let p = sisim::Params::from_table(parameters)?;
+            p.check_program(program)?;
             let mut files: Vec<&str> = [&p.data, &p.table]
                 .into_iter()
                 .flatten()
                 .map(String::as_str)
                 .collect();
             files.extend(p.soft.as_ref().map(|s| s.file.as_str()));
+            if let Some(g) = &p.gridded {
+                files.extend([g.file.as_str(), g.calibration.as_str()]);
+            }
+            files.extend(p.prior_means.as_ref().map(|m| m.file.as_str()));
             require_inputs(&files, inputs)?;
             Ok(Run {
                 par: p.to_par(),
@@ -349,8 +354,8 @@ mod tests {
     #[test]
     fn only_known_programs_have_generators() {
         assert!(
-            prepare("sisim_gs", &toml::Table::new(), &[]).is_err(),
-            "sisim_gs has no generator yet"
+            prepare("sasim", &toml::Table::new(), &[]).is_err(),
+            "sasim has no generator yet"
         );
         assert!(
             prepare("sisim", &toml::Table::new(), &[]).is_err(),
