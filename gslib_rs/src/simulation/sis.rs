@@ -1,7 +1,7 @@
 //! Sequential indicator simulation of many thresholds or categories (GSLIB
-//! `sisim`; `docs/spec/sisim.md`, D-068 to D-081), with hard data and point
-//! soft data, with or without Markov–Bayes. Gridded secondary data and prior
-//! means follow in step 9.
+//! `sisim`; `docs/spec/sisim.md`, D-068 to D-082), with hard data, point
+//! soft data with or without Markov–Bayes, gridded secondary data through a
+//! calibration (`sisim_gs`) and prior means per node (`sisim_lm`).
 //!
 //! # Algorithm (per realization)
 //!
@@ -32,7 +32,22 @@
 //!    prior probabilities), corrected ([`correct_cdf`], [`correct_pdf`]) and
 //!    drawn from with the node's uniform ([`Tails::quantile`],
 //!    [`draw_category`]). Where neither search finds anything, the global
-//!    distribution is drawn from.
+//!    distribution is drawn from (under prior means, the node's priors).
+//!
+//! **Gridded secondary data** (`sisim_gs`, F-038, SI20): every node holding
+//! no hard datum and with a secondary value is a soft node until its turn,
+//! its indicators the calibration's priors of its secondary class, with no
+//! limit on soft nodes (no `maxsec`) and Markov–Bayes always on, with the
+//! calibration's `B`. The node being simulated is its own soft datum first,
+//! so the collocated secondary is in every node's system. A node with a
+//! missing secondary holds no soft datum (D-074; GSLIB puts −99 in class 1).
+//!
+//! **Prior means** (`sisim_lm`, F-038, SI21): simple kriging around the
+//! **target's** prior at every threshold, `p_k = Σ wᵢ Iᵢ(z_k) + (1 − Σ wᵢ)
+//! m_k(target)`, applied to every neighbour's residual as GSLIB. Where nothing
+//! is found the node's priors are drawn from; they are required to be a valid
+//! cdf, or a pdf summing to 1 (D-082), and a categorical prior is normalised
+//! as the global pdf is.
 //!
 //! Covariances between two nodes, and between the target and a node, come
 //! from the [`CovarianceTable`]; any involving a datum are evaluated
@@ -71,9 +86,10 @@ use crate::search::{
     DataSearch, NodeSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, SuperBlock, TableExtent,
     assign_to_nodes,
 };
+use crate::simulation::indicator::GriddedSecondary;
 use crate::simulation::{
     CovarianceTable, Grid, IndicatorConfig, IndicatorKriging, IndicatorModels, IndicatorSingular,
-    OnEmptyPdf, Secondary, SoftData, SoftDraw, Variable,
+    OnEmptyPdf, PriorMeans, Secondary, SoftData, SoftDraw, Variable,
 };
 
 /// GSLIB's L1 distance within which `sisim` holds a datum at its node
@@ -211,6 +227,15 @@ enum Holding {
     Hard(usize),
     /// An index into the kept soft data.
     Soft(usize),
+    /// The node's own gridded secondary value (`sisim_gs`).
+    Secondary,
+}
+
+impl Holding {
+    /// A soft datum, until the node's turn.
+    const fn is_soft(self) -> bool {
+        matches!(self, Self::Soft(_) | Self::Secondary)
+    }
 }
 
 /// A configured indicator simulation of one grid and data set; realizations
@@ -230,6 +255,10 @@ pub struct IndicatorSimulation<'a> {
     hard: Vec<f64>,
     /// The point soft data, if any.
     soft: Option<&'a SoftData>,
+    /// The gridded secondary data, if any.
+    gridded: Option<&'a GriddedSecondary>,
+    /// The prior means, if any (`sisim_lm`).
+    priors: Option<&'a PriorMeans>,
     /// The soft rows kept (D-074: none at a hard datum's location).
     soft_rows: Vec<usize>,
     /// Every datum's location: the hard rows, then the kept soft rows.
@@ -266,8 +295,7 @@ impl<'a> IndicatorSimulation<'a> {
     /// at nodes, and build the node search and the covariance table.
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] for gridded secondary data or prior means (not
-    /// yet supported: plan step 9), a categorical datum that is no category
+    /// [`Error::InvalidInput`] for a categorical datum that is no category
     /// (D-071), a soft datum at a hard datum under [`SoftAtHard::Error`]
     /// (D-074), a soft datum held by a node without Markov–Bayes whose
     /// distribution cannot be drawn from (categorical with a missing
@@ -282,22 +310,15 @@ impl<'a> IndicatorSimulation<'a> {
         grid: &'a Grid,
         search: &IndicatorSearch,
     ) -> Result<Self> {
-        let soft = match config.secondary() {
-            Secondary::None => None,
-            Secondary::Soft(soft) => Some(soft),
-            Secondary::Gridded(_) => {
-                return Err(Error::invalid(
-                    "secondary information",
-                    "gridded secondary data are not supported yet (sisim plan step 9)",
-                ));
-            }
+        let (soft, gridded) = match config.secondary() {
+            Secondary::None => (None, None),
+            Secondary::Soft(soft) => (Some(soft), None),
+            Secondary::Gridded(gridded) => (None, Some(gridded)),
         };
-        if matches!(config.kriging(), IndicatorKriging::SimpleWithPrior(_)) {
-            return Err(Error::invalid(
-                "kriging",
-                "prior means are not supported yet (sisim plan step 9)",
-            ));
-        }
+        let priors = match config.kriging() {
+            IndicatorKriging::SimpleWithPrior(p) => Some(p),
+            IndicatorKriging::Simple | IndicatorKriging::Ordinary => None,
+        };
         config.check_grid(grid)?;
         let hard = config.hard_indicators(data)?;
         let soft_rows = config.soft_rows(data)?;
@@ -343,15 +364,7 @@ impl<'a> IndicatorSimulation<'a> {
                 None,
             ),
         };
-        let held = held_rows
-            .into_iter()
-            .map(|row| {
-                row.map(|d| {
-                    d.checked_sub(data.len())
-                        .map_or(Holding::Hard(d), Holding::Soft)
-                })
-            })
-            .collect();
+        let held = holdings(held_rows, data.len(), gridded);
         let global = match config.variable() {
             Variable::Continuous { cdf, .. } => cdf.clone(),
             Variable::Categorical { pdf, .. } => {
@@ -366,11 +379,18 @@ impl<'a> IndicatorSimulation<'a> {
             grid,
             search: data_search,
             node_search,
-            max_soft_nodes: search.max_soft_nodes,
+            // `sisim_gs` has no `maxsec` (l. 1081).
+            max_soft_nodes: if gridded.is_some() {
+                usize::MAX
+            } else {
+                search.max_soft_nodes
+            },
             table,
             multiple_grid: search.multiple_grid,
             hard,
             soft,
+            gridded,
+            priors,
             soft_rows,
             locations,
             held,
@@ -427,8 +447,43 @@ impl<'a> IndicatorSimulation<'a> {
         Ok(())
     }
 
+    /// `B(z_k)`, if Markov–Bayes is used: always with gridded secondary
+    /// data (`SISIM_GS.FOR` l. 1314).
     fn markov_bayes(&self) -> Option<&'a [f64]> {
-        self.soft.and_then(SoftData::markov_bayes)
+        self.gridded.map_or_else(
+            || self.soft.and_then(SoftData::markov_bayes),
+            |g| Some(g.calibration().b()),
+        )
+    }
+
+    /// The calibration's priors of `node`'s secondary class (`sisim_gs`).
+    fn secondary_priors(&self, node: usize) -> Result<&'a [f64]> {
+        self.gridded
+            .and_then(|g| {
+                let v = g.values().get(node).copied().flatten()?;
+                g.calibration().priors(v)
+            })
+            .ok_or_else(|| Error::invalid("node", format!("node {node} has no secondary value")))
+    }
+
+    /// What is drawn from where nothing is found: the global distribution,
+    /// or the node's priors (`sisim_lm`, D-082; a pdf normalised as the
+    /// global one).
+    fn global_at(&self, node: usize) -> Result<Vec<f64>> {
+        let Some(priors) = self.priors else {
+            return Ok(self.global.clone());
+        };
+        let at = priors
+            .at(node)
+            .ok_or_else(|| Error::invalid("prior means", format!("no node {node}")))?;
+        match self.config.variable() {
+            Variable::Continuous { .. } => Ok(at.to_vec()),
+            Variable::Categorical { .. } => {
+                let mut normalised = vec![0.0; at.len()];
+                correct_pdf(at, &mut normalised)?;
+                Ok(normalised)
+            }
+        }
     }
 
     /// Soft datum `s`'s prior probabilities, one per threshold.
@@ -513,7 +568,7 @@ impl<'a> IndicatorSimulation<'a> {
                 self.markov_bayes().is_some()
                     || self.config.policies().soft_draw == SoftDraw::PerRealization
             }
-            None => true,
+            Some(Holding::Secondary) | None => true,
         }
     }
 
@@ -534,7 +589,7 @@ impl<'a> IndicatorSimulation<'a> {
         // the fused loop.
         let earlier = |i: usize| path.rank.get(i).is_some_and(|&r| r < position);
         let informed = |i: usize| self.holding(i).is_some() || earlier(i);
-        let soft = |i: usize| matches!(self.holding(i), Some(Holding::Soft(_))) && !earlier(i);
+        let soft = |i: usize| self.holding(i).is_some_and(Holding::is_soft) && !earlier(i);
         self.plan(node, informed, soft).map(PlannedNode)
     }
 
@@ -620,7 +675,7 @@ impl<'a> IndicatorSimulation<'a> {
         let mut done = vec![false; self.grid.len()];
         for &node in &order {
             let soft = |i: usize| {
-                matches!(self.holding(i), Some(Holding::Soft(_)))
+                self.holding(i).is_some_and(Holding::is_soft)
                     && !done.get(i).copied().unwrap_or(true)
             };
             let informed = |i: usize| values.get(i).copied().flatten().is_some() || soft(i);
@@ -667,7 +722,7 @@ impl<'a> IndicatorSimulation<'a> {
             .iter()
             .map(|h| match *h {
                 Some(Holding::Hard(r)) => self.data.get(r).map(Sample::value),
-                Some(Holding::Soft(_)) | None => None,
+                Some(Holding::Soft(_) | Holding::Secondary) | None => None,
             })
             .collect();
         (values, OrderViolations::new(self.config.variable().len()))
@@ -694,7 +749,7 @@ impl<'a> IndicatorSimulation<'a> {
         match self.holding(node) {
             Some(Holding::Hard(_)) => return Ok(Planned::Held),
             Some(Holding::Soft(s)) if !mb => return Ok(Planned::Node(NodePlan::SoftHeld(s))),
-            Some(Holding::Soft(_)) | None => {}
+            Some(Holding::Soft(_) | Holding::Secondary) | None => {}
         }
         let target = self.grid.node(node);
         let mut found = 0;
@@ -751,7 +806,13 @@ impl<'a> IndicatorSimulation<'a> {
         let n = neighbours.len();
         let mut weights = Vec::with_capacity(n * models.len());
         let mut offsets = Vec::with_capacity(self.config.variable().len());
-        let means = self.config.variable().global();
+        // SK's mean: the global cdf, or the target's priors (`sisim_lm`).
+        let means = match self.priors {
+            Some(p) => p
+                .at(node)
+                .ok_or_else(|| Error::invalid("prior means", format!("no node {node}")))?,
+            None => self.config.variable().global(),
+        };
         let median = matches!(self.config.models(), IndicatorModels::Median { .. });
         for (b, model) in models.iter().enumerate() {
             let threshold = (!median).then_some(b);
@@ -777,7 +838,7 @@ impl<'a> IndicatorSimulation<'a> {
                 let m = means.get(t).copied().unwrap_or(0.0);
                 // A system GSLIB's policy zeroes has probability 0; OK has
                 // no constant term.
-                let simple = matches!(self.config.kriging(), IndicatorKriging::Simple);
+                let simple = !matches!(self.config.kriging(), IndicatorKriging::Ordinary);
                 offsets.push(if simple && !zeroed {
                     (1.0 - sum) * m
                 } else {
@@ -835,6 +896,11 @@ impl<'a> IndicatorSimulation<'a> {
             ),
             Neighbour::Node(i) if soft => match self.holding(i) {
                 Some(Holding::Soft(s)) => prior(s),
+                Some(Holding::Secondary) => Ok(self
+                    .secondary_priors(i)?
+                    .get(k)
+                    .copied()
+                    .map_or(Fixed::Missing, Fixed::Value)),
                 Some(Holding::Hard(_)) | None => Err(Error::invalid(
                     "node",
                     format!("node {i} holds no soft datum"),
@@ -961,6 +1027,7 @@ impl<'a> IndicatorSimulation<'a> {
     )]
     pub(crate) fn probabilities(
         &self,
+        node: usize,
         plan: &NodePlan,
         values: &[Option<f64>],
     ) -> Result<Vec<f64>> {
@@ -971,7 +1038,7 @@ impl<'a> IndicatorSimulation<'a> {
             offsets,
         } = plan
         else {
-            return Ok(self.global.clone());
+            return self.global_at(node);
         };
         let variable = self.config.variable();
         let k = variable.len();
@@ -1039,7 +1106,7 @@ impl<'a> IndicatorSimulation<'a> {
             };
         }
         let raw = self
-            .probabilities(plan, values)
+            .probabilities(node, plan, values)
             .map_err(at_node(node, target, None))?;
         let kriged = matches!(plan, NodePlan::Kriged { .. });
         let mut corrected = vec![0.0; raw.len()];
@@ -1107,6 +1174,31 @@ fn markov_bayes(matrix: &mut DMatrix<f64>, rhs: &mut [f64], soft: &[bool], bayes
     }
 }
 
+/// What each node holds, from the datum (combined index) each holds: hard
+/// rows first, then soft. Under `sisim_gs` every other node with a secondary
+/// value is soft (`SISIM_GS.FOR` l. 706–716); one with a missing value holds
+/// nothing (D-074).
+fn holdings(
+    held_rows: Vec<Option<usize>>,
+    hard: usize,
+    gridded: Option<&GriddedSecondary>,
+) -> Vec<Option<Holding>> {
+    held_rows
+        .into_iter()
+        .enumerate()
+        .map(|(node, row)| {
+            let secondary = || {
+                gridded
+                    .and_then(|g| g.values().get(node).copied().flatten())
+                    .map(|_| Holding::Secondary)
+            };
+            let datum =
+                |d: usize| Some(d.checked_sub(hard).map_or(Holding::Hard(d), Holding::Soft));
+            row.map_or_else(secondary, datum)
+        })
+        .collect()
+}
+
 /// `[c, s·1; s·1ᵀ, 0]`: ordinary kriging's matrix bordered by `s`.
 fn bordered(c: &DMatrix<f64>, s: f64) -> DMatrix<f64> {
     let n = c.nrows();
@@ -1154,7 +1246,9 @@ mod tests {
     use super::*;
     use crate::ccdf::{LowerTail, Middle, Tails, UpperTail};
     use crate::model::{Kind, Structure, VariogramModel};
-    use crate::simulation::{Axis, SisimPolicies, SoftAtHard, SoftData};
+    use crate::simulation::{
+        Axis, Calibration, GriddedSecondary, PriorMeans, SisimPolicies, SoftAtHard, SoftData,
+    };
     use rand::{RngExt, SeedableRng};
     use rand_chacha::ChaCha8Rng;
 
@@ -1342,7 +1436,7 @@ mod tests {
         let plan = sim.plan_hard(2, |_| false).unwrap();
         let [w0, w1] = hand_weights(&cov(Kind::Exponential, 4.0));
         let values = vec![None; 5];
-        let p = sim.probabilities(&plan, &values).unwrap();
+        let p = sim.probabilities(2, &plan, &values).unwrap();
         let expected = [
             w0 + (1.0 - w0 - w1) * CDF[0],
             w0 + w1 + (1.0 - w0 - w1) * CDF[1],
@@ -1411,7 +1505,7 @@ mod tests {
             assert!((system.iter().sum::<f64>() - 1.0).abs() <= 4.0 * f64::EPSILON);
         }
         assert!(offsets.iter().all(|&o| o == 0.0));
-        let p = sim.probabilities(&plan, &[None; 5]).unwrap();
+        let p = sim.probabilities(2, &plan, &[None; 5]).unwrap();
         assert!((p[1] - 1.0).abs() < 1e-12, "both data ≤ 2.5: {p:?}");
         assert!(
             (p[0] - weights[0]).abs() < 1e-15,
@@ -1443,7 +1537,7 @@ mod tests {
         };
         assert_eq!(weights.len(), 2, "one set of weights");
         let [w0, w1] = hand_weights(&model);
-        let p = sim.probabilities(&plan, &[None; 5]).unwrap();
+        let p = sim.probabilities(2, &plan, &[None; 5]).unwrap();
         for (k, &m) in CDF.iter().enumerate() {
             let i = [[1.0, 0.0], [1.0, 1.0]][k];
             let expected = w0 * i[0] + w1 * i[1] + (1.0 - w0 - w1) * m;
@@ -1483,7 +1577,10 @@ mod tests {
         let gslib = config(continuous(), full(2), IndicatorKriging::Simple, legacy);
         let zeroed = IndicatorSimulation::new(&gslib, &data, &g, &search(4, 0.5)).unwrap();
         let plan = zeroed.plan_hard(2, |_| false).unwrap();
-        assert_eq!(zeroed.probabilities(&plan, &[None; 5]).unwrap(), [0.0, 0.0]);
+        assert_eq!(
+            zeroed.probabilities(2, &plan, &[None; 5]).unwrap(),
+            [0.0, 0.0]
+        );
     }
 
     #[test]
@@ -1511,7 +1608,7 @@ mod tests {
         );
         let sim = IndicatorSimulation::new(&simple, &data, &g, &search(4, 0.5)).unwrap();
         let plan = sim.plan_hard(1, |_| false).unwrap();
-        assert_eq!(sim.probabilities(&plan, &[None; 5]).unwrap(), CDF);
+        assert_eq!(sim.probabilities(1, &plan, &[None; 5]).unwrap(), CDF);
         let ordinary = config(
             continuous(),
             full(2),
@@ -1530,7 +1627,7 @@ mod tests {
             let zeroed = IndicatorSimulation::new(&gslib, &data, &g, &search(4, 0.5)).unwrap();
             let zero_plan = zeroed.plan_hard(1, |_| false).unwrap();
             assert_eq!(
-                zeroed.probabilities(&zero_plan, &[None; 5]).unwrap(),
+                zeroed.probabilities(1, &zero_plan, &[None; 5]).unwrap(),
                 [0.0, 0.0]
             );
         }
@@ -1629,7 +1726,7 @@ mod tests {
         let g = line(1);
         let sim = IndicatorSimulation::new(&c, &data, &g, &search(4, 0.5)).unwrap();
         let plan = sim.plan_hard(0, |_| false).unwrap();
-        let raw = sim.probabilities(&plan, &[None]).unwrap();
+        let raw = sim.probabilities(0, &plan, &[None]).unwrap();
         assert!(raw[0] > raw[1], "a violation to correct: {raw:?}");
         let r = sim.realization(&mut uniforms(4)).unwrap();
         assert_eq!(r.violations.count(0), Some(1));
@@ -1681,28 +1778,304 @@ mod tests {
         );
     }
 
-    #[test]
-    fn gridded_secondary_data_and_priors_are_not_yet_supported() {
-        use crate::simulation::{Calibration, GriddedSecondary, PriorMeans};
-        let g = line(3);
-        let calibration = Calibration::new(vec![1.0], vec![0.5; 4], vec![0.5, 0.5]).unwrap();
-        let gridded = IndicatorConfig::new(
+    // --- Step 9: gridded secondary data and prior means -------------------
+
+    /// Classes `≤ 1` and `> 1`, `B` 0.7 and 0.6.
+    fn calibration() -> Calibration {
+        Calibration::new(vec![1.0], vec![0.2, 0.6, 0.5, 0.9], vec![0.7, 0.6]).unwrap()
+    }
+
+    fn gridded_config(values: Vec<Option<f64>>, kriging: IndicatorKriging) -> IndicatorConfig {
+        IndicatorConfig::new(
             continuous(),
             full(2),
-            IndicatorKriging::Simple,
-            Secondary::Gridded(GriddedSecondary::new(vec![Some(1.0); 3], calibration).unwrap()),
+            kriging,
+            Secondary::Gridded(GriddedSecondary::new(values, calibration()).unwrap()),
             SisimPolicies::default(),
         )
-        .unwrap();
-        assert!(IndicatorSimulation::new(&gridded, &[], &g, &search(4, 1.0)).is_err());
-        let prior = PriorMeans::new(2, &[Some(0.5); 6]).unwrap();
-        let with_prior = config(
+        .unwrap()
+    }
+
+    #[test]
+    fn gridded_nodes_are_soft_with_their_classes_priors() {
+        // SI20: node 0 holds a hard datum; nodes 1-3 hold their secondary
+        // (2 on the class boundary, `≤ v₁`); node 4's is missing (D-074).
+        let c = gridded_config(
+            vec![Some(0.5), Some(0.5), Some(1.0), Some(1.5), None],
+            IndicatorKriging::Simple,
+        );
+        let g = line(5);
+        let data = [at(0.0, 0.7)];
+        let mut s = search(4, 2.0);
+        // No `maxsec` in `sisim_gs`: a limit of 0 is ignored.
+        s.max_soft_nodes = 0;
+        let sim = IndicatorSimulation::new(&c, &data, &g, &s).unwrap();
+        assert_eq!(sim.holding(0), Some(Holding::Hard(0)));
+        for node in 1..=3 {
+            assert_eq!(sim.holding(node), Some(Holding::Secondary), "node {node}");
+            assert!(sim.draws(node));
+        }
+        assert_eq!(sim.holding(4), None, "a missing secondary is no soft datum");
+        let soft = |i: usize| (1..=3).contains(&i);
+        let informed = |i: usize| i <= 3;
+        let Planned::Node(NodePlan::Kriged {
+            neighbours,
+            soft: flags,
+            ..
+        }) = sim.plan(2, informed, soft).unwrap()
+        else {
+            panic!("kriged expected");
+        };
+        assert_eq!(
+            neighbours[0],
+            Neighbour::Node(2),
+            "the collocated secondary first"
+        );
+        let soft_nodes: Vec<Neighbour> = neighbours
+            .iter()
+            .zip(&flags)
+            .filter_map(|(&nb, &f)| f.then_some(nb))
+            .collect();
+        assert_eq!(
+            soft_nodes,
+            [Neighbour::Node(2), Neighbour::Node(1), Neighbour::Node(3)],
+            "every soft node in reach, no maxsec"
+        );
+        let indicator = |i: usize, k: usize| sim.fixed_indicator(Neighbour::Node(i), true, k);
+        assert_eq!(indicator(2, 0).unwrap(), Fixed::Value(0.2), "class 1 at v₁");
+        assert_eq!(indicator(3, 1).unwrap(), Fixed::Value(0.9), "class 2");
+        assert!(indicator(4, 0).is_err());
+        // Node 4 is never soft: its own turn finds no datum of its own.
+        let Planned::Node(NodePlan::Kriged {
+            neighbours: at_4, ..
+        }) = sim.plan(4, informed, soft).unwrap()
+        else {
+            panic!("kriged expected");
+        };
+        assert!(!at_4.contains(&Neighbour::Node(4)), "{at_4:?}");
+    }
+
+    #[test]
+    #[expect(
+        clippy::suboptimal_flops,
+        clippy::suspicious_operation_groupings,
+        reason = "a hand-written reference formula: Cramer's rule for 2 × 2"
+    )]
+    fn gridded_secondary_uses_the_calibrations_b() {
+        // SI19/SI20 by hand: a hard datum at 1.3 (not held), target node 2
+        // with its collocated secondary (class 2), a node search reaching
+        // no other node. Markov-Bayes with the calibration's B at each
+        // threshold: [C₀, B·C(t,h); B·C(t,h), B·C₀] w = [C(t,h), B·C₀].
+        let c = gridded_config(vec![Some(3.0); 5], IndicatorKriging::Simple);
+        let g = line(5);
+        let data = [at(1.3, 0.7)];
+        let sim = IndicatorSimulation::new(&c, &data, &g, &search(4, 0.5)).unwrap();
+        let none_earlier = |i: usize| sim.holding(i).is_some_and(Holding::is_soft);
+        let Planned::Node(plan) = sim.plan(2, none_earlier, none_earlier).unwrap() else {
+            panic!("a simulated node expected");
+        };
+        let NodePlan::Kriged {
+            neighbours,
+            weights,
+            ..
+        } = &plan
+        else {
+            panic!("kriged expected");
+        };
+        assert_eq!(neighbours, &[Neighbour::Datum(0), Neighbour::Node(2)]);
+        let model = cov(Kind::Exponential, 4.0);
+        let c0 = model.sill();
+        let cth = model.covariance(Point3::new(2.0, 0.0, 0.0), Point3::new(1.3, 0.0, 0.0));
+        let mut expected = Vec::new();
+        for b in [0.7, 0.6] {
+            let (a11, a12, a22) = (c0, b * cth, b * c0);
+            let (r1, r2) = (cth, b * c0);
+            let det = a11 * a22 - a12 * a12;
+            expected.extend([(a22 * r1 - a12 * r2) / det, (a11 * r2 - a12 * r1) / det]);
+        }
+        for (w, e) in weights.iter().zip(&expected) {
+            assert!((w - e).abs() < 1e-12, "{weights:?} vs {expected:?}");
+        }
+        // The datum's indicators are (1, 1) (0.7 ≤ 1); class 2's priors are
+        // (0.5, 0.9), around the global cdf.
+        let p = sim.probabilities(2, &plan, &[None; 5]).unwrap();
+        for (k, (&m, prior)) in CDF.iter().zip([0.5, 0.9]).enumerate() {
+            let (wh, ws) = (expected[2 * k], expected[2 * k + 1]);
+            let want = wh + ws * prior + (1.0 - wh - ws) * m;
+            assert!(
+                (p[k] - want).abs() < 1e-12,
+                "threshold {k}: {} vs {want}",
+                p[k]
+            );
+        }
+    }
+
+    #[test]
+    fn gridded_realizations_reproduce_data_and_plan_like_the_fused_loop() {
+        // SI3 and SI10 with gridded secondary data, some missing, under both
+        // search strategies.
+        let g = plane(24);
+        let hard = scattered_data(10, 24.0, false);
+        let values: Vec<Option<f64>> = (0..g.len())
+            .map(|i| {
+                let t = f64::from(u32::try_from(i).unwrap());
+                (i % 7 != 3).then(|| 2.0 * (t * 0.37).sin().abs())
+            })
+            .collect();
+        let c = gridded_config(values, IndicatorKriging::Simple);
+        let mut two_part = search(8, 6.0);
+        two_part.conditioning = IndicatorConditioning::AssignToNodes {
+            shared: OnSharedNode::KeepClosest,
+            outside: OutsideGrid::Error,
+        };
+        for (name, s) in [("search", search(8, 6.0)), ("two-part", two_part)] {
+            let sim = IndicatorSimulation::new(&c, &hard, &g, &s).unwrap();
+            for seed in 0..2 {
+                let planned = sim.realization(&mut uniforms(seed)).unwrap();
+                assert!(
+                    planned == sim.fused(&mut uniforms(seed)).unwrap(),
+                    "{name}, seed {seed}"
+                );
+                for (node, h) in sim.held.iter().enumerate() {
+                    if let Some(Holding::Hard(r)) = *h {
+                        assert_eq!(planned.values[node], Some(hard[r].value()), "{name}");
+                    }
+                }
+                assert!(planned.values.iter().all(Option::is_some), "{name}");
+            }
+        }
+    }
+
+    fn priors(nodes: usize) -> PriorMeans {
+        // Node i's priors: (0.1 + 0.1 i, 0.6 + 0.05 i).
+        let values: Vec<Option<f64>> = (0..nodes)
+            .flat_map(|i| {
+                let t = f64::from(u32::try_from(i).unwrap());
+                [Some(0.1f64.mul_add(t, 0.1)), Some(0.05f64.mul_add(t, 0.6))]
+            })
+            .collect();
+        PriorMeans::new(2, &values).unwrap()
+    }
+
+    /// A valid cdf at every node, varying along the path of node indices.
+    fn smooth_priors(nodes: usize) -> PriorMeans {
+        let values: Vec<Option<f64>> = (0..nodes)
+            .flat_map(|i| {
+                let t = f64::from(u32::try_from(i).unwrap());
+                let a = 0.3f64.mul_add((t * 0.11).sin(), 0.4);
+                [Some(a), Some(a + 0.25)]
+            })
+            .collect();
+        PriorMeans::new(2, &values).unwrap()
+    }
+
+    #[test]
+    fn prior_means_krige_around_the_targets_prior() {
+        // SI9 under `sisim_lm`: p_k = w·I + (1 − w)·m_k(target), the
+        // datum's residual taken from the target's prior (F-038).
+        let c = config(
             continuous(),
             full(2),
-            IndicatorKriging::SimpleWithPrior(prior),
+            IndicatorKriging::SimpleWithPrior(priors(5)),
             SisimPolicies::default(),
         );
-        assert!(IndicatorSimulation::new(&with_prior, &[], &g, &search(4, 1.0)).is_err());
+        let g = line(5);
+        let data = [at(1.3, 2.0)];
+        let sim = IndicatorSimulation::new(&c, &data, &g, &search(4, 0.5)).unwrap();
+        let plan = sim.plan_hard(3, |_| false).unwrap();
+        let NodePlan::Kriged { weights, .. } = &plan else {
+            panic!("kriged expected");
+        };
+        let model = cov(Kind::Exponential, 4.0);
+        let w =
+            model.covariance(Point3::new(3.0, 0.0, 0.0), Point3::new(1.3, 0.0, 0.0)) / model.sill();
+        assert!((weights[0] - w).abs() < 1e-12 && (weights[1] - w).abs() < 1e-12);
+        let p = sim.probabilities(3, &plan, &[None; 5]).unwrap();
+        // The datum 2.0: indicators (0, 1); node 3's priors (0.4, 0.75).
+        let expected = [(1.0 - w) * 0.4, (1.0 - w).mul_add(0.75, w)];
+        for (got, want) in p.iter().zip(expected) {
+            assert!((got - want).abs() < 1e-12, "{p:?} vs {want}");
+        }
+    }
+
+    #[test]
+    fn prior_means_are_drawn_from_where_nothing_is_found() {
+        // SI21 and D-082: nothing found draws the node's priors, not the
+        // global cdf; an empty SK system gives them too; a categorical
+        // prior is normalised.
+        let g = line(5);
+        let c = config(
+            continuous(),
+            full(2),
+            IndicatorKriging::SimpleWithPrior(priors(5)),
+            SisimPolicies::default(),
+        );
+        let sim = IndicatorSimulation::new(&c, &[], &g, &search(4, 0.5)).unwrap();
+        let plan = sim.plan_hard(2, |_| false).unwrap();
+        assert_eq!(plan, NodePlan::Global);
+        let p = sim.probabilities(2, &plan, &[None; 5]).unwrap();
+        assert!(
+            (p[0] - 0.3).abs() < 1e-15 && (p[1] - 0.7).abs() < 1e-15,
+            "{p:?}"
+        );
+        let held = [at(1.0, 2.0)];
+        let one = IndicatorSimulation::new(&c, &held, &g, &search(1, 0.5)).unwrap();
+        let empty = one.plan_hard(4, |_| false).unwrap();
+        assert_eq!(
+            one.probabilities(4, &empty, &[None; 5]).unwrap(),
+            priors(5).at(4).unwrap(),
+            "the held datum leaves an empty SK system: the target's priors"
+        );
+        let pdf = Variable::categorical(vec![0.0, 1.0], vec![0.4, 0.6]).unwrap();
+        let values = [Some(0.3), Some(0.700_000_5)];
+        let cat = config(
+            pdf,
+            full(2),
+            IndicatorKriging::SimpleWithPrior(PriorMeans::new(2, &values).unwrap()),
+            SisimPolicies::default(),
+        );
+        let single = line(1);
+        let one_node = IndicatorSimulation::new(&cat, &[], &single, &search(4, 0.5)).unwrap();
+        let pdf_drawn = one_node
+            .probabilities(0, &NodePlan::Global, &[None])
+            .unwrap();
+        assert!(
+            (pdf_drawn.iter().sum::<f64>() - 1.0).abs() < 1e-15,
+            "{pdf_drawn:?}"
+        );
+    }
+
+    #[test]
+    fn prior_mean_realizations_plan_like_the_fused_loop() {
+        // SI3 and SI10 under `sisim_lm`, both search strategies.
+        let g = plane(24);
+        let hard = scattered_data(10, 24.0, false);
+        let c = config(
+            continuous(),
+            full(2),
+            IndicatorKriging::SimpleWithPrior(smooth_priors(g.len())),
+            SisimPolicies::default(),
+        );
+        let mut two_part = search(8, 6.0);
+        two_part.conditioning = IndicatorConditioning::AssignToNodes {
+            shared: OnSharedNode::KeepClosest,
+            outside: OutsideGrid::Error,
+        };
+        for (name, s) in [("search", search(8, 6.0)), ("two-part", two_part)] {
+            let sim = IndicatorSimulation::new(&c, &hard, &g, &s).unwrap();
+            for seed in 0..2 {
+                let planned = sim.realization(&mut uniforms(seed)).unwrap();
+                assert!(
+                    planned == sim.fused(&mut uniforms(seed)).unwrap(),
+                    "{name}, seed {seed}"
+                );
+                for (node, h) in sim.held.iter().enumerate() {
+                    if let Some(Holding::Hard(r)) = *h {
+                        assert_eq!(planned.values[node], Some(hard[r].value()), "{name}");
+                    }
+                }
+            }
+        }
     }
 
     // --- Step 8: point soft data and Markov–Bayes --------------------------
