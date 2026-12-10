@@ -1,7 +1,7 @@
 # Spec: sisim (sequential indicator simulation)
 
-Status: **specified** (grill session 2026-11-30, decisions D-068 to D-082,
-findings F-037 to F-044); steps 1–9 done. GSLIB facts are in
+Status: **implemented** (grill session 2026-11-30, decisions D-068 to D-082,
+findings F-037 to F-044); steps 1–10 done. GSLIB facts are in
 F-037, read from `vendor/gslib-2.0/src/SISIM/SISIM.FOR`, `SISIM.INC` and
 `GSLIB/{ORDREL,BEYOND,KSOL}.FOR`.
 
@@ -478,7 +478,64 @@ Each step is one reviewable PR; every check in `AGENTS.md` runs locally.
      test too, whose node had priors equal to the global cdf; the test now
      uses a node whose priors differ.
    - Tests: SI20, SI21, SI23 and SI24 for these cases.
-10. **CLI.** Tests: SI25, SI26. Depends on 8 and 9.
+10. **CLI** (done: `cli/src/sisim.rs`; in the library
+    `Error::InRealization` and `io::read_calibration`).
+    - Old form: `sisim --threshold T` keeps its flags and `ind_i`, run by
+      the kernel as one continuous threshold whose cdf is the proportion of
+      data at or below `T`, with the shared model, SK, default policies and
+      linear tails over `T ∓ (1 + |T|)` (the indicators do not depend on
+      them). It refuses every full-form flag by name.
+    - Full form: as D-077, writing `sim_i` with `--unest`.
+      `--gslib-compat` selects `SisimPolicies::gslib()`, the tabulated
+      tails' GSLIB rules (D-078), `TableExtent::Gslib` and, with
+      `--assign-data`, `KeepClosest` and `ClampToEdge`, overriding those
+      flags.
+    - Settled while implementing:
+      - defaults from GSLIB's parameter and include files: `maxsec` 1
+        (`SISIM.PAR`), the secondary variable in column 4 (`SISIM_GS.PAR`),
+        `UNEST = −99` (`SISIM.INC`);
+      - one `--tmin`/`--tmax` trims the data, the tabulated values (as
+        `SISIM.FOR` l. 383) and the gridded secondary values, each behind
+        the sentinel guard. A finite negative soft value is missing
+        (F-044); NaN and infinities are refused. The prior-means file has
+        exactly one column per threshold (`SISIM_LM.FOR` l. 427);
+      - `--cdf-from-data` weighs the data equally (no declustering);
+      - without `--data` the full form simulates unconditionally, as GSLIB
+        does when its data file is absent (`SISIM.FOR` l. 291–296); a
+        named file that does not exist is an error;
+      - GSLIB `sisim`'s node search has no octants, so `--per-octant` limits
+        only the data search (the old form limited nodes too);
+      - soft values drawn once per run come from stream `u64::MAX` of the
+        seed, which no realization uses (as in the statistical harness);
+      - a failed realization is named and its cause kept
+        (`Error::InRealization`, D-037);
+      - the calibration reader moved into the library, shared with the
+        harness.
+    - Evidence, end to end and bit for bit against the library's
+      configuration built from its types (`cli/tests/sisim.rs`):
+      - SI25: the old form under the data search (a datum equal to the
+        threshold counts as below it) and the two-part search; RN2 in
+        `cli_integration.rs` now checks against the same configuration;
+      - SI26: continuous with power and hyperbolic tails, ordinary kriging
+        and multiple grids; tabulated tails under `--gslib-compat`, with a
+        datum sharing a node and one outside the grid; categorical median
+        IK; `--cdf-from-data`; point soft data with Markov–Bayes and
+        `maxsec` 2, and without under `--gslib-compat`; gridded secondary
+        data with a trimmed value; prior means; usage errors for both
+        forms and for the full form's own rules; a failed realization
+        named.
+    - Unit tests: every full-form flag is in the conflict list; compat's
+      selection; the tail parser; `validate`'s rules; `z ≤ t` in the
+      proportions.
+    - Planted CLI bugs, 13 of 13 caught: compat not overriding the two-part
+      flags; the cdf, and the indicators, by `z < t`; negative soft values
+      kept; soft draws on stream 0; table weights ignored; GSLIB's tabulated
+      rules never chosen; hyperbolic as power; `maxsec` ignored; median IK
+      from slot 0; multiple grids ignored; the secondary untrimmed; compat's
+      node-table limits ignored. The last is caught only by the unit test,
+      because an 8 × 6 single-layer grid never reaches them.
+    - Changelog: `CHANGELOG.md` (what changes for the old form).
+    - Tests: SI25, SI26.
 
 Later, outside this spec: `sgsim` adopts the table and the plan (D-069,
 D-075); a GPU benchmark of the plan's batched solves (D-033, P6); the
