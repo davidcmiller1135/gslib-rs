@@ -1,0 +1,34 @@
+schema = 1
+program = "sisim_lm"
+description = "Statistical parity of sisim_lm (D-076 B, SI9, SI21, SI23): 100 realizations on 16 x 16 nodes, full IK, simple kriging around prior_on_grid's prior means at each node (F-038: every residual taken from the target's prior), conditioned on gaussian_on_grid's 12 hard data. The priors are a valid cdf everywhere (D-074, D-082), so GSLIB's path-dependent replacement never runs. The two-part search (sstrat = 1; D-081, F-042). Compared with gslib-rs's ensemble within 5 standard errors; hard data reproduced at their nodes."
+inputs = ["gaussian_on_grid.dat", "prior_on_grid.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 100
+search_radius = 12.0
+max_data = 8
+max_nodes = 12
+thresholds = [-0.8, 0.0, 0.8]
+global = [0.2, 0.5, 0.8]
+bounds = [-4.0, 4.0]
+data = "gaussian_on_grid.dat"
+coordinate_columns = [1, 2, 3]
+variable_column = 4
+assign_to_nodes = true
+seed = 6805
+
+[parameters.prior_means]
+file = "prior_on_grid.dat"
+
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [6.0, 6.0, 6.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [9.0, 9.0, 9.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 2, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [7.0, 7.0, 7.0] }]
