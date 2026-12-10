@@ -5,16 +5,17 @@ work and names the specs that still have to be written before code. Rules:
 `AGENTS.md`. What is ported and what diverges: `docs/ROADMAP.md`. Decisions
 and findings: `docs/spec/decisions.md`.
 
-## 1. State at handoff (2026-12-01)
+## 1. State at handoff (2026-12-10)
 
 - **`main` holds all work to date.** PR #4 (the harness, missing values,
   search, parallelism, the RNG building blocks, `sgsim` statistical
   parity), PR #5 (directional `gamv`), PR #7 (`kt3d` completeness), PR #8
   (the `sisim` spec) and PR #9 (`sisim` steps 1–8 and the `gamv` moments
-  fix) are merged.
+  fix) are merged. `sisim` step 9 (`sisim_gs`, `sisim_lm`) is on branch
+  `claude/elegant-mccarthy-7t093z`, not yet merged.
 - **Checks are local** (D-053): there is no CI. Every check in `AGENTS.md`
-  passes, with 83 reference fixtures (`oracle status`: none from an older
-  recipe), 19 synthetic data suites, decisions D-001…D-081 and findings
+  passes, with 85 reference fixtures (`oracle status`: none from an older
+  recipe), 22 synthetic data suites, decisions D-001…D-082 and findings
   F-001…F-044.
 
 ### Milestones
@@ -26,7 +27,7 @@ and findings: `docs/spec/decisions.md`.
 | M2 | Missing values handled correctly | done (F-011) |
 | M3 | Variograms match GSLIB | `gamv` done: directions, every variogram type, several variables, indicators, 17 fixtures (F-027); centred lag moments for types 3, −3, 4 (D-080, F-041). `gam` and `varmap` remain (no spec yet) |
 | M4 | Kriging matches GSLIB | `kt3d` done (`docs/spec/kt3d.md`). Left: the IK-type distribution (with `ik3d`), `cokb3d` (D4), fixed-format output (with the `.par` adapter, D5) |
-| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data and point soft data with Markov–Bayes match GSLIB (six exact fixtures bit for bit, seven statistical ones). Open: `sisim` steps 9–10 (`sisim_gs`, `sisim_lm`, CLI), transformed `sgsim` cases, `sgsim` adopting the covariance table and plan/pass, 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
+| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data, point soft data with Markov–Bayes, gridded secondary data (`sisim_gs`) and prior means (`sisim_lm`) match GSLIB (six exact fixtures bit for bit, nine statistical ones). Open: `sisim` step 10 (the CLI), transformed `sgsim` cases, `sgsim` adopting the covariance table and plan/pass, 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
 | M6 | Drop-in for GSLIB users | not started: `.par` files and a compatibility mode, `declus`, finishing `nscore`/`backtr` |
 | M7 | Every GSLIB program | not started: `ik3d`, `cokb3d`, the rest (`sisim` in progress) |
 | M8 | Beyond GSLIB | parallel kriging, variograms, realizations, and planned `sisim` realizations (3.7× on 4 cores); optional GPU benchmark and roadmap §5 remain |
@@ -36,39 +37,28 @@ compatibility mode (D5); then `declus` and `ik3d` (which also takes `kt3d`'s
 IK-type distribution, D-054). `postik` must decide `beyond`'s tabulated
 forward direction (D-078).
 
-### Where `sisim` stands (`docs/spec/sisim.md`, D-068…D-081, F-037…F-044)
+### Where `sisim` stands (`docs/spec/sisim.md`, D-068…D-082, F-037…F-044)
 
-- **Done (steps 1–8):** `ccdf` (`beyond`, `ordrel`, the categorical draw);
+- **Done (steps 1–9):** `ccdf` (`beyond`, `ordrel`, the categorical draw);
   `simulation::indicator` (configuration and validation); the covariance
   table; `simulation::IndicatorSimulation` (fused reference loop, then plan
   and pass with `parallel::indicator_realization`); six exact fixtures;
-  seven statistical fixtures (hard data, and soft data with and without
-  Markov–Bayes); every `sisim` legacy policy in `SisimPolicies::gslib()`.
-- **Next, step 9: `sisim_gs` and `sisim_lm`.** The kernel rejects
-  `Secondary::Gridded` and `IndicatorKriging::SimpleWithPrior` with a clear
-  error ("not supported yet"); both types and their validation already
-  exist (`Calibration`, `GriddedSecondary`, `PriorMeans`). Facts: F-038.
-  Points to settle while implementing:
-  - every node without a hard datum is soft in `sisim_gs` (no `maxsec`),
-    Markov–Bayes always on, the collocated secondary first in its own
-    system (as F-044's own datum); a missing secondary means no soft datum
-    (D-074);
-  - `sisim_lm`: SK around the **target's** prior at every neighbour (as
-    kt3d's D-059 legacy, but here it is the program's definition, F-038);
-    where nothing is found GSLIB draws from the local priors, which need
-    not be a valid cdf (decide: correct them, or require them valid);
-  - fixtures need case-schema support for the gridded secondary file, the
-    calibration table (`bicalib`'s format, F-038) and the prior file; use
-    `sstrat = 1` (D-081: GSLIB's data search is broken in both variants,
-    F-042).
-- **Then step 10: the CLI** (D-077): keep `sisim --threshold` (same flags
+  nine statistical fixtures (hard data; soft data with and without
+  Markov–Bayes; `sisim_gs/stats_gs`, `sisim_lm/stats_lm`); every `sisim`
+  legacy policy in `SisimPolicies::gslib()`. Step 9 settled D-082 (a
+  node's prior means must be a distribution).
+- **Next, step 10: the CLI** (D-077): keep `sisim --threshold` (same flags
   and `ind_i` output; it should move onto `IndicatorSimulation` with the
   data proportion as its cdf), add the full form writing `sim_i`, and
   `--gslib-compat` selecting `SisimPolicies::gslib()` and the tail legacy
   policies; name the realization in errors (`Error::AtNode` gives node and
-  threshold); use `random::uniforms` for streams.
+  threshold); use `random::uniforms` for streams. The full form also needs
+  readers for the gridded secondary file, `bicalib`'s calibration table
+  (`harness/tests/sisim_stats.rs` has a test-only parser) and the prior
+  file, with `sisim_gs`'s closed trimming of the secondary (F-038) at the
+  I/O boundary.
 
-**Suggested next steps:** (A) `sisim` steps 9–10 to close it; (B) the
+**Suggested next steps:** (A) `sisim` step 10 to close it; (B) the
 `.par` adapter and the compatibility mode (D5); (C) `sgsim` onto the
 covariance table and plan/pass (D-069, D-075); (D) a fixture with a wide dip
 tolerance, to confirm F-024.
@@ -154,7 +144,7 @@ Each item is **spec first**, except where noted.
 |---|---|---|
 | D1 | `declus` | cell-size scan, origin offsets; deterministic, fixture-friendly |
 | D2 | `nscore`/`backtr` completion | reference distribution, power/hyperbolic tails, writing the transformation table, despiking as a legacy policy, CLI subcommands |
-| D3 | `ik3d`; multi-threshold `sisim` | `sisim`: **steps 1–8 of 10 done** (`docs/spec/sisim.md`; see §1); next `sisim_gs`/`sisim_lm` (step 9) and the CLI (step 10). `ik3d` still spec first; it reuses `ccdf` (`ordrel`, `beyond`) and `simulation::indicator`'s types |
+| D3 | `ik3d`; multi-threshold `sisim` | `sisim`: **steps 1–9 of 10 done** (`docs/spec/sisim.md`; see §1); next the CLI (step 10). `ik3d` still spec first; it reuses `ccdf` (`ordrel`, `beyond`) and `simulation::indicator`'s types |
 | D4 | `cokb3d` | ordinary/collocated cokriging; check of the linear model of coregionalisation |
 | D5 | `.par` adapter / GSLIB-compatibility mode | the one place that selects every legacy policy (D-020, D-021, D-023, `OnSingular`) |
 | D6 | the rest: `gam`, `varmap`, `trans`, `addcoord`, `draw`, `histsmth`/`scatsmth`, `bicalib`, `postik`/`postsim`, `anneal`, `lusim`, `gtsim`, `pfsim`, `ellipsim`, plotting programs | one at a time, each with its own fixtures |

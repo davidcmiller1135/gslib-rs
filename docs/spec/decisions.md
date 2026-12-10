@@ -3771,3 +3771,28 @@ gslib-rs implementing it.
 - **Statistics:** GSLIB's once-per-run draws make its realizations share
   soft-held values, so `stats_soft_drawn` uses crisp (0 or 1)
   probabilities: every draw then has the same indicators.
+
+## D-082: sisim_lm prior means must be distributions
+- Status: decided
+- Topic: sisim.md (step 9)
+- Question: Where a node finds no data and no simulated nodes, `sisim_lm`
+  draws straight from that node's prior means, without `ordrel`
+  (`SISIM_LM.FOR` l. 735–740). Each prior lies in (0, 1] (D-074), but at a
+  node they need not form a distribution. What does gslib-rs do with them?
+- Options: require each node's priors to be a valid distribution,
+  checked when the configuration is built; correct them with `ordrel`
+  before drawing; check them only at nodes that reach the nothing-found
+  branch.
+- Decision (owner, 2026-12-10): **require them valid.** A continuous
+  variable's priors are non-decreasing in threshold, and a categorical
+  variable's sum to 1 within `1e-6` (as the global pdf, D-071) and are
+  normalised before drawing, as it is. `IndicatorConfig::new` returns
+  `Error::InvalidInput` naming the first offending node. There is no legacy
+  policy.
+- Rationale: precedence 2. Correcting the priors would be a silent coercion
+  GSLIB does not make. A lazy check would make an error depend on the
+  random path. GSLIB's own handling of invalid priors cannot be reproduced
+  anyway (D-074).
+- Consequences: `PriorMeans` alone checks each value. The cross-check needs
+  the variable, so it is in the configuration (SI21). ROADMAP §2's
+  invalid-prior row covers this case too.
