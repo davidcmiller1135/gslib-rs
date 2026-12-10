@@ -11,15 +11,17 @@ and findings: `docs/spec/decisions.md`.
   search, parallelism, the RNG building blocks, `sgsim` statistical
   parity), PR #5 (directional `gamv`), PR #7 (`kt3d` completeness), PR #8
   (the `sisim` spec), PR #9 (`sisim` steps 1–8 and the `gamv` moments
-  fix) and PR #11 (`sisim` steps 9 and 10: `sisim_gs`, `sisim_lm` and the
-  CLI) are merged. The `sisim` spec is implemented.
+  fix), PR #11 (`sisim` steps 9 and 10: `sisim_gs`, `sisim_lm` and the
+  CLI) and the lock-file update that replaced yanked crates are merged.
+  The `sisim` spec is implemented.
 - **Checks are local** (D-053): there is no CI. Every check in `AGENTS.md`
-  passes except `cargo deny check`, whose advisories fail on yanked
-  versions pinned in `Cargo.lock` (pin-project-lite, serde, sha2).
-  Updating the lock file changes the recipe, so every fixture must then be
-  regenerated (R3); that is its own PR. There are 85 reference fixtures
-  (`oracle status`: none from an older recipe), 22 synthetic data suites,
-  decisions D-001…D-082 and findings F-001…F-044.
+  passes, with 85 reference fixtures (`oracle status`: none from an older
+  recipe), 22 synthetic data suites, decisions D-001…D-082 and findings
+  F-001…F-044. `Cargo.lock` is part of the recipe: updating it means
+  regenerating every fixture and checking the outputs are byte-identical
+  (R3). With several packages, `cargo update -p` can pick an old version
+  for one of them (it chose serde 1.0.102); update one at a time, or pin
+  with `--precise`, and read the lock diff.
 
 ### Milestones
 
@@ -60,10 +62,11 @@ forward direction (D-078).
   `simulation::sisim` no longer backs the CLI but is still public;
   removing it is open.
 
-**Suggested next steps:** (A) the `.par` adapter and the compatibility
-mode (D5); (B) `sgsim` onto the covariance table and plan/pass (D-069,
-D-075); (C) the `ik3d` spec, reusing `ccdf` and `simulation::indicator`;
-(D) a fixture with a wide dip tolerance, to confirm F-024.
+**Suggested next steps:** (A) `sgsim` onto the covariance table and
+plan/pass (D-069, D-075), checking first which `sgsim` gaps in ROADMAP §1
+are already closed; (B) the `ik3d` spec, reusing `ccdf` and
+`simulation::indicator`; (C) the `.par` adapter and the compatibility mode
+(D5); (D) a fixture with a wide dip tolerance, to confirm F-024.
 
 ## 2. GitHub and checks
 
