@@ -117,6 +117,18 @@ pub enum Error {
         source: Box<Self>,
     },
 
+    /// An error in one realization of a batch (`docs/spec/sisim.md` step
+    /// 10), named so a failure can be reproduced from its stream alone
+    /// (D-037). The cause is kept as is, so its kind can still be matched.
+    #[error("realization {realization}: {source}")]
+    InRealization {
+        /// The realization's 0-based index (its stream).
+        realization: usize,
+        /// What went wrong.
+        #[source]
+        source: Box<Self>,
+    },
+
     /// Rendering a plot failed.
     #[error("plotting failed: {0}")]
     Plot(String),

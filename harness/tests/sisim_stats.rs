@@ -36,15 +36,15 @@
 mod sisim_stats {
     use gslib_rs::ccdf::{LowerTail, Middle, Tails, UpperTail};
     use gslib_rs::geometry::Point3;
-    use gslib_rs::io::parse_gslib;
+    use gslib_rs::io::{parse_gslib, read_calibration};
     use gslib_rs::model::CovarianceModel;
     use gslib_rs::random::{Seed, uniforms};
     use gslib_rs::sample::Sample;
     use gslib_rs::search::{DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent};
     use gslib_rs::simulation::{
-        Axis, Calibration, Grid, GriddedSecondary, IndicatorConditioning, IndicatorConfig,
-        IndicatorKriging, IndicatorModels, IndicatorSearch, IndicatorSimulation, PriorMeans,
-        Secondary, SisimPolicies, SoftData, SoftDraw, Variable,
+        Axis, Grid, GriddedSecondary, IndicatorConditioning, IndicatorConfig, IndicatorKriging,
+        IndicatorModels, IndicatorSearch, IndicatorSimulation, PriorMeans, Secondary,
+        SisimPolicies, SoftData, SoftDraw, Variable,
     };
     use harness::compare::Comparison;
     use oracle_case::Fixture;
@@ -77,26 +77,6 @@ mod sisim_stats {
             .collect()
     }
 
-    /// A `bicalib` calibration table as `sisim_gs` reads it (`SISIM_GS.FOR`
-    /// l. 293–316): a title, `ncutv`, the secondary thresholds, a header,
-    /// `ncutv + 1` rows of `K` priors, a header, `K` values of `B`.
-    fn calibration(text: &str, k: usize) -> Calibration {
-        let mut lines = text.lines().skip(1);
-        let mut next = || lines.next().unwrap();
-        let n: usize = next().trim().parse().unwrap();
-        let number = |l: &str| {
-            l.split_whitespace()
-                .map(|v| v.parse::<f64>().unwrap())
-                .collect::<Vec<_>>()
-        };
-        let cuts: Vec<f64> = (0..n).flat_map(|_| number(next())).collect();
-        next();
-        let table: Vec<f64> = (0..=n).flat_map(|_| number(next())).collect();
-        next();
-        let b: Vec<f64> = (0..k).flat_map(|_| number(next())).collect();
-        Calibration::new(cuts, table, b).unwrap()
-    }
-
     /// The case's secondary information: point soft data (`sisim`; GSLIB
     /// reads a negative value as missing, none here) or gridded secondary
     /// data with a calibration (`sisim_gs`; trimmed values would be missing,
@@ -111,8 +91,7 @@ mod sisim_stats {
                 .into_iter()
                 .map(Some)
                 .collect();
-            let text = std::fs::read_to_string(f.dir.join(&g.calibration)).unwrap();
-            let cal = calibration(&text, p.thresholds.len());
+            let cal = read_calibration(f.dir.join(&g.calibration), p.thresholds.len()).unwrap();
             return Secondary::Gridded(GriddedSecondary::new(values, cal).unwrap());
         }
         let Some(soft) = &p.soft else {
