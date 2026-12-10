@@ -6,6 +6,7 @@
 
 mod krige;
 mod missing;
+mod sisim;
 mod spec;
 mod vario;
 
@@ -26,7 +27,7 @@ use gslib_rs::sample::Sample;
 use gslib_rs::search::{
     DataSearch, NodeSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent,
 };
-use gslib_rs::simulation::{Axis, DataConditioning, Grid, Searches, sgsim, sisim};
+use gslib_rs::simulation::{Axis, DataConditioning, Grid, Searches, sgsim};
 use gslib_rs::transform::{BackTransform, Tail, normal_scores};
 use missing::MissingArgs;
 
@@ -48,8 +49,8 @@ enum Command {
     Krige(krige::KrigeArgs),
     /// Sequential Gaussian simulation with normal-score transform (GSLIB `sgsim`).
     Sgsim(SgsimArgs),
-    /// Sequential indicator simulation at one threshold (GSLIB `sisim`).
-    Sisim(SisimArgs),
+    /// Sequential indicator simulation (GSLIB `sisim`, `sisim_gs`, `sisim_lm`).
+    Sisim(Box<sisim::SisimArgs>),
 }
 
 /// Which columns hold coordinates and values (1-based, as in GSLIB).
@@ -130,7 +131,7 @@ struct SearchArgs {
     /// Most conditioning data per estimate (GSLIB `ndmax`).
     #[arg(long, default_value_t = 24)]
     max_samples: usize,
-    /// Most data (and simulated nodes) per octant (GSLIB `noct`; default: no octant search).
+    /// Most data per octant, and in sgsim simulated nodes too (GSLIB `noct`; default: no octant search).
     #[arg(long)]
     per_octant: Option<NonZeroUsize>,
     /// Search radius along the major axis (default: unlimited).
@@ -235,19 +236,25 @@ enum NodeTable {
 impl ConditioningArgs {
     const fn data(self, search: &DataSearch) -> DataConditioning<'_> {
         if self.assign_data {
-            DataConditioning::AssignToNodes {
-                shared: match self.on_shared_node {
-                    SharedNode::Error => OnSharedNode::Error,
-                    SharedNode::KeepClosest => OnSharedNode::KeepClosest,
-                },
-                outside: match self.outside_grid {
-                    Outside::Error => OutsideGrid::Error,
-                    Outside::Clamp => OutsideGrid::ClampToEdge,
-                },
-            }
+            let (shared, outside) = self.two_part();
+            DataConditioning::AssignToNodes { shared, outside }
         } else {
             DataConditioning::Search(search)
         }
+    }
+
+    /// The two-part search's policies (`--on-shared-node`, `--outside-grid`).
+    const fn two_part(self) -> (OnSharedNode, OutsideGrid) {
+        (
+            match self.on_shared_node {
+                SharedNode::Error => OnSharedNode::Error,
+                SharedNode::KeepClosest => OnSharedNode::KeepClosest,
+            },
+            match self.outside_grid {
+                Outside::Error => OutsideGrid::Error,
+                Outside::Clamp => OutsideGrid::ClampToEdge,
+            },
+        )
     }
 
     const fn extent(self) -> TableExtent {
@@ -366,31 +373,6 @@ struct SgsimArgs {
     zmax: Option<f64>,
 }
 
-#[derive(Debug, Args)]
-struct SisimArgs {
-    /// Conditioning data file.
-    #[arg(long)]
-    data: PathBuf,
-    #[command(flatten)]
-    columns: Columns,
-    #[command(flatten)]
-    missing: MissingArgs,
-    #[command(flatten)]
-    grid: GridArgs,
-    #[command(flatten)]
-    conditioning: ConditioningArgs,
-    /// Threshold: indicator is 1 where the value is below it.
-    #[arg(long)]
-    threshold: f64,
-    /// Indicator variogram model.
-    #[command(flatten)]
-    model: ModelArgs,
-    #[command(flatten)]
-    search: SearchArgs,
-    #[command(flatten)]
-    realizations: RealizationArgs,
-}
-
 /// The x, y, z columns of a target file are always 1-3.
 const TARGET_COLUMNS: Columns = Columns {
     x: 1,
@@ -401,9 +383,12 @@ const TARGET_COLUMNS: Columns = Columns {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    if let Command::Krige(args) = &cli.command
-        && let Err(message) = args.validate()
-    {
+    let invalid = match &cli.command {
+        Command::Krige(args) => args.validate().err(),
+        Command::Sisim(args) => args.validate().err(),
+        Command::Variogram(_) | Command::Sgsim(_) => None,
+    };
+    if let Some(message) = invalid {
         // Combinations clap cannot express declaratively: a usage error.
         <Cli as clap::CommandFactory>::command()
             .error(clap::error::ErrorKind::ArgumentConflict, message)
@@ -424,7 +409,7 @@ fn run(cli: Cli) -> AppResult {
         Command::Variogram(args) => vario::run(&args),
         Command::Krige(args) => krige::run(&args),
         Command::Sgsim(args) => simulate_gaussian(&args),
-        Command::Sisim(args) => simulate_indicator(&args),
+        Command::Sisim(args) => sisim::run(&args),
     }
 }
 
@@ -518,38 +503,6 @@ fn simulate_gaussian(args: &SgsimArgs) -> AppResult {
             let simulated = sgsim(&scored, &grid, &model, 0.0, searches, rng)?;
             let original_units: Vec<f64> = simulated.iter().map(|&y| back.apply(y)).collect();
             let out = table.with_column(format!("sim_{i}"), &original_units)?;
-            write_gslib(realization_path(prefix, i), &out)
-        },
-    )?;
-    Ok(())
-}
-
-fn simulate_indicator(args: &SisimArgs) -> AppResult {
-    let data_file = read_gslib(&args.data)?;
-    let samples = read_samples(&args.data, args.columns, &args.missing)?;
-    let grid = args.grid.grid()?;
-    let model = args.model.covariance()?;
-    let search = args.search.search()?;
-    let nodes = args
-        .grid
-        .node_search(&grid, &args.search, args.conditioning, &model)?;
-    let searches = Searches {
-        data: args.conditioning.data(&search),
-        nodes: &nodes,
-    };
-    let table = grid_table(data_file.title(), &grid)?;
-
-    let prefix = &args.realizations.out_prefix;
-    realizations(
-        args.realizations.seed(),
-        args.realizations.nsim,
-        |i, rng| {
-            let below = sisim(&samples, &grid, args.threshold, &model, searches, rng)?;
-            let values: Vec<f64> = below
-                .into_iter()
-                .map(|b| if b { 1.0 } else { 0.0 })
-                .collect();
-            let out = table.with_column(format!("ind_{i}"), &values)?;
             write_gslib(realization_path(prefix, i), &out)
         },
     )?;
