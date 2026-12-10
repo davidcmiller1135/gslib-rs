@@ -371,6 +371,30 @@ impl PriorMeans {
         })
     }
 
+    /// Each node's priors must be a distribution (D-082): a cdf
+    /// non-decreasing in threshold, or a pdf summing to 1 within `1e-6`, as
+    /// the global distribution (D-071). GSLIB draws from them unchecked where
+    /// nothing is found (`SISIM_LM.FOR` l. 735–740).
+    fn check_distributions(&self, variable: &Variable) -> Result<()> {
+        for (node, at) in self.values.chunks_exact(self.thresholds).enumerate() {
+            let fault = match variable {
+                Variable::Continuous { .. } => at
+                    .windows(2)
+                    .any(|w| matches!(w, [a, b] if b < a))
+                    .then_some("decrease with the threshold"),
+                Variable::Categorical { .. } => ((at.iter().sum::<f64>() - 1.0).abs() > 1e-6)
+                    .then_some("do not sum to 1 within 1e-6"),
+            };
+            if let Some(fault) = fault {
+                return Err(Error::invalid(
+                    "prior means",
+                    format!("node {node}: {at:?} {fault}"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// The number of nodes.
     #[must_use]
     pub fn nodes(&self) -> usize {
@@ -680,7 +704,9 @@ impl IndicatorConfig {
     /// per threshold, median IK meets a soft datum missing at a threshold
     /// (GSLIB stops, l. 494–504), or the soft data, calibration or prior
     /// means do not have `K` thresholds; prior means (`sisim_lm`) with
-    /// secondary information, as GSLIB has no such program.
+    /// secondary information, as GSLIB has no such program; a node's prior
+    /// means that are not a cdf (non-decreasing) or a pdf (summing to 1
+    /// within `1e-6`), naming the node (D-082).
     pub fn new(
         variable: Variable,
         models: IndicatorModels,
@@ -707,6 +733,7 @@ impl IndicatorConfig {
         }
         if let IndicatorKriging::SimpleWithPrior(prior) = &kriging {
             check_lengths("prior means and thresholds", k, prior.thresholds)?;
+            prior.check_distributions(&variable)?;
             if !matches!(secondary, Secondary::None) {
                 return Err(Error::invalid(
                     "secondary information",
@@ -1206,6 +1233,32 @@ mod tests {
             "count"
         );
         assert!(PriorMeans::new(0, &[]).is_err());
+    }
+
+    /// D-082: each node's priors are a distribution of the variable's kind.
+    #[test]
+    fn prior_means_must_be_distributions() {
+        let config = |variable: Variable, models: usize, values: &[f64]| {
+            let k = variable.len();
+            let values: Vec<Option<f64>> = values.iter().copied().map(Some).collect();
+            IndicatorConfig::new(
+                variable,
+                IndicatorModels::Full(vec![model(Kind::Spherical); models]),
+                IndicatorKriging::SimpleWithPrior(PriorMeans::new(k, &values).unwrap()),
+                Secondary::None,
+                SisimPolicies::default(),
+            )
+        };
+        let cdf = [0.2, 0.5, 0.9, 0.1, 0.1, 1.0];
+        assert!(config(continuous(), 3, &cdf).is_ok(), "ties allowed");
+        let e = config(continuous(), 3, &[0.2, 0.5, 0.9, 0.3, 0.2, 1.0]).unwrap_err();
+        assert!(e.to_string().contains("node 1"), "{e}");
+        let pdf = || Variable::categorical(vec![0.0, 1.0], vec![0.4, 0.6]).unwrap();
+        assert!(config(pdf(), 2, &[0.4, 0.6, 0.3, 0.700_000_5]).is_ok());
+        let short = config(pdf(), 2, &[0.4, 0.6, 0.3, 0.6]).unwrap_err();
+        assert!(short.to_string().contains("node 1"), "{short}");
+        // A pdf need not be non-decreasing, nor a cdf sum to 1.
+        assert!(config(pdf(), 2, &[0.9, 0.1]).is_ok());
     }
 
     #[test]

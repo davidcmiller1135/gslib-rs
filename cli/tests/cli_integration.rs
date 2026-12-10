@@ -752,12 +752,18 @@ mod cli {
         // computed alone from Seed(7).realization(2), with the CLI's default
         // searches (24 data, unlimited radius, 12 nodes). With one stream
         // shared through the batch, it would depend on realizations 0 and 1.
+        // The old form is the library's one-threshold configuration (SI25):
+        // its cdf is the proportion of data at or below 2.5 (2 of 3).
+        use gslib_rs::ccdf::{LowerTail, Middle, Tails, UpperTail};
         use gslib_rs::geometry::Point3;
         use gslib_rs::model::{CovarianceModel, Kind, Structure, VariogramModel};
-        use gslib_rs::random::Seed;
+        use gslib_rs::random::{Seed, uniforms};
         use gslib_rs::sample::Sample;
-        use gslib_rs::search::{DataSearch, NodeSearch, SearchEllipsoid, TableExtent};
-        use gslib_rs::simulation::{Axis, DataConditioning, Grid, Searches, sisim};
+        use gslib_rs::search::{DataSearch, SearchEllipsoid, TableExtent};
+        use gslib_rs::simulation::{
+            Axis, Grid, IndicatorConditioning, IndicatorConfig, IndicatorKriging, IndicatorModels,
+            IndicatorSearch, IndicatorSimulation, Secondary, SisimPolicies, Variable,
+        };
 
         let dir = TempDir::new().unwrap();
         let data = write(&dir, "d.dat", DATA);
@@ -790,32 +796,42 @@ mod cli {
             .unwrap(),
         )
         .unwrap();
-        let search = DataSearch::new(SearchEllipsoid::unlimited(), 0, 24).unwrap();
-        let nodes = NodeSearch::new(
-            &grid,
-            &SearchEllipsoid::unlimited(),
-            &model,
-            12,
+        let t = 2.5;
+        let tails = Tails::new(
+            LowerTail::Linear,
+            Middle::Linear,
+            UpperTail::Linear,
+            t - (1.0 + t),
+            t + (1.0 + t),
             None,
-            TableExtent::Ellipsoid,
         )
         .unwrap();
-        let searches = Searches {
-            data: DataConditioning::Search(&search),
-            nodes: &nodes,
-        };
-        let alone = sisim(
-            &samples,
-            &grid,
-            2.5,
-            &model,
-            searches,
-            &mut Seed(7).realization(2),
+        let config = IndicatorConfig::new(
+            Variable::continuous(vec![t], vec![2.0 / 3.0], tails).unwrap(),
+            IndicatorModels::Full(vec![model]),
+            IndicatorKriging::Simple,
+            Secondary::None,
+            SisimPolicies::default(),
         )
-        .unwrap()
-        .into_iter()
-        .map(|b| if b { 1.0 } else { 0.0 })
-        .collect::<Vec<f64>>();
+        .unwrap();
+        let search = IndicatorSearch {
+            conditioning: IndicatorConditioning::Search(
+                DataSearch::new(SearchEllipsoid::unlimited(), 0, 24).unwrap(),
+            ),
+            nodes: SearchEllipsoid::unlimited(),
+            max_nodes: 12,
+            max_soft_nodes: 1,
+            extent: TableExtent::Ellipsoid,
+            multiple_grid: None,
+        };
+        let sim = IndicatorSimulation::new(&config, &samples, &grid, &search).unwrap();
+        let alone = sim
+            .realization(&mut uniforms(&mut Seed(7).realization(2)))
+            .unwrap()
+            .values
+            .into_iter()
+            .map(|v| if v.unwrap() <= t { 1.0 } else { 0.0 })
+            .collect::<Vec<f64>>();
         assert_eq!(batch, alone);
     }
 

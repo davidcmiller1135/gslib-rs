@@ -1,7 +1,9 @@
 //! GSLIB (simplified Geo-EAS) ASCII files.
 //!
 //! [`parse_gslib`] and [`format_gslib`] are pure; [`read_gslib`] and
-//! [`write_gslib`] are thin wrappers that touch the filesystem.
+//! [`write_gslib`] are thin wrappers that touch the filesystem. The same
+//! holds for `bicalib`'s calibration tables ([`parse_calibration`],
+//! [`read_calibration`]), which `sisim_gs` reads.
 //!
 //! # Missing values (`docs/spec/missing-values.md`)
 //!
@@ -30,6 +32,7 @@ use std::path::Path;
 use crate::error::{Error, Result};
 use crate::geometry::Point3;
 use crate::sample::Sample;
+use crate::simulation::Calibration;
 
 /// Trimming limits: a value `v` is present iff `tmin ≤ v < tmax` (D-019).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -627,10 +630,127 @@ pub fn write_gslib(path: impl AsRef<Path>, data: &GslibData) -> Result<()> {
     })
 }
 
+/// Parse a `bicalib` calibration table for `thresholds` primary
+/// thresholds, as `sisim_gs` reads it (`SISIM_GS.FOR` l. 293–316).
+///
+/// The layout: a title line; the number `n` of secondary thresholds; one secondary threshold per
+/// line; a header line; `n + 1` rows of `thresholds` prior probabilities,
+/// one row per secondary class; a header line; one `B(z)` per line, one per
+/// threshold.
+///
+/// As Fortran's list-directed reads, only the first value of a threshold or
+/// `B` line is read and the rest of the line is ignored. Unlike them, a
+/// table row must be on one line (Fortran would continue onto the next).
+///
+/// # Errors
+/// [`Error::Parse`] naming the line for a missing line, a missing or
+/// non-numeric value, or a count that is not a non-negative integer; then
+/// [`Calibration::new`]'s errors.
+pub fn parse_calibration(text: &str, thresholds: usize) -> Result<Calibration> {
+    let mut lines = text.lines().enumerate().map(|(i, l)| (i + 1, l));
+    let mut next = |what: &str| {
+        lines.next().ok_or_else(|| Error::Parse {
+            line: text.lines().count() + 1,
+            message: format!("missing {what}"),
+        })
+    };
+    let numbers = |(line, l): (usize, &str), count: usize, what: &str| -> Result<Vec<f64>> {
+        let values = l
+            .split_whitespace()
+            .take(count)
+            .map(|t| {
+                t.parse::<f64>().map_err(|_| Error::Parse {
+                    line,
+                    message: format!("{what}: {t:?} is not a number"),
+                })
+            })
+            .collect::<Result<Vec<f64>>>()?;
+        if values.len() < count {
+            return Err(Error::Parse {
+                line,
+                message: format!("{what}: expected {count} values, found {}", values.len()),
+            });
+        }
+        Ok(values)
+    };
+    next("title")?;
+    let (line, count) = next("number of secondary thresholds")?;
+    let n: usize = count
+        .split_whitespace()
+        .next()
+        .and_then(|t| t.parse().ok())
+        .ok_or_else(|| Error::Parse {
+            line,
+            message: format!("{count:?} is not a number of secondary thresholds"),
+        })?;
+    let mut cuts = Vec::with_capacity(n);
+    for _ in 0..n {
+        cuts.extend(numbers(
+            next("secondary threshold")?,
+            1,
+            "secondary threshold",
+        )?);
+    }
+    next("header before the table")?;
+    let mut table = Vec::with_capacity((n + 1) * thresholds);
+    for _ in 0..=n {
+        table.extend(numbers(
+            next("calibration table row")?,
+            thresholds,
+            "calibration table row",
+        )?);
+    }
+    next("header before B(z)")?;
+    let mut b = Vec::with_capacity(thresholds);
+    for _ in 0..thresholds {
+        b.extend(numbers(next("B(z)")?, 1, "B(z)")?);
+    }
+    Calibration::new(cuts, table, b)
+}
+
+/// Read and parse a `bicalib` calibration table ([`parse_calibration`]).
+///
+/// # Errors
+/// [`Error::Io`] if the file cannot be read, or [`parse_calibration`]'s
+/// errors.
+pub fn read_calibration(path: impl AsRef<Path>, thresholds: usize) -> Result<Calibration> {
+    let path = path.as_ref();
+    let text = std::fs::read_to_string(path).map_err(|source| Error::Io {
+        path: path.to_owned(),
+        source,
+    })?;
+    parse_calibration(&text, thresholds)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    const CALIBRATION: &str = "bicalib output\n2\n1.0 extra\n2.0\nclass priors\n0.1 0.5\n0.2 0.6\n0.3 0.9\nB(z)\n0.4\n0.5 ignored\n";
+
+    #[test]
+    fn calibration_tables_follow_sisim_gs() {
+        let c = parse_calibration(CALIBRATION, 2).unwrap();
+        assert_eq!(c.class(1.0), 0, "at the first threshold: class 1");
+        assert_eq!(c.class(1.5), 1);
+        assert_eq!(c.class(2.5), 2);
+        assert_eq!(c.priors(2.5).unwrap(), [0.3, 0.9]);
+        assert_eq!(c.b(), [0.4, 0.5]);
+        let line = |text: &str, k: usize| match parse_calibration(text, k) {
+            Err(Error::Parse { line, .. }) => line,
+            other => panic!("expected a parse error, got {other:?}"),
+        };
+        assert_eq!(line(CALIBRATION, 3), 6, "a row too short for 3 thresholds");
+        assert_eq!(line(&CALIBRATION.replace("2.0\n", "x\n"), 2), 4);
+        assert_eq!(line(&CALIBRATION.replace("\n2\n", "\ntwo\n"), 2), 2);
+        let truncated = CALIBRATION.lines().take(10).collect::<Vec<_>>().join("\n");
+        assert_eq!(line(&truncated, 2), 11, "the last B missing");
+        assert!(
+            parse_calibration(&CALIBRATION.replace("0.4\n", "1.4\n"), 2).is_err(),
+            "B checked in [0, 1]"
+        );
+    }
 
     const SAMPLE: &str = "My Data Title\n3\nX Coordinate\nY Coordinate\nValue\n0.0 1.0 10.0\n2.0 3.0 20.0\n4.0 5.0 30.0\n";
 

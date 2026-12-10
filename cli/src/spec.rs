@@ -6,7 +6,7 @@
 //! `hol`. A power structure is `pow:CC:OMEGA` (unit scale, isotropic).
 
 use gslib_rs::geometry::{Angles, Ranges};
-use gslib_rs::model::{Kind, Structure};
+use gslib_rs::model::{Kind, Structure, VariogramModel};
 use gslib_rs::simulation::Axis;
 
 fn number(field: &str, what: &str) -> Result<f64, String> {
@@ -82,6 +82,22 @@ pub(crate) fn parse_structure(spec: &str) -> Result<Structure, String> {
     Structure::new(kind, cc, angles, ranges).map_err(err)
 }
 
+/// Parse a whole model `NUGGET/STRUCTURE[/STRUCTURE…]`, each structure as
+/// [`parse_structure`]: e.g. `0.05/sph:0.2:6/exp:0.1:20`, a GSLIB
+/// parameter file's `nst c0` line and its structure lines on one argument.
+///
+/// # Errors
+/// A message if the nugget is not a number, a structure is invalid, or the
+/// model is not a valid direct variogram (e.g. its total sill is zero).
+pub(crate) fn parse_model(spec: &str) -> Result<VariogramModel, String> {
+    let mut parts = spec.split('/');
+    let nugget = number(parts.next().unwrap_or_default(), "nugget")?;
+    let structures = parts
+        .map(parse_structure)
+        .collect::<Result<Vec<_>, String>>()?;
+    VariogramModel::new(nugget, structures).map_err(|e| format!("{spec:?}: {e}"))
+}
+
 /// Parse a grid axis `N:MIN:SIZ`, as GSLIB's `nx xmn xsiz` parameter line:
 /// `N` nodes, the first at `MIN`, `SIZ` apart.
 ///
@@ -127,7 +143,6 @@ pub(crate) fn parse_angles(spec: &str) -> Result<Angles, String> {
 mod tests {
     use super::*;
     use gslib_rs::geometry::Point3;
-    use gslib_rs::model::VariogramModel;
 
     fn gamma_at(spec: &str, p: Point3) -> f64 {
         let model = VariogramModel::new(0.0, vec![parse_structure(spec).unwrap()]).unwrap();
@@ -180,6 +195,18 @@ mod tests {
         ] {
             assert!(parse_structure(bad).is_err(), "{bad:?} should be rejected");
         }
+    }
+
+    #[test]
+    fn models_parse_as_nugget_and_structures() {
+        let m = parse_model("0.05/sph:0.2:6/exp:0.1:20").unwrap();
+        assert_eq!(m.nugget().to_bits(), 0.05_f64.to_bits());
+        assert_eq!(m.structures().len(), 2);
+        assert_eq!(m.structures()[1].kind(), Kind::Exponential);
+        assert!(parse_model("0.5").is_ok(), "a pure nugget");
+        assert!(parse_model("x/sph:1:2").unwrap_err().contains("nugget"));
+        assert!(parse_model("0/sph:1").is_err(), "a bad structure");
+        assert!(parse_model("").is_err());
     }
 
     #[test]

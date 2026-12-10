@@ -15,6 +15,17 @@
 //!
 //! The stock build is 2-D (`MAXZ = 1`), at most 150 × 150 nodes and 11
 //! thresholds (`SISIM.INC`), and refuses Gaussian structures (line 255).
+//!
+//! The same parameters describe the two variants (F-038), whose files differ
+//! only in a few lines:
+//! - **`sisim_gs`** (`SISIM_GS.FOR` `readparm`, l. 104–262; `[gridded]`):
+//!   the soft data's four lines become the gridded secondary file, its
+//!   column and the `bicalib` calibration file; `maxsec` is read but unused.
+//!   Every node without a hard datum is soft, so there is no `[soft]`.
+//! - **`sisim_lm`** (`SISIM_LM.FOR` `readparm`, l. 105–235; `[prior_means]`):
+//!   the soft lines become the gridded prior-mean file, which must have one
+//!   column per threshold (l. 426–431); there are no `maxsec` and `ktype`
+//!   lines (SK only).
 
 use std::fmt::Write as _;
 
@@ -69,6 +80,26 @@ pub struct SoftParams {
 
 const fn default_max_soft() -> u32 {
     1
+}
+
+/// Gridded secondary data with a calibration table (`sisim_gs`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GriddedParams {
+    /// The gridded secondary file, one row per node, x fastest.
+    pub file: String,
+    /// 1-based column of the secondary variable.
+    pub column: u32,
+    /// The calibration table (`bicalib`'s output format).
+    pub calibration: String,
+}
+
+/// Gridded prior means (`sisim_lm`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PriorParams {
+    /// The prior-mean file: one column per threshold, one row per node.
+    pub file: String,
 }
 
 /// A tail or middle option and its parameter (`ltail ltpar`, …).
@@ -160,6 +191,12 @@ pub struct Params {
     /// Point soft data; absent: none (the soft file does not exist).
     #[serde(default)]
     pub soft: Option<SoftParams>,
+    /// `sisim_gs` only: the gridded secondary data and calibration.
+    #[serde(default)]
+    pub gridded: Option<GriddedParams>,
+    /// `sisim_lm` only: the gridded prior means.
+    #[serde(default)]
+    pub prior_means: Option<PriorParams>,
 }
 
 const fn default_coordinates() -> [u32; 3] {
@@ -265,7 +302,22 @@ impl Params {
                 return Err(format!("{}: file names have 1 to 40 characters", soft.file));
             }
         }
-        for name in [&p.data, &p.table].into_iter().flatten() {
+        if p.gridded.as_ref().is_some_and(|g| g.column == 0) {
+            return Err("the gridded secondary column is 1-based".to_owned());
+        }
+        let gridded = p
+            .gridded
+            .iter()
+            .flat_map(|g| [g.file.clone(), g.calibration.clone()]);
+        let prior = p.prior_means.iter().map(|m| m.file.clone());
+        let names: Vec<String> = [&p.data, &p.table]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(gridded)
+            .chain(prior)
+            .collect();
+        for name in &names {
             if name.trim().is_empty() || name.len() > 40 {
                 return Err(format!("{name}: file names have 1 to 40 characters"));
             }
@@ -291,6 +343,30 @@ impl Params {
         Ok(p)
     }
 
+    /// Check that the parameters suit `program`: `sisim` takes point soft
+    /// data, `sisim_gs` requires `[gridded]`, `sisim_lm` requires
+    /// `[prior_means]` and simple kriging; none takes another's section.
+    ///
+    /// # Errors
+    /// A message naming the mismatch.
+    pub fn check_program(&self, program: &str) -> Result<(), String> {
+        let (soft, gridded, prior) = (
+            self.soft.is_some(),
+            self.gridded.is_some(),
+            self.prior_means.is_some(),
+        );
+        match program {
+            "sisim" if !gridded && !prior => Ok(()),
+            "sisim_gs" if gridded && !soft && !prior => Ok(()),
+            "sisim_lm" if prior && !soft && !gridded && !self.ordinary => Ok(()),
+            "sisim" | "sisim_gs" | "sisim_lm" => Err(format!(
+                "{program}: sisim takes [soft], sisim_gs needs [gridded], sisim_lm needs \
+                 [prior_means] and simple kriging, and none takes another's section"
+            )),
+            other => Err(format!("{other} is not a sisim program")),
+        }
+    }
+
     /// The models, or the default one per threshold.
     #[must_use]
     pub fn models_or_default(&self) -> Vec<IndicatorModel> {
@@ -299,6 +375,23 @@ impl Params {
         } else {
             self.models.clone()
         }
+    }
+
+    /// The lines after the data's columns: `sisim`'s four soft-data lines,
+    /// `sisim_gs`'s three gridded lines, or `sisim_lm`'s prior file.
+    fn secondary_lines(&self) -> String {
+        if let Some(g) = &self.gridded {
+            return format!(
+                "{}   \\file with gridded soft indicator input\n\
+                 {}   \\columns for secondary variable\n\
+                 {}   \\file with calibration table",
+                g.file, g.column, g.calibration
+            );
+        }
+        if let Some(m) = &self.prior_means {
+            return format!("{}   \\file with gridded indicator prior mean", m.file);
+        }
+        self.soft_lines()
     }
 
     /// The soft data's four lines: the file, its columns, `imbsim`, `B(z)`.
@@ -440,7 +533,7 @@ impl Params {
             "{cx} {cy} {cz} {}   \\columns for X,Y,Z, and variable",
             self.variable_column
         ));
-        line(self.soft_lines());
+        line(self.secondary_lines());
         line("-1.0e21 1.0e21   \\trimming limits".to_owned());
         // The bounds, tail options and tabulated values.
         let mut tail = String::new();
@@ -462,10 +555,12 @@ impl Params {
             "{}   \\maximum previous nodes for each kriging",
             self.max_nodes
         ));
-        line(format!(
-            "{}   \\maximum soft indicator nodes for kriging",
-            self.soft.as_ref().map_or(1, |s| s.max_soft_nodes)
-        ));
+        if self.prior_means.is_none() {
+            line(format!(
+                "{}   \\maximum soft indicator nodes for kriging",
+                self.soft.as_ref().map_or(1, |s| s.max_soft_nodes)
+            ));
+        }
         line(format!(
             "{}   \\assign data to nodes? (0=no,1=yes)",
             u8::from(self.assign_to_nodes)
@@ -480,7 +575,9 @@ impl Params {
             || "0 0.0   \\0=full IK, 1=median approx. (cutoff)".to_owned(),
             |c| format!("1 {c:?}   \\0=full IK, 1=median approx. (cutoff)"),
         ));
-        line(format!("{}   \\0=SK, 1=OK", u8::from(self.ordinary)));
+        if self.prior_means.is_none() {
+            line(format!("{}   \\0=SK, 1=OK", u8::from(self.ordinary)));
+        }
         self.write_models(&mut par);
         par
     }
@@ -534,6 +631,52 @@ mod tests {
         assert_eq!(lines.len(), 39 + 2 * 3, "the same layout");
         let wrong = PARAMS.to_owned() + "\n[soft]\nfile = \"soft.dat\"\nindicator_columns = [4]";
         assert!(parse(&wrong).is_err(), "one column per threshold");
+    }
+
+    #[test]
+    fn variant_layouts() {
+        let gs = PARAMS.to_owned()
+            + "\n[gridded]\nfile = \"sec.dat\"\ncolumn = 4\ncalibration = \"cal.cal\"";
+        let p = parse(&gs).unwrap();
+        assert!(p.check_program("sisim_gs").is_ok());
+        assert!(p.check_program("sisim").is_err());
+        assert!(p.check_program("sisim_lm").is_err());
+        let par = p.to_par();
+        let lines: Vec<&str> = par.lines().collect();
+        assert!(lines[10].starts_with("sec.dat "), "{par}");
+        assert!(lines[11].starts_with("4 "), "{par}");
+        assert!(lines[12].starts_with("cal.cal "), "{par}");
+        assert!(lines[13].starts_with("-1.0e21 "), "trimming: {par}");
+        assert!(
+            lines[30].starts_with("1 "),
+            "maxsec, read and unused: {par}"
+        );
+        assert!(lines[37].starts_with("0 "), "SK: {par}");
+        assert_eq!(lines.len(), 38 + 2 * 3, "one line fewer than sisim");
+        let lm = PARAMS.to_owned() + "\n[prior_means]\nfile = \"prior.dat\"";
+        let lm_params = parse(&lm).unwrap();
+        assert!(lm_params.check_program("sisim_lm").is_ok());
+        assert!(lm_params.check_program("sisim_gs").is_err());
+        let lm_par = lm_params.to_par();
+        let lm_lines: Vec<&str> = lm_par.lines().collect();
+        assert!(lm_lines[10].starts_with("prior.dat "), "{lm_par}");
+        assert!(lm_lines[11].starts_with("-1.0e21 "), "trimming: {lm_par}");
+        assert!(lm_lines[27].starts_with("12 "), "nodmax: {lm_par}");
+        assert!(
+            lm_lines[28].starts_with("0 "),
+            "sstrat, no maxsec: {lm_par}"
+        );
+        assert!(lm_lines[33].starts_with("0 0.0 "), "full IK: {lm_par}");
+        assert!(
+            lm_lines[34].starts_with("1 0.0 "),
+            "no ktype, the first model: {lm_par}"
+        );
+        assert_eq!(lm_lines.len(), 34 + 2 * 3, "two lines fewer than sisim");
+        let lm_ok = PARAMS.to_owned() + "\nordinary = true\n[prior_means]\nfile = \"prior.dat\"";
+        assert!(
+            parse(&lm_ok).unwrap().check_program("sisim_lm").is_err(),
+            "SK only"
+        );
     }
 
     #[test]

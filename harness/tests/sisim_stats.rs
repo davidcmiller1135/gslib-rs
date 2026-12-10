@@ -1,4 +1,6 @@
-//! `sisim` statistical parity (`docs/spec/sisim.md` D-076 B, SI23).
+//! `sisim` statistical parity (`docs/spec/sisim.md` D-076 B, SI23), with
+//! its variants `sisim_gs` (gridded secondary data, SI20) and `sisim_lm`
+//! (prior means, SI21), which write the same output and report.
 //!
 //! For each statistical case, GSLIB's N realizations (`sisim.out`, and its
 //! order-relation report in `sisim.dbg`) and N realizations from gslib-rs
@@ -34,15 +36,15 @@
 mod sisim_stats {
     use gslib_rs::ccdf::{LowerTail, Middle, Tails, UpperTail};
     use gslib_rs::geometry::Point3;
-    use gslib_rs::io::parse_gslib;
+    use gslib_rs::io::{parse_gslib, read_calibration};
     use gslib_rs::model::CovarianceModel;
     use gslib_rs::random::{Seed, uniforms};
     use gslib_rs::sample::Sample;
     use gslib_rs::search::{DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent};
     use gslib_rs::simulation::{
-        Axis, Grid, IndicatorConditioning, IndicatorConfig, IndicatorKriging, IndicatorModels,
-        IndicatorSearch, IndicatorSimulation, Secondary, SisimPolicies, SoftData, SoftDraw,
-        Variable,
+        Axis, Grid, GriddedSecondary, IndicatorConditioning, IndicatorConfig, IndicatorKriging,
+        IndicatorModels, IndicatorSearch, IndicatorSimulation, PriorMeans, Secondary,
+        SisimPolicies, SoftData, SoftDraw, Variable,
     };
     use harness::compare::Comparison;
     use oracle_case::Fixture;
@@ -75,9 +77,23 @@ mod sisim_stats {
             .collect()
     }
 
-    /// The case's point soft data: GSLIB reads a negative value as missing
-    /// (none here).
+    /// The case's secondary information: point soft data (`sisim`; GSLIB
+    /// reads a negative value as missing, none here) or gridded secondary
+    /// data with a calibration (`sisim_gs`; trimmed values would be missing,
+    /// none here).
     fn soft(f: &Fixture, p: &Params) -> Secondary {
+        let read =
+            |file: &str| parse_gslib(&std::fs::read_to_string(f.dir.join(file)).unwrap()).unwrap();
+        if let Some(g) = &p.gridded {
+            let values = read(&g.file)
+                .column(usize::try_from(g.column - 1).unwrap())
+                .unwrap()
+                .into_iter()
+                .map(Some)
+                .collect();
+            let cal = read_calibration(f.dir.join(&g.calibration), p.thresholds.len()).unwrap();
+            return Secondary::Gridded(GriddedSecondary::new(values, cal).unwrap());
+        }
         let Some(soft) = &p.soft else {
             return Secondary::None;
         };
@@ -104,6 +120,13 @@ mod sisim_stats {
             )
             .unwrap(),
         )
+    }
+
+    /// `sisim_lm`'s prior means: one column per threshold, one row per node.
+    fn priors(f: &Fixture, file: &str, k: usize) -> PriorMeans {
+        let file = parse_gslib(&std::fs::read_to_string(f.dir.join(file)).unwrap()).unwrap();
+        let values: Vec<Option<f64>> = file.rows().flatten().copied().map(Some).collect();
+        PriorMeans::new(k, &values).unwrap()
     }
 
     /// The case as a gslib-rs configuration, with default policies except,
@@ -139,11 +162,16 @@ mod sisim_stats {
             }
             None => IndicatorModels::Full(models),
         };
-        let kriging = if p.ordinary {
-            IndicatorKriging::Ordinary
-        } else {
-            IndicatorKriging::Simple
-        };
+        let kriging = p.prior_means.as_ref().map_or_else(
+            || {
+                if p.ordinary {
+                    IndicatorKriging::Ordinary
+                } else {
+                    IndicatorKriging::Simple
+                }
+            },
+            |prior| IndicatorKriging::SimpleWithPrior(priors(f, &prior.file, p.thresholds.len())),
+        );
         let soft_draw = match &p.soft {
             Some(s) if s.markov_bayes.is_none() => SoftDraw::OncePerRun,
             Some(_) | None => SoftDraw::PerRealization,
@@ -404,10 +432,14 @@ mod sisim_stats {
         let fixtures: Vec<_> = oracle_case::discover(&harness::fixture_root())
             .unwrap()
             .into_iter()
-            .filter(|f| f.case.program == "sisim")
+            .filter(|f| ["sisim", "sisim_gs", "sisim_lm"].contains(&f.case.program.as_str()))
             .filter(|f| statistical(&Params::from_table(&f.case.parameters).unwrap()))
             .collect();
-        assert_eq!(fixtures.len(), 7, "the seven statistical cases");
+        assert_eq!(
+            fixtures.len(),
+            9,
+            "the nine statistical cases: seven of sisim, one each of sisim_gs and sisim_lm"
+        );
         // The cases are independent: check them on scoped threads, then
         // gather the failures in fixture order.
         let failures: Vec<String> = std::thread::scope(|scope| {

@@ -61,9 +61,16 @@ gslib-rs sgsim --data data.dat --grid-x 50:0.5:1 --grid-y 50:0.5:1 \
     --nsim 10 --seed 69069 --max-nodes 12 \
     --out-prefix sgs --structure exp:1:50
 
-# Sequential indicator simulation at one threshold.
+# Sequential indicator simulation at one threshold: writes indicators.
 gslib-rs sisim --data data.dat --grid-x 50:0.5:1 --grid-y 50:0.5:1 --threshold 2.5 \
     --out-prefix sis --structure sph:0.25:30
+
+# ... or at several thresholds, a model each: writes simulated values.
+gslib-rs sisim --data data.dat --grid-x 50:0.5:1 --grid-y 50:0.5:1 \
+    --thresholds 1,2.5,4 --cdf 0.25,0.5,0.75 --zmin 0 --zmax 10 \
+    --indicator-model 0.05/sph:0.15:30 --indicator-model 0.05/sph:0.2:40 \
+    --indicator-model 0.05/exp:0.14:35 --upper-tail hyperbolic:1.5 \
+    --nsim 10 --out-prefix sis
 ```
 
 `--structure` takes `TYPE:CC:A_HMAX[:A_HMIN:A_VERT[:AZIMUTH:DIP:PLUNGE]]`,
@@ -94,6 +101,21 @@ purpose (docs/ROADMAP.md §2), `--gslib-compat` selects GSLIB's behaviour
 throughout: its singular test, unestimated nodes, drift frame, local-mean
 residuals, trend variance and cross-validation rule.
 
+**Indicator simulation.** `sisim` has two forms, which cannot be mixed.
+`--threshold T` simulates one threshold, its probability the proportion of
+data at or below `T`, and writes `ind_i` (1 at or below `T`). The full form
+(GSLIB `sisim`, `sisim_gs` and `sisim_lm`) takes `--thresholds` with `--cdf`
+or `--cdf-from-data`, or `--categories` with `--pdf`; `--indicator-model`
+per threshold (else `--nugget`/`--structure` for all) or `--median-ik
+CUTOFF`; `--kriging simple|ordinary`; point soft data (`--soft`,
+`--soft-cols`, `--markov-bayes`), gridded secondary data (`--secondary`,
+`--calibration`, a `bicalib` table) or prior means (`--prior-means`); the
+tails (`--zmin`, `--zmax`, `--lower-tail`, `--middle`, `--upper-tail` as
+`linear`, `power:W`, `tabulated` with `--table`, or `hyperbolic:W`); and
+`--multiple-grid N`. It writes `sim_i`, with `--unest` (default −99) at an
+unestimated node. `--gslib-compat` selects GSLIB's behaviour where gslib-rs
+differs on purpose (docs/ROADMAP.md §2).
+
 **Search.** `--min-samples`/`--max-samples` (GSLIB `ndmin`/`ndmax`),
 `--per-octant`, and an anisotropic ellipsoid from `--radius`,
 `--radius-minor`, `--radius-vertical` and `--search-angles AZ:DIP:PLUNGE`.
@@ -101,7 +123,8 @@ residuals, trend variance and cross-validation rule.
 target has too few data, as `kt3d` does. `sgsim`/`sisim` take
 `--max-nodes`, `--assign-data` (GSLIB's two-part search, with
 `--on-shared-node` and `--outside-grid`) and `--node-table gslib` for
-GSLIB's node-table limits.
+GSLIB's node-table limits. As in GSLIB, `sisim`'s node search has no
+octants: there `--per-octant` limits only the data.
 
 **Seeds.** `--seed` is a master seed: realization i draws from its own
 stream (ChaCha8, stream i), so it is the same whatever `--nsim` is and in

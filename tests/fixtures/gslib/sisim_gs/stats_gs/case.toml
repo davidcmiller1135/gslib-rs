@@ -1,0 +1,36 @@
+schema = 1
+program = "sisim_gs"
+description = "Statistical parity of sisim_gs (D-076 B, SI20, SI23): 100 realizations on 16 x 16 nodes, SK, full IK, conditioned on gaussian_on_grid's 12 hard data and secondary_on_grid's gridded secondary S through calibration_on_grid's table (4 secondary classes, B = 0.5, 0.4, 0.5). Every node without a hard datum is soft until simulated, with no maxsec, Markov-Bayes always on, and its collocated secondary first in its system. The two-part search (sstrat = 1; D-081, F-042). Compared with gslib-rs's ensemble within 5 standard errors; hard data reproduced at their nodes."
+inputs = ["gaussian_on_grid.dat", "secondary_on_grid.dat", "calibration_on_grid.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 100
+search_radius = 12.0
+max_data = 8
+max_nodes = 12
+thresholds = [-0.8, 0.0, 0.8]
+global = [0.2, 0.5, 0.8]
+bounds = [-4.0, 4.0]
+data = "gaussian_on_grid.dat"
+coordinate_columns = [1, 2, 3]
+variable_column = 4
+assign_to_nodes = true
+seed = 6804
+
+[parameters.gridded]
+file = "secondary_on_grid.dat"
+column = 4
+calibration = "calibration_on_grid.dat"
+
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [6.0, 6.0, 6.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [9.0, 9.0, 9.0] }]
+[[parameters.models]]
+nugget = 0.05
+structures = [{ kind = 2, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [7.0, 7.0, 7.0] }]
