@@ -13,6 +13,9 @@ GPU execution needs no rewrite of the algorithm.
 
 ## Current state
 
+As specified; the one-threshold `simulation::sisim` and `sequential()`
+were removed by `docs/spec/sgsim.md` step 2 (D-095).
+
 - `simulation::sisim` simulates **one** threshold: indicators by `z < t`
   (GSLIB uses `z ≤ t`, F-037), SK around the data proportion p₀ (GSLIB uses
   the given global cdf), the probability clamped to [0, 1], a `bool` per node.

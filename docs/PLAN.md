@@ -32,7 +32,7 @@ and findings: `docs/spec/decisions.md`.
 | M2 | Missing values handled correctly | done (F-011) |
 | M3 | Variograms match GSLIB | `gamv` done: directions, every variogram type, several variables, indicators, 17 fixtures (F-027); centred lag moments for types 3, −3, 4 (D-080, F-041). `gam` and `varmap` remain (no spec yet) |
 | M4 | Kriging matches GSLIB | `kt3d` done (`docs/spec/kt3d.md`). Left: the IK-type distribution (with `ik3d`), `cokb3d` (D4), fixed-format output (with the `.par` adapter, D5) |
-| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data, point soft data with Markov–Bayes, gridded secondary data (`sisim_gs`) and prior means (`sisim_lm`) match GSLIB (six exact fixtures bit for bit, nine statistical ones), with a CLI for every form (spec implemented). Open (all specified in `docs/spec/sgsim.md`; step 1, the table and plan/pass kernel, done): transformed `sgsim` cases, the `sgsim` CLI and fixtures moving to that kernel, 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
+| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data, point soft data with Markov–Bayes, gridded secondary data (`sisim_gs`) and prior means (`sisim_lm`) match GSLIB (six exact fixtures bit for bit, nine statistical ones), with a CLI for every form (spec implemented). Open (all specified in `docs/spec/sgsim.md`; steps 1–2, the table and plan/pass kernel with every caller on it, done): transformed `sgsim` cases, 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
 | M6 | Drop-in for GSLIB users | not started: `.par` files and a compatibility mode, `declus`, finishing `nscore`/`backtr` |
 | M7 | Every GSLIB program | not started: `ik3d`, `cokb3d`, the rest (`sisim` done) |
 | M8 | Beyond GSLIB | parallel kriging, variograms, realizations, and planned `sisim` realizations (3.7× on 4 cores); optional GPU benchmark and roadmap §5 remain |
@@ -58,18 +58,19 @@ forward direction (D-078).
   `CHANGELOG.md` lists what changes for the old form.
 - **Left, outside the spec:** a GPU benchmark of the batched solves
   (D-033); `sisim`'s exact-stream mode; 3-D fixtures. The old
-  one-threshold kernel `simulation::sisim` is removed by the `sgsim`
+  one-threshold kernel `simulation::sisim` was removed by the `sgsim`
   plan's step 2 (D-095).
 - **`sgsim` spec** (`docs/spec/sgsim.md`, grill session 2026-12-10 to
   2026-12-23): decisions D-083 to D-096 and finding F-045 cover the whole
   of `SGSIM.FOR` on the covariance table and plan/pass, plus the
-  exact-stream mode, in 13 steps. Step 1 is done: the kernel
+  exact-stream mode, in 13 steps. Steps 1–2 are done: the kernel
   `simulation::GaussianSimulation` (simple kriging) and
-  `parallel::gaussian_realization`, alongside the old `simulation::sgsim`,
-  which step 2 removes.
+  `parallel::gaussian_realization`; the `sgsim` CLI, the harness and the
+  `kriging_bench` example use it, and the old `simulation::{sgsim, sisim}`
+  and `sequential.rs` are gone.
 
-**Suggested next steps:** (A) the `sgsim` plan, step 2 (steps 3 and 11
-are independent of it); (B) the `ik3d` spec, reusing `ccdf` and
+**Suggested next steps:** (A) the `sgsim` plan, step 3 (the transform;
+step 11 is independent of it); (B) the `ik3d` spec, reusing `ccdf` and
 `simulation::indicator`; (C) the `.par` adapter and the compatibility mode
 (D5); (D) a fixture with a wide dip tolerance, to confirm F-024.
 

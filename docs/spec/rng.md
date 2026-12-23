@@ -26,6 +26,10 @@ reproducible from their seed and independent of thread count.
 
 ## Current state
 
+As specified. Since `docs/spec/sgsim.md` step 2, `sgsim` draws its path
+and deviates from uniforms (D-084), and the kernels take a source of
+uniforms (`random::uniforms`, `random::open_uniforms`).
+
 - **Library:** the algorithms take `&mut impl rand::Rng`.
 - **CLI:** seeds a `ChaCha8Rng` with `seed_from_u64(--seed)`, default 69069
   (confirmed as GSLIB's example seed, F-016). One stream runs through all

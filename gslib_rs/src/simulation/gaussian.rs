@@ -1259,4 +1259,106 @@ mod tests {
         }
         assert!(checked > 10, "{checked} systems compared");
     }
+
+    /// A line of `count` nodes along x from `first`, `spacing` apart, at
+    /// y = z = 0.5 (where [`sample`] puts data with y = 0.5).
+    fn line(count: usize, first: f64, spacing: f64) -> Grid {
+        let one = Axis {
+            count: 1,
+            first_center: 0.5,
+            spacing: 1.0,
+        };
+        let x = Axis {
+            count,
+            first_center: first,
+            spacing,
+        };
+        Grid::new(x, one, one).unwrap()
+    }
+
+    #[test]
+    fn unconditional_moments_are_standard_normal() {
+        // Nodes 1000 apart with a range of 1: every node is found but
+        // uncorrelated, so the field is 400 independent N(0, 1) draws. The
+        // bounds are 5 standard errors: 5/√400 for the mean, 5·√(2/399)
+        // for the variance.
+        let grid = line(400, 0.0, 1000.0);
+        let cfg = config(model(0.0, 1.0, 1.0), GaussianPolicies::default());
+        let searches = search(data_search(10.0, 0, 8), 2500.0);
+        let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
+        let realization = run(&sim, &uniforms(3, 2 * grid.len())).0.unwrap();
+        let values: Vec<f64> = realization.values.into_iter().map(Option::unwrap).collect();
+        let n = crate::num::to_f64(values.len());
+        let mean = values.iter().sum::<f64>() / n;
+        let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
+        assert!(mean.abs() < 5.0 / n.sqrt(), "mean {mean}");
+        let se = (2.0 / (n - 1.0)).sqrt();
+        assert!((variance - 1.0).abs() < 5.0 * se, "variance {variance}");
+    }
+
+    #[test]
+    fn bounded_searches_match_unlimited_when_they_cover_everything() {
+        // 7 nodes and 2 data: 12 data and 12 nodes already cover everything,
+        // so the systems, and the realizations, are the same bit for bit.
+        let grid = line(7, 0.5, 0.5);
+        let data = [sample(0.0, 0.5, 1.0), sample(4.0, 0.5, -1.0)];
+        let cfg = config(model(0.0, 1.0, 3.0), GaussianPolicies::default());
+        let us = uniforms(5, 2 * grid.len());
+        let realization = |conditioning: GaussianConditioning, max_nodes: usize| {
+            let searches = GaussianSearch {
+                conditioning,
+                nodes: SearchEllipsoid::unlimited(),
+                max_nodes,
+                node_octants: None,
+                extent: TableExtent::Ellipsoid,
+                multiple_grid: None,
+            };
+            let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
+            bits(&run(&sim, &us).0.unwrap())
+        };
+        let everything = realization(GaussianConditioning::Search(DataSearch::unlimited()), 100);
+        let bounded = realization(
+            GaussianConditioning::Search(
+                DataSearch::new(SearchEllipsoid::unlimited(), 0, 12).unwrap(),
+            ),
+            12,
+        );
+        assert_eq!(everything, bounded);
+    }
+
+    #[test]
+    fn two_part_search_enforces_its_policies() {
+        // SG8 (D-028): two data in node 2's cell; one datum off the grid.
+        let grid = line(5, 0.0, 1.0);
+        let cfg = config(model(0.0, 1.0, 5.0), GaussianPolicies::default());
+        let us = uniforms(6, 2 * grid.len());
+        let two_part =
+            |shared, outside| search(GaussianConditioning::AssignToNodes { shared, outside }, 3.0);
+        let simulate = |data: &[Sample], shared, outside| {
+            GaussianSimulation::new(&cfg, data, &grid, &two_part(shared, outside))
+                .and_then(|sim| run(&sim, &us).0)
+        };
+        let shared = [sample(1.8, 0.5, 1.0), sample(2.1, 0.5, 2.0)];
+        assert!(
+            simulate(&shared, OnSharedNode::Error, OutsideGrid::Error).is_err(),
+            "shared node"
+        );
+        let kept = simulate(&shared, OnSharedNode::KeepClosest, OutsideGrid::Error).unwrap();
+        assert_eq!(
+            kept.values[2].map(f64::to_bits),
+            Some(2.0_f64.to_bits()),
+            "the closer"
+        );
+        let outside = [sample(9.0, 0.5, 1.0)];
+        assert!(
+            simulate(&outside, OnSharedNode::Error, OutsideGrid::Error).is_err(),
+            "off the grid"
+        );
+        let clamped = simulate(&outside, OnSharedNode::Error, OutsideGrid::ClampToEdge).unwrap();
+        assert_eq!(
+            clamped.values[4].map(f64::to_bits),
+            Some(1.0_f64.to_bits()),
+            "edge node"
+        );
+    }
 }

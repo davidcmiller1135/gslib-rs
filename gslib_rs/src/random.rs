@@ -148,6 +148,13 @@ pub fn uniforms<R: Rng + ?Sized>(rng: &mut R) -> impl FnMut() -> f64 + '_ {
     move || rng.random::<f64>()
 }
 
+/// A source of uniforms in (0, 1), never 0 or 1, drawn from `rng` with
+/// [`rand::distr::Open01`]: the form `simulation::GaussianSimulation`
+/// takes, whose deviates `Φ⁻¹(u)` need `0 < u < 1` (D-084).
+pub fn open_uniforms<R: Rng + ?Sized>(rng: &mut R) -> impl FnMut() -> f64 + '_ {
+    move || rng.sample(rand::distr::Open01)
+}
+
 /// GSLIB `sgsim`'s random path (`SGSIM.FOR` lines 814–842; RN5): the order
 /// in which a realization visits the nodes of `grid`, as 0-based indices.
 ///
