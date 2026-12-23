@@ -76,6 +76,17 @@ Not yet decided: the exact-stream mode (D-038).
 - **Locally varying mean** (D-088): residuals from each cell's mean; the
   grid in the data's units by default (transformed with them, as GSLIB),
   or already in normal scores by an explicit choice.
+- **External drift's variance** (D-089): the correct kriging variance by
+  default; GSLIB's, which omits the Lagrange terms, as a legacy policy.
+- **External drift, sparse or flat** (D-090): GSLIB's rules by default
+  (flat drift: OK; nothing found: N(0, 1)), documented and counted.
+- **Collocated cokriging** (D-091): GSLIB's Markov-model system; with
+  nothing found, N(ρ·s(x₀), 1 − ρ²) by default and GSLIB's N(0, 1) as
+  legacy; one secondary grid for all realizations, or one per realization.
+- **Transform** (D-092): GSLIB's table, one row per datum (spikes are
+  reproduced), tied data scored at their run's midpoint (GSLIB's first-row
+  score as legacy); weights, a reference distribution, GSLIB's tails and
+  limits.
 
 ## Requirements
 
@@ -160,3 +171,70 @@ implementation plan.
 - **SG16 (inputs).** A datum outside the grid is `Error::InvalidInput`
   naming its row (legacy: clamped to the edge cell); a missing grid value,
   or a grid without exactly one value per node, is `Error::InvalidInput`.
+
+### External drift (D-089)
+
+- **SG17 (variance).** Under external drift a node's variance is
+  `C(0) − Σ wᵢ Cᵢ₀ − μ₀ − μ₁·m(x₀)` (`− μ₀` only, where the system solved
+  is OK's); under the legacy policy it is `C(0) − Σ wᵢ Cᵢ₀`. Test: a
+  hand-built system of 5 neighbours with a varying drift, both policies,
+  within `1e-12·C(0)`.
+- **SG18 (flat drift).** Under external drift, a node whose neighbours'
+  drift values span less than `1e-20` is solved by OK, and one with no
+  neighbours is drawn from N(0, 1); with 2 or more neighbours of varying
+  drift, the full system is solved, however few they are. Each realization
+  reports the number of nodes solved without the drift row. Tests: one
+  neighbour (OK's weight 1), three neighbours of equal drift (OK's
+  weights), two of different drift (the full system), and the count.
+- **SG19 (drift inputs).** A datum's drift is its drift column where
+  given, else its cell's grid value; a datum outside the grid, a missing
+  drift value, or a grid without one value per node is
+  `Error::InvalidInput` (legacy for the first: the edge cell).
+
+### Collocated cokriging (D-091)
+
+- **SG20 (system).** Under collocated cokriging, a node's mean and
+  variance are those of SK with its neighbours plus the collocated
+  secondary, cross-covariance `ρ·C(h)`, secondary variance 1, right-hand
+  side ρ; the mean adds the secondary's weight times `s(x₀)`. Test: a
+  hand-built system of 4 neighbours, within `1e-12`.
+- **SG21 (nothing found).** With no neighbours a node is drawn from
+  N(ρ·s(x₀), 1 − ρ²); under the legacy policy from N(0, 1). Test: radius
+  below the node spacing, both policies, bit for bit against
+  `standard_normal_quantile`.
+- **SG22 (secondary transform).** The secondary grid becomes normal scores
+  by rank with equal weights, times `varred`. Test: a grid of distinct
+  values gives `Φ⁻¹((r − ½)/N)·varred` at rank r.
+- **SG23 (grids per realization).** One grid serves every realization;
+  with `nsim` or more, realization k uses grid k, transformed on its own.
+  2 to `nsim − 1` whole grids are `Error::InvalidInput` (legacy: the last
+  grid reused); a partial grid, or a missing value, is always
+  `Error::InvalidInput`. Tests: one test per case, and realization k
+  equal for 1 and 4 threads.
+
+### Transform (D-092)
+
+- **SG24 (table).** The table has one row per datum (or reference row),
+  sorted by value, row j's score Φ⁻¹ of the midpoint of its cumulative
+  weight interval. Test: 5 values with weights, hand-computed scores within
+  `1e-15`; a weight ≤ 0 is `Error::InvalidInput` (legacy: the row dropped).
+- **SG25 (ties).** A run of k tied data gets Φ⁻¹ of the midpoint of the
+  run's combined interval, and the back-transform of any score in the
+  run's range is the tied value. Under the legacy policy a tied datum gets
+  GSLIB's `locate`/`powint` score: the run's first row in the interior, the
+  mean of two rows at the table's ends. Tests: a run in the interior, one
+  at each end, both policies; a round trip of every datum.
+- **SG26 (outside the table).** A datum or a local-mean value (data units)
+  outside the table's value range is `Error::InvalidInput` naming it;
+  under the legacy policy it takes the end row's score.
+- **SG27 (tails and limits).** Scores beyond the table back-transform by
+  GSLIB's tail options (lower 1, 2; upper 1, 2, 4) with the exact Φ, and
+  the result is clamped to `[zmin, zmax]`; `zmin` above the table's
+  minimum, `zmax` below its maximum, a power ω ≤ 0 or a hyperbolic ω < 1
+  is `Error::InvalidInput`. Tests: each option against the formulas of
+  `BACKTR.FOR` at 3 scores; the clamp under the hyperbolic tail.
+- **SG28 (no transform).** Without the transform, the data are used as
+  normal scores and the output is the simulated scores.
+- **SG29 (spike).** In a realization of data with a run of tied values,
+  the proportion of nodes equal to the tied value is within 5 standard
+  errors of the run's weight. Test: statistical, 30% of the data tied.

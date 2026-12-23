@@ -4060,3 +4060,147 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
   guessed.
 - Consequences: a `LocalMeanUnits` choice in the library and a CLI flag;
   a test that the two options agree when the data are not transformed.
+
+## D-089: External drift's variance
+- Status: decided
+- Topic: sgsim.md
+- Question: Under external drift GSLIB's variance is `C(0) − Σ wᵢ Cᵢ₀`:
+  neither Lagrange term is subtracted (`SGSIM.FOR` l. 1518–1526; only OK
+  subtracts its one), so every node is drawn with the wrong conditional
+  variance. When the drift row is dropped (l. 1455) the system is OK's,
+  but its multiplier is still not subtracted. How is the defect treated?
+- Options: fix, with GSLIB's variance as a legacy policy; fix with no
+  legacy policy (as D-081); GSLIB's by default.
+- Decision (owner, 2026-12-23): **fix, with GSLIB's as legacy.**
+  - Default: the kriging variance of the system actually solved,
+    `C(0) − Σ wᵢ Cᵢ₀ − μ₀ − μ₁·m(x₀)` with external drift, and
+    `C(0) − Σ wᵢ Cᵢ₀ − μ₀` where the system is OK's.
+  - Legacy (`--gslib-compat`): GSLIB's `C(0) − Σ wᵢ Cᵢ₀`.
+- Rationale: `AGENTS.md`, *Do not treat legacy agreement as proof of
+  correctness*: fix, document, test. The legacy policy lets external-drift
+  fixtures compare like with like and a later exact mode reproduce GSLIB
+  runs.
+- Consequences: a ROADMAP §2 row; a test against a hand-built system; the
+  external-drift statistical fixture runs gslib-rs under the legacy
+  variance, and a second check confirms the default's variance against
+  the model.
+
+## D-090: External drift in sparse or flat neighbourhoods
+- Status: decided
+- Topic: sgsim.md
+- Question: GSLIB drops the drift row silently when the neighbours' drift
+  values span less than `EPSLON = 1e-20` (always so with one neighbour),
+  solving OK, and draws N(0, 1) when nothing is found (F-045). What does
+  gslib-rs do?
+- Options: GSLIB's rules by default, documented and counted (as D-087);
+  drop the row only when the target's drift equals the neighbours', else
+  an error; an error by default, GSLIB's rules as legacy.
+- Decision (owner, 2026-12-23): **GSLIB's rules, counted.**
+  - Neighbours whose drift values span less than `1e-20`: the drift row is
+    dropped and the node is solved by OK (its variance by D-089).
+  - Nothing found: N(0, 1).
+  - D-087's "SK below 4" applies to OK only, not to external drift, as
+    GSLIB (l. 951).
+  - Each realization reports the number of nodes solved without the drift
+    row; the CLI prints it.
+  - Settled by precedent, not asked: a datum's drift is its own column
+    where given, else its cell's grid value (F-045), a datum outside the
+    grid being D-088's error (legacy clamp); a missing drift value at a
+    datum or in the grid is always an error (D-060). The drift is not
+    transformed (GSLIB transforms only the local mean).
+- Rationale: the owner's choice, consistent with D-087: GSLIB's algorithm
+  for sparse neighbourhoods (`AGENTS.md` precedence 3), made visible by
+  documentation and a count rather than silent. Unconditional external
+  drift stays usable.
+- Consequences: no policy enum for these rules; the realization's report
+  carries two counts (D-087's and this one).
+
+## D-091: Collocated cokriging
+- Status: decided
+- Topic: sgsim.md
+- Question: Under collocated cokriging the secondary is always present at
+  the node, but with no data or nodes found GSLIB skips the kriging and
+  draws N(0, 1), ignoring it (`SGSIM.FOR` l. 939–943). The system with the
+  secondary alone has weight ρ. How is this treated?
+- Options: fix, with GSLIB's draw as a legacy policy; GSLIB's rule by
+  default, counted; fix with no legacy policy.
+- Decision (owner, 2026-12-23): **fix, with GSLIB's as legacy.**
+  - Default: with nothing found the node is drawn from
+    N(ρ·s(x₀), 1 − ρ²), the one-equation collocated system, `s(x₀)` the
+    node's transformed secondary value (times `varred`, below).
+  - Legacy (`--gslib-compat`): N(0, 1).
+  - Settled by GSLIB's definition, not asked: the system is SK with the
+    neighbours plus the collocated secondary, under the Markov model
+    (cross-covariance `ρ·C(h)`, secondary variance 1, right-hand side ρ);
+    the secondary grid is transformed to normal scores by rank with equal
+    weights and multiplied by `varred` (default 1), as GSLIB (F-045). The
+    treatment of tied secondary values is decided with the transform.
+  - Settled by precedent, not asked, for the grids in the secondary file:
+    one grid serves every realization; with at least `nsim` grids,
+    realization k uses grid k, each transformed on its own, and later
+    grids are ignored. Between 2 and `nsim − 1` whole grids is
+    `Error::InvalidInput`, with GSLIB's reuse of the last grid as a legacy
+    policy. A partial grid is always an error: GSLIB's mix of new raw values
+    and old transformed ones has no use (a defect without a legacy policy,
+    as D-081). A missing secondary value is an error (D-060).
+- Rationale: `AGENTS.md`, *Do not treat legacy agreement as proof of
+  correctness*, as D-089; precedence 2 for the silent reuse of grids.
+- Consequences: a ROADMAP §2 row for the nothing-found draw and one for
+  the grids. Realization k's grid is fixed by k, so parallel realizations
+  stay deterministic (D-037).
+
+## D-092: sgsim's normal-score transform
+- Status: decided
+- Topic: sgsim.md
+- Question: GSLIB's `sgsim` keeps one table row per datum, so a run of
+  tied values spans a range of scores that `backtr` maps back to the tied
+  value, reproducing the spike; each tied datum is scored at the run's
+  first row (`locate`, `powint`: biased low; at the table's ends the mean
+  of two rows). `transform::normal_scores` keeps one row per distinct
+  value with a shared midpoint score, which smears spikes in the
+  back-transform. Which rule?
+- Options: GSLIB's table with each tied datum at its run's midpoint,
+  GSLIB's score as legacy; GSLIB's rule exactly; ours, GSLIB's as legacy.
+- Decision (owner, 2026-12-23): **GSLIB's table, midpoint scores.**
+  - **Table:** one row per datum (from the data, or from a reference
+    distribution), sorted by value; row j's score is Φ⁻¹ of the midpoint of
+    its cumulative-weight interval (declustering weights where given,
+    else 1). Values are non-decreasing, scores strictly increasing.
+  - **Data scores:** a datum in a run of tied values gets Φ⁻¹ of the
+    midpoint of the run's combined interval, which lies in the run's score
+    range, so the back-transform returns the datum's value. Legacy: GSLIB's
+    `locate`/`powint` score.
+  - **Back-transform:** interpolation in the table as `backtr`, so a score
+    inside a run's range gives the tied value; tails as GSLIB (below).
+  - Settled by precedent, not asked:
+    - a row with weight ≤ 0 is `Error::InvalidInput` (as
+      `normal_scores`); legacy: dropped, as GSLIB;
+    - a datum, or a local-mean value in the data's units (D-088), outside
+      the table's value range (possible with a reference distribution) is
+      `Error::InvalidInput`; legacy: the end row's score, as GSLIB means
+      to. GSLIB's `vrgtr(nd)` for values above the table (F-045) is a
+      defect not reproduced: when `nd > ntr` it reads past the table;
+    - tails as `backtr` (F-045): lower 1 linear or 2 power ω, upper 1
+      linear, 2 power ω or 4 hyperbolic ω ≥ 1, with `zmin` at most the
+      table's minimum and `zmax` at least its maximum, the output clamped to
+      `[zmin, zmax]` (GSLIB's limits on the variable: only the hyperbolic
+      tail can pass `zmax`). Probabilities use the exact Φ, as
+      `BackTransform` (F-007);
+    - "no transform" (`itrans = 0`): the data are already normal scores
+      and the output is not back-transformed;
+    - the collocated secondary's tied values share the midpoint score too.
+      GSLIB gives them distinct scores in `sortem`'s order, which is
+      arbitrary; no legacy policy.
+- Rationale: the spike is part of the reference histogram, which `sgsim`
+  must reproduce (D-040, statistical parity), and GSLIB's table does it;
+  GSLIB's first-row score is a bias, fixed by the midpoint (`AGENTS.md`,
+  *Do not treat legacy agreement as proof of correctness*), with GSLIB's
+  as a named legacy policy.
+- Consequences:
+  - a table type that allows repeated values (or a relaxed
+    `NormalScoreTable`), and power and hyperbolic tails for the
+    back-transform; `normal_scores` itself is unchanged, so `nscore`'s
+    D-016 parity stands;
+  - ROADMAP §2 rows for the midpoint score and the secondary's ties;
+  - a statistical fixture with a spike (a run of tied values) checks
+    its proportion in every realization.
