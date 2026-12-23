@@ -1,7 +1,7 @@
 # Spec: Random numbers, seeds and streams
 
-Status: **implemented** except the `sgsim` exact mode (plan step 5, after
-harness step 8); evidence F-016, F-017.
+Status: **implemented** except the `sgsim` exact mode (plan step 5, now
+specified in `docs/spec/sgsim.md`, D-093); evidence F-016, F-017.
 
 ## Purpose
 
@@ -131,7 +131,8 @@ Each step is one reviewable PR; the checks in `AGENTS.md` must pass.
    - Work: `random::gslib_path`, and a minimal `sgsim` case generator in
      `oracle-case`, the start of harness step 8.
    - Tests: RN5, RN7.
-5. **Later: the `sgsim` exact mode** (D-038), after harness step 8.
+5. **The `sgsim` exact mode** (D-038): specified by D-093 and planned as
+   `docs/spec/sgsim.md` steps 10–13.
 
 Nothing is blocked on `parity-verify`: F-016 is read from the source, and
 RN3 and RN7 check it against GSLIB runs.

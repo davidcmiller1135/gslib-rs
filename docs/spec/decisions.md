@@ -3796,3 +3796,554 @@ gslib-rs implementing it.
 - Consequences: `PriorMeans` alone checks each value. The cross-check needs
   the variable, so it is in the configuration (SI21). ROADMAP §2's
   invalid-prior row covers this case too.
+
+## Finding F-045: What SGSIM.FOR does (2026-12-10)
+Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
+`sgsim` spec (`docs/spec/sgsim.md`). Line numbers are `SGSIM.FOR`'s.
+
+- **Parameters** (`readparm`, l. 115–226): data columns x, y, z, value,
+  weight, secondary; trimming limits; `itrans` (transform or not) with an
+  output table file; `ismooth` with a reference-distribution file and its
+  value and weight columns; `zmin`, `zmax`; lower tail 1 or 2 and upper tail
+  1, 2 or 4, with parameters (checked l. 273–297); `ndmin`, `ndmax`;
+  `nodmax`; `sstrat` (1 sets `ndmax = 0`, l. 188); `mults`, `nmult`;
+  `noct`; radii and angles; `ktype` 0–4 (4 reads `colocorr` and, if
+  present, `varred`, l. 206–218); the secondary grid file and its column.
+- **Refused or warned** (l. 245–262): a power structure stops the program;
+  a sill other than 1 is only a warning.
+- **No data file** (l. 305–315): a warning, then `ndmin = ndmax = 0` and
+  `sstrat = 1`. The message also says `itrans` is reset, but the code does
+  not reset it: with `itrans = 1` and no reference file the transform then
+  stops on the missing file (l. 334–338).
+- **Transform** (l. 320–431, 496–505): a table from the data (or the
+  reference file), trimmed by `tmin ≤ v < tmax`, rows with weight ≤ 0
+  dropped, sorted by `sortem`, each row's score `gauinv` of the midpoint of
+  its cumulative weight; **no despiking**, unlike `nscore` (F-005). Each
+  datum's score is interpolated in the table (`locate`, `powint`). Above
+  the table it becomes `vrgtr(nd)`, the `nd`-th row, instead of
+  `vrgtr(ntr)`: a defect, reached only when a datum exceeds the table's
+  maximum (a reference file, or a datum whose weight was ≤ 0). The same
+  line is repeated for the local mean (l. 562).
+- **Locally varying mean** (`ktype = 2`): the grid is read (l. 526–577) and,
+  with `itrans = 1`, transformed through the data's table (l. 555–564); a
+  datum's mean is its cell's value (`getindx`, which clamps data outside
+  the grid to the edge, l. 580–590); residuals are formed in `krige`
+  (l. 1326, 1342) and the node's mean is added back (l. 936, 1528).
+- **External drift** (`ktype = 3`): a datum's drift is its secondary
+  column, or its cell's grid value where that column is absent
+  (l. 595–606). The system has the OK row and a drift row; the drift row
+  is **dropped silently** when the neighbours' drift values span less than
+  `EPSLON = 1e-20` (l. 1437–1455).
+- **Collocated cokriging** (`ktype = 4`): the secondary grid is turned into
+  normal scores by rank (equal weights, `gauinv` of the midpoints, ties
+  ranked by `sortem`'s order), times `varred` (l. 609–627). Its system is
+  SK plus one collocated secondary under the Markov model:
+  `colocorr·C(h)` against each neighbour, variance 1, right-hand side
+  `colocorr` (l. 1458–1472); the estimate adds the secondary's weight times
+  the node's secondary value (l. 1530–1534). **For every realization after
+  the first, the next grid is read from the same file** and transformed
+  again (l. 782–809). If the file runs out, the read stops silently
+  (`end = 977`) and skips the transform, leaving the previous grid, partly
+  overwritten by raw values.
+- **Random path** (l. 813–844): one `acorni` per node, the multiple-grid
+  offsets, then `sortem`: `random::gslib_path` (F-017).
+- **Data at nodes** (l. 845–895, 982–994), with `TINY = 0.0001` as an L1
+  distance:
+  - `sstrat = 1`: every datum moves to its nearest node (`getindx`
+    clamps), the closer of two winning, the later on a tie (D-028).
+  - `sstrat = 0`: a datum within `TINY` flags its node `10·UNEST`. The node
+    is not simulated, draws no uniform, and is **not** an informed node
+    for later node searches (`srchnd` accepts `sim > UNEST`, l. 1236); the
+    datum stays in the data search. After the realization the node takes
+    the value of the **last** such datum in data order (l. 982–994).
+- **Main loop** (l. 896–975):
+  - nodes holding a value or a flag are skipped (l. 906);
+  - under `sstrat = 0`, fewer than `ndmin` data leaves the node at
+    `UNEST` **silently**, uninformed (l. 927); otherwise the nearest
+    `ndmax` are kept;
+  - `gmean` is the node's local mean under `ktype = 2`, else 0 (l. 936);
+  - nothing found: mean `gmean`, standard deviation 1;
+  - **OK with fewer than 4 data and nodes is solved as SK** (l. 951),
+    silently;
+  - the draw is `p = acorni`, `gauinv(p)`, `sim = xp·cstdev + cmean`
+    (l. 958–960): one uniform per simulated node, in path order.
+- **`krige`** (l. 1274–1560):
+  - node–node and node–target covariances come from the table where the
+    offset is inside it, else from `cova3`, as is every pair with a datum;
+  - a singular system (`ksol`) gives mean `gmean` and standard deviation
+    1, silently (a debug-file line at `idbg ≥ 1`, l. 1500–1507);
+  - a negative variance is set to 0, with a debug-file line (l. 1538–1541);
+  - OK's variance subtracts the Lagrange multiplier (l. 1526).
+- **`ctable`** (l. 1037–1180): half-widths `min((MAXCTX−1)/2, nx−1)` per
+  axis; the spiral search ranks the offsets within the search radius by
+  `−(C − 10⁻¹⁰·h²)` (F-012).
+- **Output** (l. 996–1015): `backtr` with the tails, then clamped to
+  `[zmin, zmax]`; a node left at `UNEST` is written as −99, not
+  back-transformed; format `f12.4`.
+
+## D-083: Scope of the sgsim spec
+- Status: decided
+- Topic: sgsim.md
+- Question: How much of GSLIB's `sgsim` does the spec cover, beyond moving
+  the kernel onto the covariance table and plan/pass (D-069, D-075)?
+- Options: the whole of `SGSIM.FOR`; the kernel plus OK and the locally
+  varying mean; the kernel only.
+- Decision (owner, 2026-12-10): **the whole of `SGSIM.FOR`** (F-045). In
+  scope:
+  - a kernel on the covariance table and plan/pass;
+  - SK, OK, locally varying mean, external drift, collocated cokriging;
+  - the multiple-grid path and both search strategies;
+  - the transform options: declustering weights, a reference
+    distribution, the tails and `zmin`/`zmax`.
+
+  The exact-stream mode is a separate question.
+- Rationale: the project's goal is to recreate GSLIB, then extend it, and
+  D-068 closed `sisim` the same way. `AGENTS.md` *scoped edits* is kept by
+  the plan's step sizes, not by narrowing the scope.
+- Consequences:
+  - external drift and collocated cokriging each bring GSLIB defects
+    (F-045) that need decisions;
+  - the library's kriging already has a locally varying mean and external
+    drift (`kt3d`, D-059, D-060), which the new kernel should reuse where it
+    can;
+  - ROADMAP's `sgsim` row loses its "missing" items as the plan's steps
+    land.
+
+## D-084: sgsim's random stream in the default mode
+- Status: decided
+- Topic: sgsim.md
+- Question: Today's `sgsim` shuffles the path and draws each deviate from
+  `rand_distr::StandardNormal`, which uses a variable number of draws.
+  GSLIB (F-045) and the `sisim` kernel draw one uniform per node for the
+  path, then one per simulated node in path order. How does the default
+  (non-exact) mode draw?
+- Options: GSLIB's shape with the exact Φ⁻¹; GSLIB's shape with
+  `gauinv`; keep the shuffle and `StandardNormal`.
+- Decision (owner, 2026-12-11): **GSLIB's shape with the exact Φ⁻¹.**
+  - From the realization's own stream (D-037): one uniform per node builds
+    the path by `random::gslib_path_with`, with the multiple-grid offsets
+    (as `sisim`, `SI2a`); then one uniform per **simulated** node, in path
+    order. A node holding a datum draws none, nor does one left
+    unestimated under a legacy policy (D-086), as GSLIB (F-045).
+  - Uniforms lie in the open interval (0, 1) (`rand::distr::Open01`), so
+    every deviate is finite. A caller-supplied uniform outside (0, 1) is an
+    error naming the node.
+  - The deviate is `transform::standard_normal_quantile(u)`; the value is
+    `mean + sd·deviate`.
+  - The uniforms may be drawn up front or by the pass: the stream's order
+    is the same.
+- Rationale: one code path for both modes, since the exact mode (D-038)
+  then only swaps in ACORN's single stream and `gslib_gauinv`; the
+  multiple-grid path comes from code already checked against GSLIB (F-017,
+  RN5); the default keeps the exact inverse rather than a known 1.5e-8
+  approximation (`AGENTS.md`, *numerical correctness*).
+- Consequences: every realization for a given seed changes (a CHANGELOG
+  entry); the statistical fixtures (F-018) must still pass unchanged.
+  `rand_distr` may become unused, and is then removed.
+
+## D-085: sgsim's data at nodes follow SGSIM.FOR
+- Status: decided (by D-070 and D-028; not asked)
+- Topic: sgsim.md
+- Question: Today a node within Euclidean `COINCIDENT` (`1e-10`) of a
+  datum takes its value; GSLIB uses an L1 distance of `0.0001` (F-045).
+  Which rule, and what happens with two data at one node?
+- Options: GSLIB's rule; today's.
+- Decision:
+  - Under `sstrat = 0`, a datum within **L1 `0.0001`** of its nearest node
+    (an absolute length, as GSLIB's `TINY`) fixes that node: the node is
+    not simulated, draws no uniform, is **not** an informed node for later
+    node searches, and takes the datum's value in the output. The datum
+    stays in the data search. This is `sgsim`'s rule, which differs from
+    `sisim`'s (D-070: there the held datum is an informed node and leaves
+    the data search).
+  - Two data within that distance of one node: `Error::InvalidInput`
+    naming both data and the node. Legacy (GSLIB, l. 982–994): the node
+    takes the later datum in data order; both stay in the data search.
+  - Under `sstrat = 1`, D-028 and F-013 stand: every datum moves to its
+    nearest node, which is then an informed node.
+- Rationale: the rule decides which neighbours enter each system, so it is
+  GSLIB's behaviour, not a coercion (`AGENTS.md` precedence 3), as D-070
+  ruled for `sisim`. Silently choosing one of two values is a coercion,
+  so it is an error by default (precedence 2), as D-028 ruled for
+  `sstrat = 1`.
+- Consequences: a datum between `1e-10` and `1e-4` from a node now fixes
+  it (CHANGELOG). The legacy policy is selected by `--gslib-compat`.
+
+## D-086: sgsim's failures: errors by default, GSLIB's as legacy
+- Status: decided (by D-055, D-063, D-072; not asked)
+- Topic: sgsim.md
+- Question: GSLIB turns a singular system into N(`gmean`, 1), sets a
+  negative variance to 0, and leaves a node with fewer than `ndmin` data
+  at −99, all silently (F-045). What does gslib-rs do?
+- Options: the precedents (errors with legacy policies); GSLIB's
+  behaviour by default.
+- Decision:
+  - **Singular system:** `Error::SingularSystem` by D-055's rcond test,
+    naming the node and the realization. Legacy: GSLIB's `ksol` test
+    (`SingularTest::GslibKsol`, including its one-equation shortcut
+    `s = r/a` outside external drift) and N(`gmean`, 1) for the node.
+  - **Negative variance:** below D-063's bound, `Error::NegativeVariance`;
+    above it, rounding noise, taken as 0. Legacy: any negative variance
+    becomes 0, as GSLIB.
+  - **Too few data** (`sstrat = 0`, fewer than `ndmin` found):
+    `Error::TooFewData` naming the node. Legacy: the node stays
+    unestimated: missing in the output (the `unest` code), not an informed
+    node, and it draws no uniform.
+  - **Nothing found** under SK and the locally varying mean: N(`gmean`,
+    1), which is SK with no data (as D-072). Ordinary kriging, external
+    drift and collocated cokriging with nothing found are decided with
+    those types.
+- Rationale: `AGENTS.md` *explicit failures* and precedence 2; the same
+  rules as `kt3d` (D-055, D-063) and `sisim` (D-072). Every case depends
+  only on geometry, so it is found while planning (D-069), before any value
+  is drawn; the first in path order is reported.
+- Consequences: each legacy policy is a named variant, selected by
+  `--gslib-compat`; the names are settled with the API.
+
+## D-087: Ordinary kriging with fewer than 4 neighbours
+- Status: decided
+- Topic: sgsim.md
+- Question: GSLIB solves OK as SK around the global mean (0 in normal
+  scores) whenever fewer than 4 data and nodes are found (`SGSIM.FOR`
+  l. 951), silently, and draws N(0, 1) when nothing is found. Unconditional
+  OK finds nothing at its first node. What does gslib-rs do?
+- Options: an explicit, required SK threshold (GSLIB's 4 under
+  `--gslib-compat`); GSLIB's rule by default, documented and counted; OK
+  always, with nothing found an error and GSLIB's rule a legacy policy.
+- Decision (owner, 2026-12-11): **GSLIB's rule by default.** Under OK, a
+  node with fewer than 4 data and nodes in its neighbourhood is solved by
+  SK around the global mean (N(0, 1) when it has none). The 4 is a named
+  constant. The rule is stated in the type's documentation and the CLI's
+  help, and is **counted**: each realization reports how many nodes were
+  solved by SK this way, and the CLI prints the count.
+- Rationale: the owner's choice. SK around the normal-score mean, which the
+  transform fixes at 0, is the principled estimate where too few
+  neighbours exist to estimate a local mean, and this is GSLIB's
+  algorithm (`AGENTS.md` precedence 3). It departs from *Legacy
+  behaviour*'s "silent coercions are off by default"; documenting and
+  counting it keeps it from being silent.
+- Consequences: no policy enum for this rule; statistical OK fixtures
+  compare like with like. External drift and collocated cokriging are
+  decided with their types.
+
+## D-088: The locally varying mean
+- Status: decided
+- Topic: sgsim.md
+- Question: With a local-mean grid (`ktype = 2`), GSLIB kriges residuals,
+  each datum's mean its cell's grid value and each node's its own cell's
+  (F-045; the correct formula, unlike `kt3d`'s, D-059). The grid is in the
+  data's units and is mapped through the data's score table when the data
+  are transformed (l. 555–564). Which units does gslib-rs accept?
+- Options: the data's units, as GSLIB; both, chosen by a flag; normal
+  scores only.
+- Decision (owner, 2026-12-23): **both, chosen by a flag.**
+  - **Data's units** (default, GSLIB): the grid goes through the same
+    transform as the data: each value is interpolated in the score table,
+    as a datum is. (A value outside the table is decided with the
+    transform, F-045's defect.) With untransformed data it is used as is.
+  - **Normal scores:** the grid is already in normal-score units and is
+    used as is, whatever the data's transform.
+  - **The estimate**, either way: `m(x₀) + Σ wᵢ (yᵢ − m(xᵢ))` with SK's
+    weights and variance, each `m` the grid value of the cell holding the
+    datum or node.
+  - Settled by precedent, not asked: a datum outside the grid is
+    `Error::InvalidInput` naming it, with GSLIB's clamp to the edge cell
+    (`getindx`) as the legacy `OutsideGrid::ClampToEdge` (D-028, F-013). A
+    grid with a missing value is always `Error::InvalidInput` naming the
+    cell: GSLIB has no rule for one and would use the missing code as a
+    mean (D-060). The grid must hold one value per node.
+- Rationale: the default reproduces GSLIB, so a GSLIB grid works unchanged
+  (`AGENTS.md` precedence 3). A normal-score map of a mean is not the mean
+  of the scores, since the map is nonlinear, so a mean estimated in score
+  space needs the second option, which is stated explicitly rather than
+  guessed.
+- Consequences: a `LocalMeanUnits` choice in the library and a CLI flag;
+  a test that the two options agree when the data are not transformed.
+
+## D-089: External drift's variance
+- Status: decided
+- Topic: sgsim.md
+- Question: Under external drift GSLIB's variance is `C(0) − Σ wᵢ Cᵢ₀`:
+  neither Lagrange term is subtracted (`SGSIM.FOR` l. 1518–1526; only OK
+  subtracts its one), so every node is drawn with the wrong conditional
+  variance. When the drift row is dropped (l. 1455) the system is OK's,
+  but its multiplier is still not subtracted. How is the defect treated?
+- Options: fix, with GSLIB's variance as a legacy policy; fix with no
+  legacy policy (as D-081); GSLIB's by default.
+- Decision (owner, 2026-12-23): **fix, with GSLIB's as legacy.**
+  - Default: the kriging variance of the system actually solved,
+    `C(0) − Σ wᵢ Cᵢ₀ − μ₀ − μ₁·m(x₀)` with external drift, and
+    `C(0) − Σ wᵢ Cᵢ₀ − μ₀` where the system is OK's.
+  - Legacy (`--gslib-compat`): GSLIB's `C(0) − Σ wᵢ Cᵢ₀`.
+- Rationale: `AGENTS.md`, *Do not treat legacy agreement as proof of
+  correctness*: fix, document, test. The legacy policy lets external-drift
+  fixtures compare like with like and a later exact mode reproduce GSLIB
+  runs.
+- Consequences: a ROADMAP §2 row; a test against a hand-built system; the
+  external-drift statistical fixture runs gslib-rs under the legacy
+  variance, and a second check confirms the default's variance against
+  the model.
+
+## D-090: External drift in sparse or flat neighbourhoods
+- Status: decided
+- Topic: sgsim.md
+- Question: GSLIB drops the drift row silently when the neighbours' drift
+  values span less than `EPSLON = 1e-20` (always so with one neighbour),
+  solving OK, and draws N(0, 1) when nothing is found (F-045). What does
+  gslib-rs do?
+- Options: GSLIB's rules by default, documented and counted (as D-087);
+  drop the row only when the target's drift equals the neighbours', else
+  an error; an error by default, GSLIB's rules as legacy.
+- Decision (owner, 2026-12-23): **GSLIB's rules, counted.**
+  - Neighbours whose drift values span less than `1e-20`: the drift row is
+    dropped and the node is solved by OK (its variance by D-089).
+  - Nothing found: N(0, 1).
+  - D-087's "SK below 4" applies to OK only, not to external drift, as
+    GSLIB (l. 951).
+  - Each realization reports the number of nodes solved without the drift
+    row; the CLI prints it.
+  - Settled by precedent, not asked: a datum's drift is its own column
+    where given, else its cell's grid value (F-045), a datum outside the
+    grid being D-088's error (legacy clamp); a missing drift value at a
+    datum or in the grid is always an error (D-060). The drift is not
+    transformed (GSLIB transforms only the local mean).
+- Rationale: the owner's choice, consistent with D-087: GSLIB's algorithm
+  for sparse neighbourhoods (`AGENTS.md` precedence 3), made visible by
+  documentation and a count rather than silent. Unconditional external
+  drift stays usable.
+- Consequences: no policy enum for these rules; the realization's report
+  carries two counts (D-087's and this one).
+
+## D-091: Collocated cokriging
+- Status: decided
+- Topic: sgsim.md
+- Question: Under collocated cokriging the secondary is always present at
+  the node, but with no data or nodes found GSLIB skips the kriging and
+  draws N(0, 1), ignoring it (`SGSIM.FOR` l. 939–943). The system with the
+  secondary alone has weight ρ. How is this treated?
+- Options: fix, with GSLIB's draw as a legacy policy; GSLIB's rule by
+  default, counted; fix with no legacy policy.
+- Decision (owner, 2026-12-23): **fix, with GSLIB's as legacy.**
+  - Default: with nothing found the node is drawn from
+    N(ρ·s(x₀), 1 − ρ²), the one-equation collocated system, `s(x₀)` the
+    node's transformed secondary value (times `varred`, below).
+  - Legacy (`--gslib-compat`): N(0, 1).
+  - Settled by GSLIB's definition, not asked: the system is SK with the
+    neighbours plus the collocated secondary, under the Markov model
+    (cross-covariance `ρ·C(h)`, secondary variance 1, right-hand side ρ);
+    the secondary grid is transformed to normal scores by rank with equal
+    weights and multiplied by `varred` (default 1), as GSLIB (F-045). The
+    treatment of tied secondary values is decided with the transform.
+  - Settled by precedent, not asked, for the grids in the secondary file:
+    one grid serves every realization; with at least `nsim` grids,
+    realization k uses grid k, each transformed on its own, and later
+    grids are ignored. Between 2 and `nsim − 1` whole grids is
+    `Error::InvalidInput`, with GSLIB's reuse of the last grid as a legacy
+    policy. A partial grid is always an error: GSLIB's mix of new raw values
+    and old transformed ones has no use (a defect without a legacy policy,
+    as D-081). A missing secondary value is an error (D-060).
+- Rationale: `AGENTS.md`, *Do not treat legacy agreement as proof of
+  correctness*, as D-089; precedence 2 for the silent reuse of grids.
+- Consequences: a ROADMAP §2 row for the nothing-found draw and one for
+  the grids. Realization k's grid is fixed by k, so parallel realizations
+  stay deterministic (D-037).
+
+## D-092: sgsim's normal-score transform
+- Status: decided
+- Topic: sgsim.md
+- Question: GSLIB's `sgsim` keeps one table row per datum, so a run of
+  tied values spans a range of scores that `backtr` maps back to the tied
+  value, reproducing the spike; each tied datum is scored at the run's
+  first row (`locate`, `powint`: biased low; at the table's ends the mean
+  of two rows). `transform::normal_scores` keeps one row per distinct
+  value with a shared midpoint score, which smears spikes in the
+  back-transform. Which rule?
+- Options: GSLIB's table with each tied datum at its run's midpoint,
+  GSLIB's score as legacy; GSLIB's rule exactly; ours, GSLIB's as legacy.
+- Decision (owner, 2026-12-23): **GSLIB's table, midpoint scores.**
+  - **Table:** one row per datum (from the data, or from a reference
+    distribution), sorted by value; row j's score is Φ⁻¹ of the midpoint of
+    its cumulative-weight interval (declustering weights where given,
+    else 1). Values are non-decreasing, scores strictly increasing.
+  - **Data scores:** a datum in a run of tied values gets Φ⁻¹ of the
+    midpoint of the run's combined interval, which lies in the run's score
+    range, so the back-transform returns the datum's value. Legacy: GSLIB's
+    `locate`/`powint` score.
+  - **Back-transform:** interpolation in the table as `backtr`, so a score
+    inside a run's range gives the tied value; tails as GSLIB (below).
+  - Settled by precedent, not asked:
+    - a row with weight ≤ 0 is `Error::InvalidInput` (as
+      `normal_scores`); legacy: dropped, as GSLIB;
+    - a datum, or a local-mean value in the data's units (D-088), outside
+      the table's value range (possible with a reference distribution) is
+      `Error::InvalidInput`; legacy: the end row's score, as GSLIB means
+      to. GSLIB's `vrgtr(nd)` for values above the table (F-045) is a
+      defect not reproduced: when `nd > ntr` it reads past the table;
+    - tails as `backtr` (F-045): lower 1 linear or 2 power ω, upper 1
+      linear, 2 power ω or 4 hyperbolic ω ≥ 1, with `zmin` at most the
+      table's minimum and `zmax` at least its maximum, the output clamped to
+      `[zmin, zmax]` (GSLIB's limits on the variable: only the hyperbolic
+      tail can pass `zmax`). Probabilities use the exact Φ, as
+      `BackTransform` (F-007);
+    - "no transform" (`itrans = 0`): the data are already normal scores
+      and the output is not back-transformed;
+    - the collocated secondary's tied values share the midpoint score too.
+      GSLIB gives them distinct scores in `sortem`'s order, which is
+      arbitrary; no legacy policy.
+- Rationale: the spike is part of the reference histogram, which `sgsim`
+  must reproduce (D-040, statistical parity), and GSLIB's table does it;
+  GSLIB's first-row score is a bias, fixed by the midpoint (`AGENTS.md`,
+  *Do not treat legacy agreement as proof of correctness*), with GSLIB's
+  as a named legacy policy.
+- Consequences:
+  - a table type that allows repeated values (or a relaxed
+    `NormalScoreTable`), and power and hyperbolic tails for the
+    back-transform; `normal_scores` itself is unchanged, so `nscore`'s
+    D-016 parity stands;
+  - ROADMAP §2 rows for the midpoint score and the secondary's ties;
+  - a statistical fixture with a spike (a run of tied values) checks
+    its proportion in every realization.
+
+## D-093: sgsim's exact-stream mode is in this plan
+- Status: decided (the solver tolerance: open until measured, below)
+- Topic: sgsim.md (rng.md step 5)
+- Question: D-038 planned an opt-in mode reproducing GSLIB's realizations
+  from its seed. With D-084 the default already has GSLIB's shape;
+  conditional cases also need GSLIB's search orders, which come from
+  `sortem`, an unstable quicksort (F-012). Is the mode in this plan?
+- Options: defer it, adding only a choice of inverse so the no-neighbour
+  fixtures run through the new kernel; the full mode in this plan; defer
+  it entirely.
+- Decision (owner, 2026-12-23): **the full mode, in this plan.**
+  - **Definition** (D-038): opt-in, against the double-promoted reference
+    build; the same path and draws, and every node's value equal within a
+    stated solver tolerance. It covers cases without `picksup` misses
+    (D-025) or ties at a search cut (D-024); the harness detects those and
+    says so instead of comparing.
+  - **What the mode switches on:**
+    - ACORN (`Acorn::gslib`) as **one stream across realizations**, run in
+      order (planning within a realization may still be parallel);
+    - `gslib_gauinv` for the deviates and the transform's scores, and
+      GSLIB's `gcum` (moved from the harness into the library, as
+      `gauinv` was, D-038) for the back-transform's tail probabilities;
+    - every legacy policy of D-085 to D-092: the mode implies
+      `--gslib-compat`;
+    - GSLIB's search orders, through a port of `sortem`
+      (`GSLIB/SORTEM.FOR`) that reproduces its order for equal keys: the
+      spiral table ranked by `−(C − 10⁻¹⁰·h²)` over offsets in `ctable`'s
+      loop order; the data search's candidates in super-block order,
+      sorted by `hsqd` (F-012); `TableExtent::Gslib` with the stock
+      `MAXCTX = MAXCTY = 71`, `MAXCTZ = 1`, and `cova3` beyond the table;
+    - the transform's table, and the collocated secondary's ranks, sorted
+      by the same port, so tied secondary values get GSLIB's scores;
+    - `ksol`'s singular test (D-086's legacy).
+  - **Tolerance:** not set here. It is stated when the first conditional
+    exact fixture is generated, from the measured differences and a bound
+    from the systems' condition numbers and their propagation along the
+    path, and recorded with the fixture (`AGENTS.md`, *Document tolerances
+    and their source*; *No fabricated provenance*).
+- Rationale: the owner's choice; it closes D-038, and the `sortem` port
+  also gives ROADMAP §2's node-search order its legacy policy and serves a
+  later `sisim` exact mode.
+- Consequences:
+  - D-092's "no legacy policy" for tied secondary values is superseded in
+    the exact mode, which reproduces them;
+  - the exact mode runs realizations sequentially (D-038); the default
+    mode keeps one stream per realization (D-037);
+  - ROADMAP §2's "node-search order" row gets `sortem`'s order as its
+    legacy; `rng.md`'s step 5 points to this plan.
+
+## D-094: Parity evidence for sgsim
+- Status: decided
+- Topic: sgsim.md (harness.md)
+- Question: Which fixtures show `sgsim` parity?
+- Options: exact no-neighbour (A), exact conditional (B) and statistical
+  (C) cases for every feature; A and B, with C only where the defaults
+  depart from GSLIB; A and C, with no conditional exact cases.
+- Decision (owner, 2026-12-23): **A, B and C, in full.** All are 2-D
+  (stock `MAXZ = 1`) and run on the reference build's widened formats.
+  - **(A) Exact, no neighbours, bit for bit:** search radius below the node
+    spacing, so each node is the back-transform of `gauinv(p)` (plus the
+    local mean where there is one) and data sit only at their own nodes.
+    The existing `unconditional` and `multiple_grid` cases, plus: a table
+    from weighted data with tied runs in the interior and at both ends;
+    a reference distribution; each lower (1, 2) and upper (1, 2, 4) tail,
+    with the `[zmin, zmax]` clamp; a local mean in the data's units.
+  - **(B) Exact, conditional, within the D-093 tolerance:** 3 realizations
+    each of SK with the data search; SK with the two-part search; OK; a
+    local mean; external drift; collocated cokriging with one grid; and
+    with one grid per realization; a multiple grid; octants.
+  - **(C) Statistical, default mode:** 16 × 16 nodes, N = 100, ensemble
+    means within 5 combined standard errors (D-040), data reproduced at
+    their nodes in every realization. The existing `stats_unconditional`
+    and `stats_conditional` must still pass. New cases: OK; the two-part
+    search; a local mean; external drift; collocated cokriging (with the
+    correlation of each realization with the secondary as a further
+    statistic); a multiple grid; declustering weights with a reference
+    distribution and tails (proportions below the reference's deciles, in
+    original units); a spike (SG29).
+  - Where gslib-rs's default departs from GSLIB (D-089, D-091, D-092), the
+    statistical case runs gslib-rs under the legacy policy, and a separate
+    test checks the default against its invariant (the model's variogram,
+    the collocated variance, the spike's proportion).
+  - **Mutation checks** for each new comparison, with counts recorded in a
+    finding (PLAN §6), as D-076.
+- Rationale: statistical parity is the default level (`AGENTS.md`,
+  *Parity levels*), so the default mode needs (C); the exact mode's claim
+  needs (B); (A) checks the stream, the table, ties and tails with no
+  kriging in the way, so (B) and (C) need only test the kriging.
+- Consequences: the oracle recipe's `sgsim` case gains the parameters these
+  cases need (kriging type, `colocorr`, `varred`, the secondary grid file
+  and column, the transform and reference file, weights, tails, `zmin`,
+  `zmax`, `sstrat`, `ndmin`, `noct`, the data's secondary column). A recipe
+  change regenerates every fixture, whose outputs must stay byte-identical
+  (R3).
+
+## D-095: sgsim's library API and CLI; the old functions go
+- Status: decided
+- Topic: sgsim.md
+- Question: The new kernel mirrors `IndicatorSimulation` (D-064, D-077);
+  the CLI keeps today's flags (D-077's precedent). What happens to the old
+  public `simulation::sgsim`, the one-threshold `simulation::sisim` (unused
+  since the `sisim` CLI moved to the indicator kernel), `DataConditioning`,
+  `Searches` and the fused `sequential()` loop? Nothing has been released.
+- Options: remove them; deprecate them for a while; keep them as thin
+  wrappers over the new kernels.
+- Decision (owner, 2026-12-23): **remove them** once the new kernel lands.
+  Their callers (CLI, `harness/tests/sgsim_stats.rs`, the
+  `kriging_bench` example, `parallel.rs`'s tests) move to the new API, and
+  the CHANGELOG notes the removal. A fused loop of the new kernel stays in
+  the tests as the plan/pass reference (as D-069).
+- The shape, settled by D-064 and D-077 (names indicative, fixed in the
+  steps that build them):
+  - **Library:** one configuration built only valid, the variants as
+    types: kriging `Simple`, `Ordinary`, `LocalMean { means, units }`,
+    `ExternalDrift { drift, data_drift }`, `Collocated { grids,
+    correlation, varred }`; the transform, `None` or a normal-score
+    transform (D-092: table, weights or reference, tails, limits); the
+    searches (as `IndicatorSearch`: strategy, node search, extent,
+    multiple grid), and the legacy policies of D-085 to D-092, with one
+    constructor selecting all of GSLIB's. `GaussianSimulation::{new,
+    path, plan_at, realization, realization_with}` and
+    `parallel::gaussian_realization`. A realization is its values in node
+    order (`Vec<Option<f64>>`, `None` only under a legacy policy) and a
+    report holding D-087's and D-090's counts. The exact mode is a
+    sequential runner over realizations (D-093).
+  - **Settled by the source, not asked:** a power structure is
+    `Error::InvalidInput`, as GSLIB stops (l. 245–249); a sill other than
+    1 is allowed, as GSLIB, and the CLI warns, as today.
+  - **CLI:** `sgsim` keeps every flag it has; it adds the kriging type, the
+    local-mean, drift and secondary grids with their columns and units,
+    `--correlation`, `--varred`, a weight column, a reference distribution,
+    `--lower-tail` and `--upper-tail` (as `sisim`'s), `--no-transform`,
+    `--multiple-grid`, writing the table, `--unest`, `--gslib-compat` and
+    `--exact-stream` (which implies `--gslib-compat`). It writes `sim_i`,
+    with `--unest` at an unestimated node, and prints each realization's
+    counts. Without `--zmin`/`--zmax` it clamps to the table's ends, as
+    today (gslib-rs's own option: GSLIB always takes both).
+- Rationale: nothing released, so the removal breaks nobody outside the
+  repository; two Gaussian kernels would double the tests and invite drift
+  (`AGENTS.md`, *No ceremony*). Existing CLI invocations keep working.
+- Consequences: the user's earlier question on the old `simulation::sisim`
+  is answered here; `sequential.rs` disappears with the last step that
+  needs it.

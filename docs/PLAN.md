@@ -32,7 +32,7 @@ and findings: `docs/spec/decisions.md`.
 | M2 | Missing values handled correctly | done (F-011) |
 | M3 | Variograms match GSLIB | `gamv` done: directions, every variogram type, several variables, indicators, 17 fixtures (F-027); centred lag moments for types 3, −3, 4 (D-080, F-041). `gam` and `varmap` remain (no spec yet) |
 | M4 | Kriging matches GSLIB | `kt3d` done (`docs/spec/kt3d.md`). Left: the IK-type distribution (with `ik3d`), `cokb3d` (D4), fixed-format output (with the `.par` adapter, D5) |
-| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data, point soft data with Markov–Bayes, gridded secondary data (`sisim_gs`) and prior means (`sisim_lm`) match GSLIB (six exact fixtures bit for bit, nine statistical ones), with a CLI for every form (spec implemented). Open: transformed `sgsim` cases, `sgsim` adopting the covariance table and plan/pass, 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
+| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data, point soft data with Markov–Bayes, gridded secondary data (`sisim_gs`) and prior means (`sisim_lm`) match GSLIB (six exact fixtures bit for bit, nine statistical ones), with a CLI for every form (spec implemented). Open (all specified in `docs/spec/sgsim.md`, not started): transformed `sgsim` cases, `sgsim` adopting the covariance table and plan/pass, 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
 | M6 | Drop-in for GSLIB users | not started: `.par` files and a compatibility mode, `declus`, finishing `nscore`/`backtr` |
 | M7 | Every GSLIB program | not started: `ik3d`, `cokb3d`, the rest (`sisim` done) |
 | M8 | Beyond GSLIB | parallel kriging, variograms, realizations, and planned `sisim` realizations (3.7× on 4 cores); optional GPU benchmark and roadmap §5 remain |
@@ -56,15 +56,17 @@ forward direction (D-078).
   each checked bit for bit against the library (`cli/tests/sisim.rs`).
   Step 9 settled D-082 (a node's prior means must be a distribution).
   `CHANGELOG.md` lists what changes for the old form.
-- **Left, outside the spec:** `sgsim` adopting the table and the plan
-  (D-069, D-075); a GPU benchmark of the batched solves (D-033); the
-  exact-stream mode; 3-D fixtures. The old one-threshold kernel
-  `simulation::sisim` no longer backs the CLI but is still public;
-  removing it is open.
+- **Left, outside the spec:** a GPU benchmark of the batched solves
+  (D-033); `sisim`'s exact-stream mode; 3-D fixtures. The old
+  one-threshold kernel `simulation::sisim` is removed by the `sgsim`
+  plan's step 2 (D-095).
+- **`sgsim` spec** (`docs/spec/sgsim.md`, grill session 2026-12-10 to
+  2026-12-23): decisions D-083 to D-095 and finding F-045 cover the whole
+  of `SGSIM.FOR` on the covariance table and plan/pass, plus the
+  exact-stream mode, in 13 steps. Implementation has not started.
 
-**Suggested next steps:** (A) `sgsim` onto the covariance table and
-plan/pass (D-069, D-075), checking first which `sgsim` gaps in ROADMAP §1
-are already closed; (B) the `ik3d` spec, reusing `ccdf` and
+**Suggested next steps:** (A) the `sgsim` plan, from step 1 (steps 1, 3
+and 11 are independent); (B) the `ik3d` spec, reusing `ccdf` and
 `simulation::indicator`; (C) the `.par` adapter and the compatibility mode
 (D5); (D) a fixture with a wide dip tolerance, to confirm F-024.
 
@@ -137,7 +139,7 @@ and acceptance tests named in it.
 | C2 | **Done** (`docs/spec/search.md`, D-024…D-028, all six steps, with CLI flags). Search neighbourhood: data search with brute force and an exact super-block, `kt3d` debug fixtures, `sgsim` node search and two-part search (plan steps 1–6) | `docs/spec/search.md` | A2 |
 | C3 | **Done** (F-015, D-035): `kt3d` harness step 7, simple and ordinary point kriging, with the search checked through `kt3d`'s debug output; the `picksup` miss confirmed | `harness.md` step 7 | — |
 | C4 | **Done** (`docs/spec/kt3d.md`, D-054…D-067, F-028…F-036): block support, polynomial and external drift, LVM SK, trend estimation, cross-validation and jackknife, `OnSingular` and the other UNEST paths, the `krige` CLI subcommands with `--gslib-compat`. Deferred: the IK-type distribution (to D3) | `docs/spec/kt3d.md` | C3 |
-| C5 | **Spec done** (`docs/spec/rng.md`, D-036…D-039); **steps 1–4 done** (F-017: ACORN, path and `gauinv` bit for bit against GSLIB): ChaCha8 by default with realization k on stream k; ACORN, GSLIB's path and `gauinv` as checked building blocks; an `sgsim` exact mode after harness step 8 | `docs/spec/rng.md` | A2 |
+| C5 | **Spec done** (`docs/spec/rng.md`, D-036…D-039); **steps 1–4 done** (F-017: ACORN, path and `gauinv` bit for bit against GSLIB): ChaCha8 by default with realization k on stream k; ACORN, GSLIB's path and `gauinv` as checked building blocks; an `sgsim` exact mode, now specified (`docs/spec/sgsim.md` D-093, steps 10–13) | `docs/spec/rng.md` | A2 |
 | C6 | **Done** (F-018, D-040): `sgsim` statistical parity (harness step 8), unconditional and conditional, within 5 SE of GSLIB and of the model | `harness.md` step 8 | — |
 | C7 | **Spec done** (`docs/spec/parallelism.md`, D-029…D-033); **steps 1–4 done**: `rayon` in an opt-in `parallel` module; parallel kriging over targets; exact pair pruning and a fixed-block parallel variogram; parallel realizations after C5; GPU only with evidence | `docs/spec/parallelism.md` | C2 step 2 (done); realizations also need C5 |
 
