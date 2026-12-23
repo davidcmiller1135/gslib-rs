@@ -59,7 +59,7 @@ In scope, from `SGSIM.FOR` (F-045):
 - the transform: declustering weights, a reference distribution, the
   lower and upper tail options, `zmin` and `zmax`.
 
-Not yet decided: the exact-stream mode (D-038).
+Also in scope: the exact-stream mode (D-093).
 
 ## Decisions
 
@@ -87,6 +87,13 @@ Not yet decided: the exact-stream mode (D-038).
   reproduced), tied data scored at their run's midpoint (GSLIB's first-row
   score as legacy); weights, a reference distribution, GSLIB's tails and
   limits.
+- **Exact-stream mode** (D-093): in this plan; ACORN across realizations,
+  `gauinv` and `gcum`, every legacy policy, GSLIB's search orders through
+  a `sortem` port; values within a solver tolerance measured when the first
+  conditional exact fixture exists.
+- **Evidence** (D-094): exact no-neighbour cases bit for bit, exact
+  conditional cases within the tolerance, statistical cases for every
+  feature in the default mode, with mutation checks.
 
 ## Requirements
 
@@ -238,3 +245,38 @@ implementation plan.
 - **SG29 (spike).** In a realization of data with a run of tied values,
   the proportion of nodes equal to the tied value is within 5 standard
   errors of the run's weight. Test: statistical, 30% of the data tied.
+
+### Exact-stream mode (D-093)
+
+- **SG30 (stream).** In the exact mode, realization 1 uses `Acorn::gslib`
+  from the seed and realization k continues the stream where k − 1 ended;
+  deviates are `gslib_gauinv(u)`. Test: the RN7 fixtures
+  (`sgsim/unconditional`, `sgsim/multiple_grid`) run through the kernel
+  equal GSLIB's output bit for bit (after the recipe's widened format).
+- **SG31 (`sortem`).** The port sorts like `SORTEM.FOR` for every input,
+  equal keys included. Tests: property tests (the output is a permutation
+  in non-decreasing key order); hand-traced cases from the algorithm with
+  equal keys; and, through the exact fixtures, the node and data orders.
+- **SG32 (orders and table).** In the exact mode the spiral search ranks
+  offsets by `sortem` on `−(C − 10⁻¹⁰·h²)` in `ctable`'s loop order, the
+  data search sorts super-block-ordered candidates by `sortem` on `hsqd`,
+  and the table's extent is `TableExtent::Gslib` with `cova3` beyond it.
+  Test: the spiral order of a model with symmetric ties equals the order
+  GSLIB's `ctable` produces, read from a conditional exact fixture.
+- **SG33 (conditional exact parity).** For each conditional exact fixture
+  without `picksup` misses or ties at a search cut, every node's value is
+  within the tolerance recorded with the fixture; a fixture with such a
+  case is reported, not compared. Tests: the exact fixtures of the
+  evidence decision.
+
+### Evidence (D-094)
+
+- **SG34 (exact, no neighbours).** Each (A) fixture of D-094 equals
+  gslib-rs's exact mode bit for bit. Mutation check: a wrong tail, a wrong
+  tie score, a skipped uniform and a wrong path are each caught.
+- **SG35 (exact, conditional).** Each (B) fixture passes SG33.
+- **SG36 (statistical).** Each (C) fixture's ensemble means agree within 5
+  combined standard errors, and every realization reproduces the data at
+  their nodes. Mutation check: dropping the drift row always, ignoring the
+  local mean, ignoring the secondary, and a wrong OK variance are each
+  caught.

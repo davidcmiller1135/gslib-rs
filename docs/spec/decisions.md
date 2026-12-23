@@ -4204,3 +4204,98 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
   - ROADMAP §2 rows for the midpoint score and the secondary's ties;
   - a statistical fixture with a spike (a run of tied values) checks
     its proportion in every realization.
+
+## D-093: sgsim's exact-stream mode is in this plan
+- Status: decided (the solver tolerance: open until measured, below)
+- Topic: sgsim.md (rng.md step 5)
+- Question: D-038 planned an opt-in mode reproducing GSLIB's realizations
+  from its seed. With D-084 the default already has GSLIB's shape;
+  conditional cases also need GSLIB's search orders, which come from
+  `sortem`, an unstable quicksort (F-012). Is the mode in this plan?
+- Options: defer it, adding only a choice of inverse so the no-neighbour
+  fixtures run through the new kernel; the full mode in this plan; defer
+  it entirely.
+- Decision (owner, 2026-12-23): **the full mode, in this plan.**
+  - **Definition** (D-038): opt-in, against the double-promoted reference
+    build; the same path and draws, and every node's value equal within a
+    stated solver tolerance. It covers cases without `picksup` misses
+    (D-025) or ties at a search cut (D-024); the harness detects those and
+    says so instead of comparing.
+  - **What the mode switches on:**
+    - ACORN (`Acorn::gslib`) as **one stream across realizations**, run in
+      order (planning within a realization may still be parallel);
+    - `gslib_gauinv` for the deviates and the transform's scores, and
+      GSLIB's `gcum` (moved from the harness into the library, as
+      `gauinv` was, D-038) for the back-transform's tail probabilities;
+    - every legacy policy of D-085 to D-092: the mode implies
+      `--gslib-compat`;
+    - GSLIB's search orders, through a port of `sortem`
+      (`GSLIB/SORTEM.FOR`) that reproduces its order for equal keys: the
+      spiral table ranked by `−(C − 10⁻¹⁰·h²)` over offsets in `ctable`'s
+      loop order; the data search's candidates in super-block order,
+      sorted by `hsqd` (F-012); `TableExtent::Gslib` with the stock
+      `MAXCTX = MAXCTY = 71`, `MAXCTZ = 1`, and `cova3` beyond the table;
+    - the transform's table, and the collocated secondary's ranks, sorted
+      by the same port, so tied secondary values get GSLIB's scores;
+    - `ksol`'s singular test (D-086's legacy).
+  - **Tolerance:** not set here. It is stated when the first conditional
+    exact fixture is generated, from the measured differences and a bound
+    from the systems' condition numbers and their propagation along the
+    path, and recorded with the fixture (`AGENTS.md`, *Document tolerances
+    and their source*; *No fabricated provenance*).
+- Rationale: the owner's choice; it closes D-038, and the `sortem` port
+  also gives ROADMAP §2's node-search order its legacy policy and serves a
+  later `sisim` exact mode.
+- Consequences:
+  - D-092's "no legacy policy" for tied secondary values is superseded in
+    the exact mode, which reproduces them;
+  - the exact mode runs realizations sequentially (D-038); the default
+    mode keeps one stream per realization (D-037);
+  - ROADMAP §2's "node-search order" row gets `sortem`'s order as its
+    legacy; `rng.md`'s step 5 points to this plan.
+
+## D-094: Parity evidence for sgsim
+- Status: decided
+- Topic: sgsim.md (harness.md)
+- Question: Which fixtures show `sgsim` parity?
+- Options: exact no-neighbour (A), exact conditional (B) and statistical
+  (C) cases for every feature; A and B, with C only where the defaults
+  depart from GSLIB; A and C, with no conditional exact cases.
+- Decision (owner, 2026-12-23): **A, B and C, in full.** All are 2-D
+  (stock `MAXZ = 1`) and run on the reference build's widened formats.
+  - **(A) Exact, no neighbours, bit for bit:** search radius below the node
+    spacing, so each node is the back-transform of `gauinv(p)` (plus the
+    local mean where there is one) and data sit only at their own nodes.
+    The existing `unconditional` and `multiple_grid` cases, plus: a table
+    from weighted data with tied runs in the interior and at both ends;
+    a reference distribution; each lower (1, 2) and upper (1, 2, 4) tail,
+    with the `[zmin, zmax]` clamp; a local mean in the data's units.
+  - **(B) Exact, conditional, within the D-093 tolerance:** 3 realizations
+    each of SK with the data search; SK with the two-part search; OK; a
+    local mean; external drift; collocated cokriging with one grid; and
+    with one grid per realization; a multiple grid; octants.
+  - **(C) Statistical, default mode:** 16 × 16 nodes, N = 100, ensemble
+    means within 5 combined standard errors (D-040), data reproduced at
+    their nodes in every realization. The existing `stats_unconditional`
+    and `stats_conditional` must still pass. New cases: OK; the two-part
+    search; a local mean; external drift; collocated cokriging (with the
+    correlation of each realization with the secondary as a further
+    statistic); a multiple grid; declustering weights with a reference
+    distribution and tails (proportions below the reference's deciles, in
+    original units); a spike (SG29).
+  - Where gslib-rs's default departs from GSLIB (D-089, D-091, D-092), the
+    statistical case runs gslib-rs under the legacy policy, and a separate
+    test checks the default against its invariant (the model's variogram,
+    the collocated variance, the spike's proportion).
+  - **Mutation checks** for each new comparison, with counts recorded in a
+    finding (PLAN §6), as D-076.
+- Rationale: statistical parity is the default level (`AGENTS.md`,
+  *Parity levels*), so the default mode needs (C); the exact mode's claim
+  needs (B); (A) checks the stream, the table, ties and tails with no
+  kriging in the way, so (B) and (C) need only test the kriging.
+- Consequences: the oracle recipe's `sgsim` case gains the parameters these
+  cases need (kriging type, `colocorr`, `varred`, the secondary grid file
+  and column, the transform and reference file, weights, tails, `zmin`,
+  `zmax`, `sstrat`, `ndmin`, `noct`, the data's secondary column). A recipe
+  change regenerates every fixture, whose outputs must stay byte-identical
+  (R3).
