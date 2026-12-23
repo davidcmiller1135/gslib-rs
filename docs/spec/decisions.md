@@ -4347,3 +4347,27 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
 - Consequences: the user's earlier question on the old `simulation::sisim`
   is answered here; `sequential.rs` disappears with the last step that
   needs it.
+
+## D-096: sgsim with nothing found draws from N(gmean, C(0))
+- Status: decided (clarifies D-086 by its rationale; not asked, found while
+  implementing step 1; the owner may overturn it)
+- Topic: sgsim.md
+- Question: D-086 says a node with nothing found is drawn from
+  N(`gmean`, 1), "which is SK with no data". The two agree only when the
+  model's sill C(0) is 1. With another sill, which D-095 allows (GSLIB
+  only warns, l. 259), which does the default mode do?
+- Options: N(`gmean`, C(0)), simple kriging with no data; N(`gmean`, 1),
+  GSLIB's literal constant (`SGSIM.FOR` l. 941–943).
+- Decision: N(`gmean`, C(0)) in the default mode, for SK and the locally
+  varying mean (SG12), and for the case of no neighbours under OK's
+  SK fallback (SG13, step 4). GSLIB's 1 stays where GSLIB uses it as a
+  fallback rather than as SK: a singular system's legacy policy (SG9).
+  The exact-stream mode draws N(`gmean`, 1), as GSLIB (step 10).
+- Rationale: D-086's stated intent is SK with no data, and SK's variance
+  with no data is C(0): with a sill other than 1, a variance of 1 at
+  nodes with nothing found and SK variances up to C(0) everywhere else
+  disagree with the model (`AGENTS.md`, numerical correctness first). At
+  the unit sill `sgsim` expects, the two are bit for bit the same, so
+  every fixture and every result with a unit sill is unaffected.
+- Consequences: a ROADMAP §2 row; SG12's wording; step 10 sets the exact
+  mode's variance to 1.

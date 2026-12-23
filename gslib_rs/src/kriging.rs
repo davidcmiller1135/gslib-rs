@@ -77,7 +77,7 @@ fn dot(a: &DVector<f64>, b: impl IntoIterator<Item = f64>) -> f64 {
 
 /// The variance, unless it is negative beyond rounding and `report` checks
 /// it (D-063).
-fn checked_variance(
+pub(crate) fn checked_variance(
     variance: f64,
     cond: f64,
     scale: f64,
