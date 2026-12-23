@@ -25,10 +25,13 @@ mod sgsim_stats {
     use gslib_rs::geometry::Point3;
     use gslib_rs::io::parse_gslib;
     use gslib_rs::model::CovarianceModel;
-    use gslib_rs::random::Seed;
+    use gslib_rs::random::{Seed, open_uniforms};
     use gslib_rs::sample::Sample;
-    use gslib_rs::search::{DataSearch, NodeSearch, SearchEllipsoid, TableExtent};
-    use gslib_rs::simulation::{Axis, DataConditioning, Grid, Searches, sgsim};
+    use gslib_rs::search::{DataSearch, SearchEllipsoid, TableExtent};
+    use gslib_rs::simulation::{
+        Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies,
+        GaussianSearch, GaussianSimulation, Grid,
+    };
     use gslib_rs::transform::standard_normal_quantile;
     use harness::compare::{Comparison, DIRECT};
     use oracle_case::Fixture;
@@ -76,30 +79,27 @@ mod sgsim_stats {
             usize::try_from(p.max_data).unwrap(),
         )
         .unwrap();
-        let nodes = NodeSearch::new(
-            grid,
-            &ellipsoid,
-            &model,
-            usize::try_from(p.max_nodes).unwrap(),
-            None,
-            TableExtent::Gslib { max: [71, 71, 1] },
-        )
-        .unwrap();
-        let searches = Searches {
-            data: DataConditioning::Search(&search),
-            nodes: &nodes,
+        let searches = GaussianSearch {
+            conditioning: GaussianConditioning::Search(search),
+            nodes: ellipsoid,
+            max_nodes: usize::try_from(p.max_nodes).unwrap(),
+            node_octants: None,
+            extent: TableExtent::Gslib { max: [71, 71, 1] },
+            multiple_grid: None,
         };
+        let config =
+            GaussianConfig::new(model, GaussianKriging::Simple, GaussianPolicies::default());
+        let simulation = GaussianSimulation::new(&config, data, grid, &searches).unwrap();
         (0..u64::from(p.realizations))
             .map(|k| {
-                sgsim(
-                    data,
-                    grid,
-                    &model,
-                    0.0,
-                    searches,
-                    &mut Seed(u64::from(p.seed)).realization(k),
-                )
-                .unwrap()
+                let mut stream = Seed(u64::from(p.seed)).realization(k);
+                simulation
+                    .realization(&mut open_uniforms(&mut stream))
+                    .unwrap()
+                    .values
+                    .into_iter()
+                    .map(Option::unwrap)
+                    .collect()
             })
             .collect()
     }

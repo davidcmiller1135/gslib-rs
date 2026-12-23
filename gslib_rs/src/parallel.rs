@@ -406,8 +406,12 @@ mod tests {
     #[test]
     fn realizations_are_independent_of_threads_and_batch() {
         // P1, P5: 12 sgsim realizations on a 15 x 15 grid with a datum.
-        use crate::search::{DataSearch, NodeSearch, SearchEllipsoid, TableExtent};
-        use crate::simulation::{Axis, DataConditioning, Grid, Searches, sgsim};
+        use crate::random::open_uniforms;
+        use crate::search::TableExtent;
+        use crate::simulation::{
+            Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies,
+            GaussianSearch, Grid,
+        };
         let axis = |count| Axis {
             count,
             first_center: 0.5,
@@ -417,39 +421,28 @@ mod tests {
         let (_, variogram) = field();
         let model = CovarianceModel::try_from(variogram).unwrap();
         let data = [Sample::new(Point3::new(7.5, 7.5, 0.0), 1.0).unwrap()];
-        let search = DataSearch::new(SearchEllipsoid::isotropic(10.0).unwrap(), 0, 8).unwrap();
-        let nodes = NodeSearch::new(
-            &grid,
-            search.ellipsoid(),
-            &model,
-            12,
-            None,
-            TableExtent::Ellipsoid,
-        )
-        .unwrap();
-        let searches = Searches {
-            data: DataConditioning::Search(&search),
-            nodes: &nodes,
+        let ellipsoid = SearchEllipsoid::isotropic(10.0).unwrap();
+        let searches = GaussianSearch {
+            conditioning: GaussianConditioning::Search(DataSearch::new(ellipsoid, 0, 8).unwrap()),
+            nodes: ellipsoid,
+            max_nodes: 12,
+            node_octants: None,
+            extent: TableExtent::Ellipsoid,
+            multiple_grid: None,
         };
-        let simulate = |_: usize, rng: &mut Stream| sgsim(&data, &grid, &model, 0.0, searches, rng);
-        let bits = |runs: &[Vec<f64>]| -> Vec<Vec<u64>> {
+        let config =
+            GaussianConfig::new(model, GaussianKriging::Simple, GaussianPolicies::default());
+        let sim = GaussianSimulation::new(&config, &data, &grid, &searches).unwrap();
+        let simulate =
+            |_: usize, rng: &mut Stream| sim.realization(&mut open_uniforms(rng)).map(|r| r.values);
+        let bits = |runs: &[Vec<Option<f64>>]| -> Vec<Vec<Option<u64>>> {
             runs.iter()
-                .map(|r| r.iter().map(|v| v.to_bits()).collect())
+                .map(|r| r.iter().map(|v| v.map(f64::to_bits)).collect())
                 .collect()
         };
         let seed = Seed(69069);
-        let sequential: Vec<Vec<f64>> = (0..12_u64)
-            .map(|k| {
-                sgsim(
-                    &data,
-                    &grid,
-                    &model,
-                    0.0,
-                    searches,
-                    &mut seed.realization(k),
-                )
-                .unwrap()
-            })
+        let sequential: Vec<Vec<Option<f64>>> = (0..12_u64)
+            .map(|k| simulate(0, &mut seed.realization(k)).unwrap())
             .collect();
         for threads in pools() {
             let parallel = with_threads(threads, || realizations(seed, 12, simulate))
@@ -458,15 +451,7 @@ mod tests {
             assert_eq!(bits(&parallel), bits(&sequential), "{threads} threads");
         }
         // Realization 7 alone.
-        let alone = sgsim(
-            &data,
-            &grid,
-            &model,
-            0.0,
-            searches,
-            &mut seed.realization(7),
-        )
-        .unwrap();
+        let alone = simulate(7, &mut seed.realization(7)).unwrap();
         assert_eq!(bits(&[alone]), bits(&sequential[7..8]));
         // The first failing realization, in order, is reported.
         let failing = |k: usize, _: &mut Stream| -> Result<usize> {

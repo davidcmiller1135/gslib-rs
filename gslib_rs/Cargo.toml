@@ -17,7 +17,6 @@ workspace = true
 nalgebra = "0.35"
 plotters = { version = "0.3.7", optional = true }
 rand = { version = "0.10", default-features = false, features = ["std"] }
-rand_distr = { version = "0.6", default-features = false, features = ["std"] }
 # The default generator and its per-realization streams (docs/spec/rng.md,
 # D-036, D-037).
 rand_chacha = "0.10"

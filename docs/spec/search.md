@@ -182,7 +182,9 @@ Each step is one reviewable PR; the checks in `AGENTS.md` must pass.
 4. **Node search** (done: `search::NodeSearch` with `TableExtent`;
    `sgsim` and `sisim` take a `Grid` and `Searches { data, nodes }`; a node
    holding a datum takes its value and is not an informed node, as in
-   GSLIB; the CLI takes `--grid-x/-y/-z N:MIN:SIZ` and `--max-nodes`. Tests:
+   GSLIB; the CLI takes `--grid-x/-y/-z N:MIN:SIZ` and `--max-nodes`; since
+   `sgsim.md` step 2 the kernels take `GaussianSearch` and
+   `IndicatorSearch` instead of `Searches`. Tests:
    S8 and S9 against independent definitions (property test, also at
    1 000 cases), `srchnd` octants, S10 with GSLIB's 71/71/1; 9 of 9 planted
    bugs caught).

@@ -21,13 +21,14 @@ use std::num::NonZeroUsize;
 use gslib_rs::geometry::{Angles, Point3, Ranges};
 use gslib_rs::io::{Extraction, GslibData, PresentSamples, read_gslib, write_gslib};
 use gslib_rs::model::{CovarianceModel, Structure, VariogramModel};
-use gslib_rs::parallel::realizations;
-use gslib_rs::random::Seed;
+use gslib_rs::parallel::{gaussian_realization, realizations};
+use gslib_rs::random::{Seed, open_uniforms};
 use gslib_rs::sample::Sample;
-use gslib_rs::search::{
-    DataSearch, NodeSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent,
+use gslib_rs::search::{DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent};
+use gslib_rs::simulation::{
+    Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies, GaussianSearch,
+    GaussianSimulation, Grid,
 };
-use gslib_rs::simulation::{Axis, DataConditioning, Grid, Searches, sgsim};
 use gslib_rs::transform::{BackTransform, Tail, normal_scores};
 use missing::MissingArgs;
 
@@ -234,15 +235,6 @@ enum NodeTable {
 }
 
 impl ConditioningArgs {
-    const fn data(self, search: &DataSearch) -> DataConditioning<'_> {
-        if self.assign_data {
-            let (shared, outside) = self.two_part();
-            DataConditioning::AssignToNodes { shared, outside }
-        } else {
-            DataConditioning::Search(search)
-        }
-    }
-
     /// The two-part search's policies (`--on-shared-node`, `--outside-grid`).
     const fn two_part(self) -> (OnSharedNode, OutsideGrid) {
         (
@@ -286,25 +278,6 @@ struct GridArgs {
 impl GridArgs {
     fn grid(self) -> AppResult<Grid> {
         Ok(Grid::new(self.grid_x, self.grid_y, self.grid_z)?)
-    }
-
-    /// The node search over `grid`, with the data search's ellipsoid and
-    /// octant limit, as in GSLIB.
-    fn node_search(
-        self,
-        grid: &Grid,
-        search: &SearchArgs,
-        conditioning: ConditioningArgs,
-        model: &CovarianceModel,
-    ) -> AppResult<NodeSearch> {
-        Ok(NodeSearch::new(
-            grid,
-            &search.ellipsoid()?,
-            model,
-            self.max_nodes,
-            search.per_octant,
-            conditioning.extent(),
-        )?)
     }
 }
 
@@ -371,6 +344,29 @@ struct SgsimArgs {
     /// Upper tail bound for the back-transform (default: clamp to data maximum).
     #[arg(long)]
     zmax: Option<f64>,
+}
+
+impl SgsimArgs {
+    /// The searches: the data search or the two-part search, and the node
+    /// search with the data search's ellipsoid and octant limit, as in
+    /// GSLIB.
+    fn gaussian_search(&self) -> AppResult<GaussianSearch> {
+        let c = self.conditioning;
+        let conditioning = if c.assign_data {
+            let (shared, outside) = c.two_part();
+            GaussianConditioning::AssignToNodes { shared, outside }
+        } else {
+            GaussianConditioning::Search(self.search.search()?)
+        };
+        Ok(GaussianSearch {
+            conditioning,
+            nodes: self.search.ellipsoid()?,
+            max_nodes: self.grid.max_nodes,
+            node_octants: self.search.per_octant,
+            extent: c.extent(),
+            multiple_grid: None,
+        })
+    }
 }
 
 /// The x, y, z columns of a target file are always 1-3.
@@ -472,14 +468,6 @@ fn simulate_gaussian(args: &SgsimArgs) -> AppResult {
         )
         .ok();
     }
-    let search = args.search.search()?;
-    let nodes = args
-        .grid
-        .node_search(&grid, &args.search, args.conditioning, &model)?;
-    let searches = Searches {
-        data: args.conditioning.data(&search),
-        nodes: &nodes,
-    };
     let table = grid_table(data_file.title(), &grid)?;
 
     // Normal-score transform; simulate with mean 0; back-transform.
@@ -493,15 +481,37 @@ fn simulate_gaussian(args: &SgsimArgs) -> AppResult {
     let tail = |bound: Option<f64>| bound.map_or(Tail::Clamp, Tail::Linear);
     let back = BackTransform::new(ns.table, tail(args.zmin), tail(args.zmax))?;
 
+    let config = GaussianConfig::new(model, GaussianKriging::Simple, GaussianPolicies::default());
+    let searches = args.gaussian_search()?;
+    let simulation = GaussianSimulation::new(&config, &scored, &grid, &searches)?;
+
     // Realizations run in parallel, each on its own stream (D-037), and
     // each writes its own file.
     let prefix = &args.realizations.out_prefix;
     realizations(
         args.realizations.seed(),
         args.realizations.nsim,
-        |i, rng| {
-            let simulated = sgsim(&scored, &grid, &model, 0.0, searches, rng)?;
-            let original_units: Vec<f64> = simulated.iter().map(|&y| back.apply(y)).collect();
+        |i, stream| {
+            let in_realization = |e: gslib_rs::Error| gslib_rs::Error::InRealization {
+                realization: i,
+                source: Box::new(e),
+            };
+            let simulated = gaussian_realization(&simulation, &mut open_uniforms(stream))
+                .map_err(in_realization)?;
+            // The default policies leave no node unestimated.
+            let original_units = simulated
+                .values
+                .iter()
+                .enumerate()
+                .map(|(node, y)| {
+                    y.map(|y| back.apply(y)).ok_or_else(|| {
+                        in_realization(gslib_rs::Error::InvalidInput {
+                            what: "realization",
+                            reason: format!("node {} was left unestimated", node + 1),
+                        })
+                    })
+                })
+                .collect::<gslib_rs::Result<Vec<f64>>>()?;
             let out = table.with_column(format!("sim_{i}"), &original_units)?;
             write_gslib(realization_path(prefix, i), &out)
         },

@@ -1,10 +1,10 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
-D-083 to D-095, finding F-045; D-096 clarifies D-086); step 1 of the
-implementation plan is done (`simulation::GaussianSimulation`). GSLIB facts
-are in F-045, read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and
-`SGSIM.INC`.
+D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–2 of the
+implementation plan are done (`simulation::GaussianSimulation`, with every
+caller on it). GSLIB facts are in F-045, read from
+`vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
 ## Purpose
 
@@ -15,6 +15,9 @@ sequential pass (D-069), so that parallel and GPU execution need no
 rewrite of the algorithm.
 
 ## Current state
+
+As specified; step 2 removed this code, and `simulation::GaussianSimulation`
+(step 1) replaced it.
 
 - `simulation::sgsim` does simple kriging around a given mean, with the
   data and node searches (`search.md`) and the two-part search, through
@@ -376,6 +379,15 @@ depend on each other.
      unchanged (SG36); every existing CLI test still passes (SG40); SG41
      by compilation.
    - Depends on 1.
+   - **Done.** The CLI builds a `GaussianSearch` from its existing flags
+     (`--per-octant` still limits the node search too) and runs
+     `parallel::gaussian_realization` with `random::open_uniforms`, a new
+     helper drawing `Open01`. `rand_distr` is no longer a dependency of the
+     library. Three of the removed tests whose invariants the new ones did
+     not cover move to `simulation::gaussian`: unconditional N(0, 1)
+     moments (5 standard errors), bounded searches equal to unlimited ones
+     when they cover everything (bit for bit), and the two-part search's
+     policies.
 3. **Transform** (D-092), pure, in `transform`: a table allowing repeated
    values, midpoint scores for ties and GSLIB's as legacy, weights and a
    reference distribution, the out-of-table rule, power and hyperbolic

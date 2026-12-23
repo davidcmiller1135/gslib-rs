@@ -23,12 +23,13 @@ use gslib_rs::kriging::{
     Drift, DriftBasis, DriftDataRule, DriftFrame, DriftTerm, Estimator, Kriging, Policies, Support,
 };
 use gslib_rs::model::{CovarianceModel, Kind, Structure, VariogramModel};
-use gslib_rs::random::Seed;
+use gslib_rs::random::{Seed, open_uniforms};
 use gslib_rs::sample::Sample;
-use gslib_rs::search::{
-    DataSearch, NodeSearch, OnTooFewData, SearchEllipsoid, SuperBlock, TableExtent,
+use gslib_rs::search::{DataSearch, OnTooFewData, SearchEllipsoid, SuperBlock, TableExtent};
+use gslib_rs::simulation::{
+    Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies, GaussianSearch,
+    GaussianSimulation, Grid,
 };
-use gslib_rs::simulation::{Axis, DataConditioning, Grid, Searches, sgsim};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
@@ -189,30 +190,22 @@ fn w4(g2: &Grid) -> Res<()> {
         .map(|s| Sample::new(s.location(), s.value() - 2.0))
         .collect::<Result<_, _>>()?;
     let es = SearchEllipsoid::isotropic(25.0)?;
-    let sd = DataSearch::new(es, 0, 8)?;
-    let ns = NodeSearch::new(
-        g2,
-        &es,
-        &cov,
-        16,
-        None,
-        TableExtent::Gslib { max: [71, 71, 1] },
-    )?;
-    let searches = Searches {
-        data: DataConditioning::Search(&sd),
-        nodes: &ns,
+    let searches = GaussianSearch {
+        conditioning: GaussianConditioning::Search(DataSearch::new(es, 0, 8)?),
+        nodes: es,
+        max_nodes: 16,
+        node_octants: None,
+        extent: TableExtent::Gslib { max: [71, 71, 1] },
+        multiple_grid: None,
     };
+    let config = GaussianConfig::new(cov, GaussianKriging::Simple, GaussianPolicies::default());
+    // Setup (node search, covariance table) is timed, as before.
     time("W4 sgsim 100x100, 5 realizations (n <= 24)", 2, || {
+        let simulation = GaussianSimulation::new(&config, &ds, g2, &searches)?;
         (0..5_u64)
             .map(|k| {
-                Ok(sgsim(
-                    &ds,
-                    g2,
-                    &cov,
-                    0.0,
-                    searches,
-                    &mut Seed(7).realization(k),
-                )?)
+                let mut stream = Seed(7).realization(k);
+                Ok(simulation.realization(&mut open_uniforms(&mut stream))?)
             })
             .collect::<Res<Vec<_>>>()
     })?;

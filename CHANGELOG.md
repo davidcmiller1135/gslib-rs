@@ -6,6 +6,21 @@ command line; earlier work is described in `docs/ROADMAP.md`.
 
 ## Unreleased
 
+### `gslib-rs sgsim`
+
+- **It runs on the new Gaussian kernel** (`docs/spec/sgsim.md` steps 1–2)
+  and keeps every flag, but a given seed gives different realizations
+  than before:
+  - the random path and each node's deviate come from one uniform each,
+    in a fixed order (D-084), instead of a shuffle and a normal draw that
+    took a variable number of draws;
+  - covariances between nodes come from a lookup table, which can change
+    the last bits of a kriging weight.
+- **A datum within L1 0.0001 of a node now fixes that node** (GSLIB's
+  rule, D-085; it was within 1e-10). Two such data on one node are an
+  error naming both; they were taken silently, the later winning.
+- An error during a realization names the realization and the node.
+
 ### `gslib-rs sisim`
 
 - **The full form** (GSLIB `sisim`, `sisim_gs` and `sisim_lm`;
@@ -50,5 +65,8 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   `0.0001` of a node fixes that node (D-085). Singular systems, negative
   variances beyond rounding, too few data and two data at one node are
   errors by default; `GaussianPolicies::gslib()` selects GSLIB's
-  behaviour for each. `simulation::sgsim` is unchanged until step 2
-  replaces it.
+  behaviour for each. `random::open_uniforms` draws the uniforms it takes
+  from a realization's stream.
+- **Removed:** `simulation::{sgsim, sisim, DataConditioning, Searches}`
+  (D-095). Use `GaussianSimulation` and `IndicatorSimulation`, whose
+  searches are `GaussianSearch` and `IndicatorSearch`.
