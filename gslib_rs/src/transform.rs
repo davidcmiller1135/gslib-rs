@@ -4,6 +4,7 @@ use std::f64::consts::SQRT_2;
 
 use statrs::function::erf::erfc_inv;
 
+use crate::ccdf::{locate, powint};
 use crate::error::{Error, Result, check_lengths};
 
 /// Standard normal quantile Φ⁻¹(p) for 0 < p < 1 (statrs `erfc_inv`,
@@ -57,8 +58,15 @@ struct Entry {
     cdf: f64,
 }
 
-/// The mapping between original values and normal scores, sorted ascending
-/// with strictly increasing values and scores.
+/// The mapping between original values and normal scores, sorted ascending:
+/// values non-decreasing, scores strictly increasing.
+///
+/// [`normal_scores`] gives each distinct value one row, so its values are
+/// strictly increasing. [`ScoreTransform`] keeps one row per datum, as GSLIB
+/// `sgsim` does (D-092), so a run of tied values spans several rows, and
+/// the back-transform of any score in the run's range is the tied value.
+/// GSLIB's `backtr` reads such tables too: it rejects only decreasing
+/// values or scores (`BACKTR.FOR` l. 148–155).
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalScoreTable {
     entries: Vec<Entry>,
@@ -69,7 +77,7 @@ impl NormalScoreTable {
     ///
     /// # Errors
     /// [`Error::InvalidInput`] if the table is empty, has non-finite entries,
-    /// or values or scores are not strictly increasing.
+    /// values that decrease, or scores that are not strictly increasing.
     pub fn from_pairs(pairs: &[(f64, f64)]) -> Result<Self> {
         if pairs.is_empty() {
             return Err(Error::invalid("transformation table", "is empty"));
@@ -85,11 +93,11 @@ impl NormalScoreTable {
         }
         if pairs
             .windows(2)
-            .any(|w| matches!(w, [(v0, s0), (v1, s1)] if !(v0 < v1 && s0 < s1)))
+            .any(|w| matches!(w, [(v0, s0), (v1, s1)] if !(v0 <= v1 && s0 < s1)))
         {
             return Err(Error::invalid(
                 "transformation table",
-                "values and scores must be strictly increasing",
+                "values must not decrease and scores must be strictly increasing",
             ));
         }
         Ok(Self {
@@ -180,17 +188,55 @@ pub fn normal_scores(values: &[f64], weights: Option<&[f64]>) -> Result<NormalSc
     })
 }
 
-/// How to back-transform scores beyond the ends of the table.
+/// How to back-transform scores beyond the ends of the table (GSLIB
+/// `backtr`'s tail options, `BACKTR.FOR`; D-092).
+///
+/// The probabilities are the exact Φ (F-007); GSLIB uses its `gcum`
+/// approximation ([`gslib_gcum`]). Every value stays within the tail's
+/// bound, as GSLIB clamps its output to `[zmin, zmax]` (`SGSIM.FOR`
+/// l. 1011–1012, `BACKTR.FOR` l. 215–216).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum Tail {
-    /// Return the nearest table value (no extrapolation).
+    /// Return the nearest table value (no extrapolation; gslib-rs's own
+    /// option).
     Clamp,
     /// Extrapolate linearly in probability to this bound, which is reached at
     /// probability 0 (lower tail) or 1 (upper tail). GSLIB tail option 1
     /// (verified against `BACKTR.FOR`; GSLIB computes the probabilities with
     /// its `gcum` approximation, F-007).
     Linear(f64),
+    /// GSLIB tail option 2: a power model towards `bound`. Below the table,
+    /// `z = zmin + (z₁ − zmin)·(p/p₁)^(1/ω)`; above it,
+    /// `z = zₙ + (zmax − zₙ)·((p − pₙ)/(1 − pₙ))^(1/ω)`; ω = 1 is
+    /// [`Tail::Linear`].
+    Power {
+        /// `zmin` (lower tail) or `zmax` (upper tail).
+        bound: f64,
+        /// The exponent ω, finite and positive.
+        omega: f64,
+    },
+    /// GSLIB tail option 4, upper tail only: a hyperbolic model
+    /// `z = (λ/(1 − p))^(1/ω)` with `λ = zₙ^ω·(1 − pₙ)`, capped at `max`
+    /// (GSLIB's `zmax`). Needs `zₙ > 0` and `ω ≥ 1`, as GSLIB.
+    Hyperbolic {
+        /// The exponent ω, at least 1.
+        omega: f64,
+        /// The cap (`zmax`), at least the table's largest value.
+        max: f64,
+    },
+}
+
+/// A tail exponent: finite and positive.
+fn check_tail_omega(what: &'static str, omega: f64) -> Result<()> {
+    if omega.is_finite() && omega > 0.0 {
+        Ok(())
+    } else {
+        Err(Error::invalid(
+            what,
+            format!("exponent must be finite and positive, got {omega}"),
+        ))
+    }
 }
 
 /// A validated back-transform: a table plus tail models.
@@ -205,27 +251,79 @@ pub struct BackTransform {
 
 impl BackTransform {
     /// # Errors
-    /// [`Error::InvalidInput`] if a linear tail bound is not finite or lies
-    /// inside the table's value range.
+    /// [`Error::InvalidInput`] if a tail's bound is not finite or lies
+    /// inside the table's value range (GSLIB: `zmin` at most the first
+    /// value, `zmax` at least the last, `BACKTR.FOR` l. 168–179); a power
+    /// exponent is not finite and positive; the lower tail is hyperbolic;
+    /// or a hyperbolic tail has `ω < 1` or a table whose largest value is
+    /// not positive (`SGSIM.FOR` l. 283, `BACKTR.FOR` l. 163); or a tail
+    /// other than [`Tail::Clamp`] meets an end score whose probability is 0
+    /// or 1 in `f64` (beyond about ±8.3 at the top, −38 at the bottom: only
+    /// a table given by hand), where its formula is 0/0 or collapses.
     pub fn new(table: NormalScoreTable, lower: Tail, upper: Tail) -> Result<Self> {
         let (Some(&first), Some(&last)) = (table.entries.first(), table.entries.last()) else {
             return Err(Error::invalid("transformation table", "is empty"));
         };
-        if let Tail::Linear(zmin) = lower
-            && !(zmin.is_finite() && zmin <= first.value)
-        {
+        if lower != Tail::Clamp && first.cdf <= 0.0 {
             return Err(Error::invalid(
-                "lower tail bound",
-                format!("must be finite and <= the minimum value {}", first.value),
+                "lower tail",
+                format!("the first score {} has probability 0", first.score),
             ));
         }
-        if let Tail::Linear(zmax) = upper
-            && !(zmax.is_finite() && zmax >= last.value)
-        {
+        if upper != Tail::Clamp && last.cdf >= 1.0 {
             return Err(Error::invalid(
-                "upper tail bound",
-                format!("must be finite and >= the maximum value {}", last.value),
+                "upper tail",
+                format!("the last score {} has probability 1", last.score),
             ));
+        }
+        match lower {
+            Tail::Hyperbolic { .. } => {
+                return Err(Error::invalid(
+                    "lower tail",
+                    "the hyperbolic tail is an upper-tail option only",
+                ));
+            }
+            Tail::Linear(zmin) | Tail::Power { bound: zmin, .. }
+                if !(zmin.is_finite() && zmin <= first.value) =>
+            {
+                return Err(Error::invalid(
+                    "lower tail bound",
+                    format!("must be finite and <= the minimum value {}", first.value),
+                ));
+            }
+            Tail::Power { omega, .. } => check_tail_omega("lower tail", omega)?,
+            Tail::Clamp | Tail::Linear(_) => {}
+        }
+        match upper {
+            Tail::Linear(zmax)
+            | Tail::Power { bound: zmax, .. }
+            | Tail::Hyperbolic { max: zmax, .. }
+                if !(zmax.is_finite() && zmax >= last.value) =>
+            {
+                return Err(Error::invalid(
+                    "upper tail bound",
+                    format!("must be finite and >= the maximum value {}", last.value),
+                ));
+            }
+            Tail::Power { omega, .. } => check_tail_omega("upper tail", omega)?,
+            Tail::Hyperbolic { omega, .. } => {
+                if !(omega.is_finite() && omega >= 1.0) {
+                    return Err(Error::invalid(
+                        "upper tail",
+                        format!("a hyperbolic exponent must be finite and >= 1, got {omega}"),
+                    ));
+                }
+                if last.value <= 0.0 {
+                    return Err(Error::invalid(
+                        "upper tail",
+                        format!(
+                            "a hyperbolic tail needs a positive largest value, got {}",
+                            last.value
+                        ),
+                    ));
+                }
+            }
+            Tail::Clamp | Tail::Linear(_) => {}
         }
         Ok(Self {
             table,
@@ -242,10 +340,19 @@ impl BackTransform {
         let (first, last) = (&self.first, &self.last);
         if score <= first.score {
             return match self.lower {
-                Tail::Clamp => first.value,
+                // `new` rejects a hyperbolic lower tail.
+                Tail::Clamp | Tail::Hyperbolic { .. } => first.value,
                 Tail::Linear(zmin) => {
                     (first.value - zmin).mul_add(normal_cdf(score) / first.cdf, zmin)
                 }
+                Tail::Power { bound, omega } => powint(
+                    0.0,
+                    first.cdf,
+                    bound,
+                    first.value,
+                    normal_cdf(score),
+                    1.0 / omega,
+                ),
             };
         }
         if score >= last.score {
@@ -254,6 +361,21 @@ impl BackTransform {
                 Tail::Linear(zmax) => {
                     let frac = (normal_cdf(score) - last.cdf) / (1.0 - last.cdf);
                     (zmax - last.value).mul_add(frac, last.value)
+                }
+                Tail::Power { bound, omega } => powint(
+                    last.cdf,
+                    1.0,
+                    last.value,
+                    bound,
+                    normal_cdf(score),
+                    1.0 / omega,
+                ),
+                Tail::Hyperbolic { omega, max } => {
+                    let lambda = last.value.powf(omega) * (1.0 - last.cdf);
+                    // 1 − Φ(y) is 0 far out, giving +∞: the cap.
+                    (lambda / (1.0 - normal_cdf(score)))
+                        .powf(1.0 / omega)
+                        .min(max)
                 }
             };
         }
@@ -270,6 +392,302 @@ impl BackTransform {
                 (hi.value - lo.value).mul_add(frac, lo.value)
             }
             _ => last.value,
+        }
+    }
+}
+
+/// How [`ScoreTransform::score`] scores a value equal to a run of tied rows
+/// (D-092).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TieScore {
+    /// Φ⁻¹ of the midpoint of the run's combined cumulative interval: a
+    /// score inside the run's range, so the back-transform returns the tied
+    /// value.
+    #[default]
+    Midpoint,
+    /// GSLIB's `locate` and `powint` (`SGSIM.FOR` l. 497–503): the run's
+    /// first row in the interior, the mean of the first two rows (or the
+    /// last two) when the run is at an end of the table. Biased low in
+    /// the interior.
+    GslibLocate,
+}
+
+/// A reference row with a weight of 0 or less (D-092).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnNonPositiveWeight {
+    /// Fail, naming the row.
+    #[default]
+    Error,
+    /// GSLIB's behaviour: leave the row out of the table
+    /// (`SGSIM.FOR` l. 381–385).
+    Drop,
+}
+
+/// A value outside the table's range, possible with a reference
+/// distribution (D-092).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OutsideTable {
+    /// Fail, naming the value.
+    #[default]
+    Error,
+    /// GSLIB's behaviour: the score of the nearest end value. GSLIB clamps
+    /// to the end scores (`SGSIM.FOR` l. 502–503), but above the table it
+    /// takes `vrgtr(nd)`, a datum's index into the table's scores, which
+    /// reads the wrong row or past the table (F-045): that defect is not
+    /// reproduced.
+    NearestEnd,
+}
+
+/// The policies of [`ScoreTransform`]. The defaults fail explicitly or fix
+/// GSLIB's bias; [`ScorePolicies::gslib`] selects GSLIB's behaviour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ScorePolicies {
+    /// Values equal to a run of tied rows.
+    pub ties: TieScore,
+    /// Reference rows with a weight of 0 or less.
+    pub weights: OnNonPositiveWeight,
+    /// Values outside the table's range.
+    pub outside: OutsideTable,
+}
+
+impl ScorePolicies {
+    /// GSLIB's behaviour for every policy.
+    #[must_use]
+    pub const fn gslib() -> Self {
+        Self {
+            ties: TieScore::GslibLocate,
+            weights: OnNonPositiveWeight::Drop,
+            outside: OutsideTable::NearestEnd,
+        }
+    }
+}
+
+/// A run of tied rows: a distinct value of the table.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Run {
+    value: f64,
+    /// The run's first row.
+    first: usize,
+    /// Φ⁻¹ of the midpoint of the run's combined cumulative interval.
+    midpoint: f64,
+}
+
+/// GSLIB `sgsim`'s normal-score transform (`SGSIM.FOR` l. 320–431, 496–505;
+/// `docs/spec/sgsim.md` D-092).
+///
+/// The table has **one row per reference value** (the data, or a separate
+/// reference distribution), sorted by value; row j's score is Φ⁻¹ of the
+/// midpoint of its interval of cumulative weight, accumulated as GSLIB
+/// does (`cp += w/Σw`, midpoint `(cp + old)/2`). A run of tied values so
+/// spans a range of scores that the back-transform maps to the tied value,
+/// which keeps the spike in the simulated histogram. Ties keep their input
+/// order; GSLIB's `sortem` order matters only to the scores of tied rows
+/// with unequal weights, never to a run's range.
+///
+/// [`ScoreTransform::score`] scores any value in the table's range: a run's
+/// value by [`TieScore`], a value between two rows by linear interpolation
+/// between them, as GSLIB (the inverse of the back-transform there).
+///
+/// [`normal_scores`] (GSLIB `nscore`, one row per distinct value) is a
+/// different transform and is unchanged.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScoreTransform {
+    table: NormalScoreTable,
+    runs: Vec<Run>,
+    policies: ScorePolicies,
+}
+
+impl ScoreTransform {
+    /// The transform of the `reference` values with their declustering
+    /// `weights` (`None`: every weight 1).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if a value or weight is not finite, a weight
+    /// is 0 or less under [`OnNonPositiveWeight::Error`], fewer than two
+    /// rows remain (GSLIB stops: "too few data for transformation"), or the
+    /// weights are so disparate that two rows' scores coincide;
+    /// [`Error::LengthMismatch`] if `weights` has the wrong length.
+    pub fn new(
+        reference: &[f64],
+        weights: Option<&[f64]>,
+        policies: ScorePolicies,
+    ) -> Result<Self> {
+        if let Some(row) = reference.iter().position(|v| !v.is_finite()) {
+            return Err(Error::invalid(
+                "reference values",
+                format!("row {} is not finite", row + 1),
+            ));
+        }
+        let mut rows: Vec<(f64, f64)> = Vec::with_capacity(reference.len());
+        match weights {
+            None => rows.extend(reference.iter().map(|&v| (v, 1.0))),
+            Some(w) => {
+                check_lengths("reference values/weights", reference.len(), w.len())?;
+                for (row, (&v, &wt)) in reference.iter().zip(w).enumerate() {
+                    if !wt.is_finite() {
+                        return Err(Error::invalid(
+                            "reference weights",
+                            format!("row {} has weight {wt}", row + 1),
+                        ));
+                    }
+                    if wt > 0.0 {
+                        rows.push((v, wt));
+                    } else if policies.weights == OnNonPositiveWeight::Error {
+                        return Err(Error::invalid(
+                            "reference weights",
+                            format!("row {} has weight {wt}, not positive", row + 1),
+                        ));
+                    }
+                }
+            }
+        }
+        if rows.len() < 2 {
+            return Err(Error::invalid(
+                "transformation table",
+                format!("needs at least 2 rows, has {}", rows.len()),
+            ));
+        }
+        // A stable sort: tied rows keep their input order.
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let total: f64 = rows.iter().map(|r| r.1).sum();
+        // Cumulative weight at the top of each row's interval, as GSLIB.
+        let mut tops = Vec::with_capacity(rows.len());
+        let mut entries = Vec::with_capacity(rows.len());
+        let mut cp = 0.0;
+        for &(value, weight) in &rows {
+            let old = cp;
+            cp += weight / total;
+            let mid = (cp + old) * 0.5;
+            let score = standard_normal_quantile(mid)?;
+            tops.push(cp);
+            entries.push(Entry {
+                value,
+                score,
+                cdf: normal_cdf(score),
+            });
+        }
+        if entries.windows(2).any(|w| match w {
+            [a, b] => a.score >= b.score,
+            _ => false,
+        }) {
+            return Err(Error::invalid(
+                "reference weights",
+                "so disparate that two rows share a score",
+            ));
+        }
+        let mut runs = Vec::new();
+        let mut first = 0;
+        for group in entries.chunk_by(|a, b| a.value.total_cmp(&b.value).is_eq()) {
+            let last = first + group.len() - 1;
+            let bottom = first
+                .checked_sub(1)
+                .and_then(|i| tops.get(i))
+                .copied()
+                .unwrap_or(0.0);
+            let top = tops.get(last).copied().unwrap_or(1.0);
+            if let Some(e) = group.first() {
+                runs.push(Run {
+                    value: e.value,
+                    first,
+                    midpoint: standard_normal_quantile((top + bottom) * 0.5)?,
+                });
+            }
+            first = last + 1;
+        }
+        Ok(Self {
+            table: NormalScoreTable { entries },
+            runs,
+            policies,
+        })
+    }
+
+    /// The table, one row per reference value, for the back-transform
+    /// ([`BackTransform::new`]).
+    #[must_use]
+    pub const fn table(&self) -> &NormalScoreTable {
+        &self.table
+    }
+
+    /// The policies.
+    #[must_use]
+    pub const fn policies(&self) -> ScorePolicies {
+        self.policies
+    }
+
+    /// The normal score of `value` (a datum, or a local mean in the data's
+    /// units, D-088).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if `value` is not finite, or lies outside the
+    /// table's range under [`OutsideTable::Error`].
+    pub fn score(&self, value: f64) -> Result<f64> {
+        let (Some(low), Some(high)) = (self.runs.first(), self.runs.last()) else {
+            return Err(Error::invalid("transformation table", "is empty"));
+        };
+        if !value.is_finite() {
+            return Err(Error::invalid(
+                "value to transform",
+                format!("{value} is not finite"),
+            ));
+        }
+        let inside = if value < low.value {
+            low.value
+        } else if value > high.value {
+            high.value
+        } else {
+            value
+        };
+        if inside.total_cmp(&value).is_ne() && self.policies.outside == OutsideTable::Error {
+            return Err(Error::invalid(
+                "value to transform",
+                format!(
+                    "{value} is outside the transformation table's range [{}, {}]",
+                    low.value, high.value
+                ),
+            ));
+        }
+        Ok(match self.policies.ties {
+            TieScore::Midpoint => self.midpoint_score(inside),
+            TieScore::GslibLocate => self.gslib_score(inside),
+        })
+    }
+
+    /// A run's midpoint score, or the interpolation between the rows on
+    /// either side of `value` (within the table's range).
+    fn midpoint_score(&self, value: f64) -> f64 {
+        let entries = &self.table.entries;
+        let at = self.runs.partition_point(|r| r.value < value);
+        match self.runs.get(at) {
+            Some(run) if run.value.total_cmp(&value).is_eq() => run.midpoint,
+            Some(run) => match (
+                run.first.checked_sub(1).and_then(|i| entries.get(i)),
+                entries.get(run.first),
+            ) {
+                (Some(lo), Some(hi)) => powint(lo.value, hi.value, lo.score, hi.score, value, 1.0),
+                _ => run.midpoint,
+            },
+            None => self.runs.last().map_or(0.0, |r| r.midpoint),
+        }
+    }
+
+    /// GSLIB's score: `locate` and `powint` (`SGSIM.FOR` l. 497–501), for a
+    /// value within the table's range. GSLIB's clamp to the end scores
+    /// (l. 502–503) matters only outside the range, which
+    /// [`ScoreTransform::score`] maps to the nearest end value first: the
+    /// result GSLIB's clamp gives, without its `vrgtr(nd)` defect.
+    fn gslib_score(&self, value: f64) -> f64 {
+        let entries = &self.table.entries;
+        let values: Vec<f64> = entries.iter().map(|e| e.value).collect();
+        // GSLIB's 1-based `j = min(max(1, j), ntr − 1)`, then rows j, j+1.
+        let j = locate(&values, value)
+            .max(1)
+            .min(entries.len().saturating_sub(1));
+        match (
+            j.checked_sub(1).and_then(|i| entries.get(i)),
+            entries.get(j),
+        ) {
+            (Some(lo), Some(hi)) => powint(lo.value, hi.value, lo.score, hi.score, value, 1.0),
+            _ => 0.0,
         }
     }
 }
@@ -330,6 +748,43 @@ pub fn gslib_gauinv(p: f64) -> f64 {
             / ((((y * q4 + q3) * y + q2) * y + q1) * y + q0);
     // GSLIB: `if(real(p).eq.real(pp)) xp = -xp`.
     if p.to_bits() == pp.to_bits() { -xp } else { xp }
+}
+
+/// The measured bound on `|gslib_gcum(x) − Φ(x)|` for all x: the worst
+/// error is 7.458e-8, near x = 0.717 (F-007; pinned by a test).
+pub const GSLIB_GCUM_MAX_ERROR: f64 = 7.5e-8;
+
+/// GSLIB's `gcum`, reproduced exactly (`vendor/gslib-2.0/src/GSLIB/GCUM.FOR`;
+/// D-093).
+///
+/// A polynomial approximation to Φ, within [`GSLIB_GCUM_MAX_ERROR`] of
+/// [`standard_normal_cdf`]. It exists for `sgsim`'s exact-stream mode, whose
+/// back-transform must use GSLIB's probabilities; use
+/// [`standard_normal_cdf`] otherwise.
+///
+/// **GSLIB's contract, kept as is:** for `|x| > 6` it returns exactly 0 or
+/// exactly 1. The arithmetic follows the Fortran's evaluation order without
+/// fused multiply-adds, as [`gslib_gauinv`].
+#[must_use]
+#[expect(
+    clippy::suboptimal_flops,
+    reason = "reproduce GSLIB's unfused arithmetic bit for bit"
+)]
+pub fn gslib_gcum(x: f64) -> f64 {
+    let z = x.abs();
+    let t = 1.0 / (1.0 + 0.231_641_9 * z);
+    let poly = t
+        * (0.319_381_53
+            + t * (-0.356_563_782
+                + t * (1.781_477_937 + t * (-1.821_255_978 + t * 1.330_274_429))));
+    // "6 standard deviations out gets treated as infinity".
+    let e2 = if z <= 6.0 {
+        (-(z * z) / 2.0).exp() * 0.398_942_280_3
+    } else {
+        0.0
+    };
+    let g = 1.0 - e2 * poly;
+    if x >= 0.0 { g } else { 1.0 - g }
 }
 
 #[cfg(test)]
@@ -445,10 +900,26 @@ mod tests {
     }
 
     #[test]
-    fn table_must_be_increasing() {
+    fn table_values_may_repeat_but_not_decrease() {
+        // D-092: a run of tied rows is allowed, as GSLIB's `backtr` reads
+        // it; decreasing values and non-increasing scores are not.
+        let tied = NormalScoreTable::from_pairs(&[(1.0, -1.0), (2.0, 0.0), (2.0, 0.5), (3.0, 1.0)])
+            .unwrap();
+        let bt = BackTransform::new(tied, Tail::Clamp, Tail::Clamp).unwrap();
+        for y in [0.0, 0.1, 0.25, 0.4999, 0.5] {
+            assert_eq!(
+                bt.apply(y).to_bits(),
+                2.0_f64.to_bits(),
+                "score {y} in the run"
+            );
+        }
         assert!(
-            NormalScoreTable::from_pairs(&[(1.0, 0.0), (1.0, 1.0)]).is_err(),
-            "repeated value"
+            NormalScoreTable::from_pairs(&[(2.0, 0.0), (1.0, 1.0)]).is_err(),
+            "decreasing value"
+        );
+        assert!(
+            NormalScoreTable::from_pairs(&[(1.0, 0.0), (2.0, 0.0)]).is_err(),
+            "repeated score"
         );
         assert!(
             NormalScoreTable::from_pairs(&[(1.0, 1.0), (2.0, 0.0)]).is_err(),
@@ -514,5 +985,406 @@ mod tests {
         assert_eq!(gslib_gauinv(1.0 - 1e-11).to_bits(), 1.0e10_f64.to_bits());
         assert!((gslib_gauinv(0.3) + gslib_gauinv(0.7)).abs() < 1e-15, "odd");
         assert!(gslib_gauinv(0.25) < 0.0 && gslib_gauinv(0.75) > 0.0);
+    }
+
+    #[test]
+    fn gslib_gcum_error_bound() {
+        // F-007: the bound D-016 measured, pinned in both directions.
+        let worst = (0..=400_000)
+            .map(|k| -8.0 + 16.0 * f64::from(k) / 400_000.0)
+            .map(|x| (gslib_gcum(x) - standard_normal_cdf(x)).abs())
+            .fold(0.0, f64::max);
+        assert!(
+            worst <= GSLIB_GCUM_MAX_ERROR,
+            "error {worst:e} exceeds the bound"
+        );
+        assert!(
+            worst > GSLIB_GCUM_MAX_ERROR / 2.0,
+            "bound is loose: {worst:e}"
+        );
+    }
+
+    #[test]
+    fn gslib_gcum_keeps_gslibs_contract() {
+        assert!(
+            (gslib_gcum(1.3) + gslib_gcum(-1.3) - 1.0).abs() < 1e-15,
+            "symmetric"
+        );
+        assert_eq!(gslib_gcum(6.5).to_bits(), 1.0_f64.to_bits(), "1 past 6");
+        assert_eq!(gslib_gcum(-6.5).to_bits(), 0.0_f64.to_bits(), "0 past -6");
+    }
+
+    // --- sgsim's transform (D-092; docs/spec/sgsim.md SG24-SG28) --------
+
+    fn q(p: f64) -> f64 {
+        standard_normal_quantile(p).unwrap()
+    }
+
+    fn rows(t: &ScoreTransform) -> Vec<(f64, f64)> {
+        t.table().pairs().collect()
+    }
+
+    fn close(a: f64, b: f64, tol: f64) -> bool {
+        (a - b).abs() <= tol
+    }
+
+    #[test]
+    fn one_row_per_reference_value() {
+        // SG24: sorted 1 (w 2), 1.5 (0.5), 3 (1), 4 (1), 9 (0.5); total 5, so
+        // the intervals end at 0.4, 0.5, 0.7, 0.9, 1 and their midpoints are
+        // 0.2, 0.45, 0.6, 0.8, 0.95.
+        let values = [3.0, 1.0, 4.0, 1.5, 9.0];
+        let weights = [1.0, 2.0, 1.0, 0.5, 0.5];
+        let t = ScoreTransform::new(&values, Some(&weights), ScorePolicies::default()).unwrap();
+        let expected: [(f64, f64); 5] =
+            [(1.0, 0.2), (1.5, 0.45), (3.0, 0.6), (4.0, 0.8), (9.0, 0.95)];
+        let table = rows(&t);
+        assert_eq!(table.len(), 5);
+        for ((value, score), (v, p)) in table.iter().zip(expected) {
+            assert_eq!(value.to_bits(), v.to_bits());
+            assert!(close(*score, q(p), 1e-15), "{v}: {score} vs {}", q(p));
+            // An untied datum's score is its row's.
+            assert!(close(t.score(v).unwrap(), *score, 1e-15), "datum {v}");
+        }
+    }
+
+    #[test]
+    fn non_positive_weights_and_small_tables() {
+        // SG24 and SG28: a weight <= 0 fails, or (GSLIB) drops its row; the
+        // datum can still be scored in the table without it.
+        let values = [3.0, 1.0, 4.0, 1.5, 9.0];
+        let zero = [1.0, 2.0, 0.0, 0.5, 0.5];
+        let err = ScoreTransform::new(&values, Some(&zero), ScorePolicies::default()).unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidInput { .. }) && err.to_string().contains("row 3"),
+            "{err}"
+        );
+        let drop = ScorePolicies {
+            weights: OnNonPositiveWeight::Drop,
+            ..ScorePolicies::default()
+        };
+        let t = ScoreTransform::new(&values, Some(&zero), drop).unwrap();
+        assert_eq!(
+            rows(&t).iter().map(|r| r.0).collect::<Vec<_>>(),
+            [1.0, 1.5, 3.0, 9.0]
+        );
+        let (s3, s9) = (rows(&t)[2].1, rows(&t)[3].1);
+        let expected = (s9 - s3).mul_add(1.0 / 6.0, s3);
+        assert!(
+            close(t.score(4.0).unwrap(), expected, 1e-15),
+            "interpolated"
+        );
+
+        let none = ScorePolicies::default();
+        assert!(
+            ScoreTransform::new(&[], None, none).is_err(),
+            "no reference"
+        );
+        assert!(ScoreTransform::new(&[1.0], None, none).is_err(), "one row");
+        assert!(
+            ScoreTransform::new(&[1.0, 0.0], Some(&[1.0, -1.0]), drop).is_err(),
+            "one left"
+        );
+        assert!(
+            ScoreTransform::new(&[1.0, f64::NAN], None, none).is_err(),
+            "NaN value"
+        );
+        assert!(
+            ScoreTransform::new(&[1.0, 2.0], Some(&[1.0, f64::INFINITY]), drop).is_err(),
+            "inf weight"
+        );
+        assert!(
+            ScoreTransform::new(&[1.0, 2.0], Some(&[1.0]), none).is_err(),
+            "length"
+        );
+    }
+
+    /// 10 unit-weight data: runs 1 (rows 0-1, at the bottom), 2 (rows 2-4,
+    /// interior) and 9 (rows 8-9, at the top); the intervals end at 0.1,
+    /// 0.2, ..., 1.
+    const TIED: [f64; 10] = [5.0, 2.0, 2.0, 2.0, 7.0, 9.0, 9.0, 1.0, 1.0, 4.0];
+
+    #[test]
+    fn tied_runs_take_their_midpoint() {
+        // SG25: the run's combined interval: 1 in [0, 0.2], 2 in [0.2, 0.5],
+        // 9 in [0.8, 1].
+        let t = ScoreTransform::new(&TIED, None, ScorePolicies::default()).unwrap();
+        let table = rows(&t);
+        for (value, p, first, last) in [(1.0, 0.1, 0, 1), (2.0, 0.35, 2, 4), (9.0, 0.9, 8, 9)] {
+            let score = t.score(value).unwrap();
+            assert!(close(score, q(p), 1e-15), "{value}: {score} vs {}", q(p));
+            assert!(
+                score > table[first].1 && score < table[last].1,
+                "{value} inside its run"
+            );
+        }
+    }
+
+    #[test]
+    fn gslib_scores_ties_at_the_first_row_or_the_end_pair() {
+        // SG25, legacy: locate/powint give the run's first row in the
+        // interior and the mean of two rows at each end.
+        let gslib = ScorePolicies {
+            ties: TieScore::GslibLocate,
+            ..ScorePolicies::default()
+        };
+        let t = ScoreTransform::new(&TIED, None, gslib).unwrap();
+        let s: Vec<f64> = rows(&t).iter().map(|r| r.1).collect();
+        assert!(
+            close(t.score(2.0).unwrap(), s[2], 1e-15),
+            "interior: first row"
+        );
+        assert!(
+            close(t.score(1.0).unwrap(), f64::midpoint(s[0], s[1]), 1e-15),
+            "bottom pair"
+        );
+        assert!(
+            close(t.score(9.0).unwrap(), f64::midpoint(s[8], s[9]), 1e-15),
+            "top pair"
+        );
+        assert!(close(t.score(4.0).unwrap(), s[5], 1e-15), "untied: its row");
+        // The bias the midpoint fixes: GSLIB's score sits at the run's bottom.
+        let midpoint = ScoreTransform::new(&TIED, None, ScorePolicies::default()).unwrap();
+        assert!(t.score(2.0).unwrap() < midpoint.score(2.0).unwrap());
+    }
+
+    #[test]
+    fn every_datum_round_trips() {
+        // SG25: the back-transform of any datum's score is the datum, exactly
+        // with clamped tails under the midpoint rule (GSLIB's `powint` lands
+        // within an ulp or so of a row's score: within rounding); and every
+        // score in a run's range gives the tied value.
+        for policies in [ScorePolicies::default(), ScorePolicies::gslib()] {
+            let t = ScoreTransform::new(&TIED, None, policies).unwrap();
+            let back = BackTransform::new(t.table().clone(), Tail::Clamp, Tail::Clamp).unwrap();
+            for v in TIED {
+                let round_trip = back.apply(t.score(v).unwrap());
+                if policies.ties == TieScore::Midpoint {
+                    assert_eq!(round_trip.to_bits(), v.to_bits(), "{v}");
+                } else {
+                    assert!(
+                        (round_trip - v).abs() <= 1e-9 * v.abs().max(1.0),
+                        "{v}: {round_trip}"
+                    );
+                }
+            }
+            let s: Vec<f64> = rows(&t).iter().map(|r| r.1).collect();
+            for k in 0..=10 {
+                let y = (s[4] - s[2]).mul_add(f64::from(k) / 10.0, s[2]);
+                assert_eq!(back.apply(y).to_bits(), 2.0_f64.to_bits(), "score {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn values_outside_the_table() {
+        // SG26: an error naming the value, or (GSLIB) the nearest end's
+        // score.
+        let reference = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let strict = ScoreTransform::new(&reference, None, ScorePolicies::default()).unwrap();
+        for v in [0.5, 5.5] {
+            let err = strict.score(v).unwrap_err();
+            assert!(err.to_string().contains(&v.to_string()), "{err}");
+        }
+        assert!(strict.score(f64::NAN).is_err(), "NaN");
+        let near = ScorePolicies {
+            outside: OutsideTable::NearestEnd,
+            ..ScorePolicies::default()
+        };
+        let nearest = ScoreTransform::new(&reference, None, near).unwrap();
+        let bits = |t: &ScoreTransform, v: f64| t.score(v).unwrap().to_bits();
+        assert_eq!(bits(&nearest, -10.0), bits(&nearest, 1.0));
+        assert_eq!(bits(&nearest, 10.0), bits(&nearest, 5.0));
+        // GSLIB's own arithmetic past tied ends: the mean of the end pair,
+        // which is GSLIB's score of the end value itself.
+        let tied_ends =
+            ScoreTransform::new(&[1.0, 1.0, 2.0, 3.0, 3.0], None, ScorePolicies::gslib()).unwrap();
+        let tied: Vec<f64> = rows(&tied_ends).iter().map(|r| r.1).collect();
+        let below = tied_ends.score(0.5).unwrap();
+        assert!(
+            close(below, f64::midpoint(tied[0], tied[1]), 1e-15),
+            "below"
+        );
+        let above = tied_ends.score(3.5).unwrap();
+        assert!(
+            close(above, f64::midpoint(tied[3], tied[4]), 1e-15),
+            "above"
+        );
+        // And past an untied end: the end row's score (not `vrgtr(nd)`).
+        let gslib = ScoreTransform::new(&reference, None, ScorePolicies::gslib()).unwrap();
+        let ends: Vec<f64> = rows(&gslib).iter().map(|r| r.1).collect();
+        assert_eq!(bits(&gslib, 0.0), ends[0].to_bits(), "below");
+        assert_eq!(bits(&gslib, 9.0), ends[4].to_bits(), "above");
+    }
+
+    #[test]
+    fn values_between_rows_interpolate() {
+        // A reference distribution with data between its rows: linear in
+        // score between the neighbouring rows, as GSLIB, in both modes.
+        for policies in [ScorePolicies::default(), ScorePolicies::gslib()] {
+            let t = ScoreTransform::new(&[1.0, 3.0], None, policies).unwrap();
+            // Rows at Φ⁻¹(0.25) and Φ⁻¹(0.75): their mean is 0.
+            assert!(t.score(2.0).unwrap().abs() < 1e-15, "{policies:?}");
+        }
+    }
+
+    /// A table with z₁ = 1 at score −1, z₃ = 4 at score 1.
+    fn tails_table() -> NormalScoreTable {
+        NormalScoreTable::from_pairs(&[(1.0, -1.0), (2.0, 0.0), (4.0, 1.0)]).unwrap()
+    }
+
+    #[test]
+    fn power_and_hyperbolic_tails_follow_backtr() {
+        // SG27: BACKTR.FOR's formulas with the exact Φ, at three scores each.
+        let phi = standard_normal_cdf;
+        let (p1, pn) = (phi(-1.0), phi(1.0));
+        let lower = Tail::Power {
+            bound: 0.0,
+            omega: 2.0,
+        };
+        let upper = Tail::Power {
+            bound: 10.0,
+            omega: 0.5,
+        };
+        let power = BackTransform::new(tails_table(), lower, upper).unwrap();
+        for y in [-1.5, -2.0, -3.0] {
+            // zmin + (z₁ − zmin)·(p/p₁)^(1/ω), zmin = 0, z₁ = 1, ω = 2.
+            let expected = (phi(y) / p1).sqrt();
+            assert!(close(power.apply(y), expected, 1e-14), "lower power at {y}");
+        }
+        for y in [1.5, 2.0, 3.0] {
+            // zₙ + (zmax − zₙ)·((p − pₙ)/(1 − pₙ))^(1/ω), ω = 0.5.
+            let expected = 6.0f64.mul_add(((phi(y) - pn) / (1.0 - pn)).powi(2), 4.0);
+            assert!(close(power.apply(y), expected, 1e-13), "upper power at {y}");
+        }
+        assert!(close(power.apply(-1.0), 1.0, 1e-15), "continuous below");
+        assert!(close(power.apply(1.0), 4.0, 1e-15), "continuous above");
+
+        let hyperbolic = Tail::Hyperbolic {
+            omega: 1.5,
+            max: 100.0,
+        };
+        let capped = BackTransform::new(tails_table(), Tail::Clamp, hyperbolic).unwrap();
+        let lambda = 4.0f64.powf(1.5) * (1.0 - pn);
+        for y in [1.5, 2.0, 3.0] {
+            let expected = (lambda / (1.0 - phi(y))).powf(1.0 / 1.5);
+            assert!(
+                close(capped.apply(y), expected, 1e-12 * expected),
+                "hyperbolic at {y}"
+            );
+            assert!(expected < 100.0, "below the cap");
+        }
+        assert!(close(capped.apply(1.0), 4.0, 1e-14), "continuous");
+        // GSLIB clamps to zmax: far out, and where 1 − Φ(y) is 0.
+        assert_eq!(capped.apply(6.0).to_bits(), 100.0_f64.to_bits(), "capped");
+        assert_eq!(
+            capped.apply(40.0).to_bits(),
+            100.0_f64.to_bits(),
+            "capped at infinity"
+        );
+    }
+
+    #[test]
+    fn tail_parameters_are_checked() {
+        // SG27: bounds inside the table, exponents, the hyperbolic tail's
+        // limits.
+        let new = |lower, upper| BackTransform::new(tails_table(), lower, upper);
+        let power = |bound, omega| Tail::Power { bound, omega };
+        assert!(
+            new(power(1.5, 2.0), Tail::Clamp).is_err(),
+            "zmin above the minimum"
+        );
+        assert!(
+            new(Tail::Clamp, power(3.0, 2.0)).is_err(),
+            "zmax below the maximum"
+        );
+        for omega in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                new(power(0.0, omega), Tail::Clamp).is_err(),
+                "lower ω {omega}"
+            );
+            assert!(
+                new(Tail::Clamp, power(9.0, omega)).is_err(),
+                "upper ω {omega}"
+            );
+        }
+        let hyperbolic = |omega, max| Tail::Hyperbolic { omega, max };
+        assert!(
+            new(hyperbolic(2.0, 9.0), Tail::Clamp).is_err(),
+            "lower hyperbolic"
+        );
+        assert!(new(Tail::Clamp, hyperbolic(0.9, 9.0)).is_err(), "ω < 1");
+        assert!(
+            new(Tail::Clamp, hyperbolic(1.0, 3.0)).is_err(),
+            "cap below the maximum"
+        );
+        assert!(new(Tail::Clamp, hyperbolic(1.0, 9.0)).is_ok(), "ω = 1");
+        // Regression: an end score with probability 0 or 1 made the linear
+        // tail 0/0 (NaN) and the hyperbolic tail 0.
+        let extreme = || NormalScoreTable::from_pairs(&[(1.0, -40.0), (4.0, 9.0)]).unwrap();
+        let extreme_new = |lower, upper| BackTransform::new(extreme(), lower, upper);
+        assert!(
+            extreme_new(Tail::Linear(0.0), Tail::Clamp).is_err(),
+            "Φ(-40) = 0"
+        );
+        assert!(
+            extreme_new(power(0.0, 2.0), Tail::Clamp).is_err(),
+            "Φ(-40) = 0, power"
+        );
+        assert!(
+            extreme_new(Tail::Clamp, Tail::Linear(9.0)).is_err(),
+            "Φ(9) = 1"
+        );
+        assert!(
+            extreme_new(Tail::Clamp, power(9.0, 2.0)).is_err(),
+            "Φ(9) = 1, power"
+        );
+        assert!(
+            extreme_new(Tail::Clamp, hyperbolic(1.5, 9.0)).is_err(),
+            "Φ(9) = 1, hyperbolic"
+        );
+        assert!(
+            extreme_new(Tail::Clamp, Tail::Clamp).is_ok(),
+            "clamped tails need no probability"
+        );
+        let negative = NormalScoreTable::from_pairs(&[(-3.0, -1.0), (-1.0, 1.0)]).unwrap();
+        assert!(
+            BackTransform::new(negative, Tail::Clamp, hyperbolic(1.5, 9.0)).is_err(),
+            "largest value not positive"
+        );
+    }
+
+    proptest! {
+        #[test]
+        fn tied_scores_round_trip_and_keep_order(
+            data in prop::collection::vec((0..12_u8, 0.1..5.0_f64), 2..80),
+            gslib in any::<bool>(),
+        ) {
+            // Values from 12 levels force ties; random weights.
+            let values: Vec<f64> = data.iter().map(|d| f64::from(d.0) * 0.5).collect();
+            let weights: Vec<f64> = data.iter().map(|d| d.1).collect();
+            let policies = if gslib { ScorePolicies::gslib() } else { ScorePolicies::default() };
+            let Ok(t) = ScoreTransform::new(&values, Some(&weights), policies) else {
+                // Only one distinct row is impossible here (2+ rows, positive weights).
+                return Err(TestCaseError::fail("table"));
+            };
+            let back = BackTransform::new(t.table().clone(), Tail::Clamp, Tail::Clamp).unwrap();
+            for &v in &values {
+                let round_trip = back.apply(t.score(v).unwrap());
+                if gslib {
+                    // GSLIB's `powint` lands within an ulp or so of a row's
+                    // score, so its round trip holds within rounding.
+                    prop_assert!((round_trip - v).abs() <= 1e-9 * v.abs().max(1.0), "{v}: {round_trip}");
+                } else {
+                    prop_assert_eq!(round_trip.to_bits(), v.to_bits());
+                }
+            }
+            let mut levels = values;
+            levels.sort_by(f64::total_cmp);
+            levels.dedup();
+            for w in levels.windows(2) {
+                prop_assert!(t.score(w[0]).unwrap() < t.score(w[1]).unwrap(), "{:?}", w);
+            }
+        }
     }
 }

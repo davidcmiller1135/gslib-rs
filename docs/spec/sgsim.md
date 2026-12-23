@@ -1,9 +1,9 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
-D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–2 of the
+D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–3 of the
 implementation plan are done (`simulation::GaussianSimulation`, with every
-caller on it). GSLIB facts are in F-045, read from
+caller on it, and `transform::ScoreTransform`). GSLIB facts are in F-045, read from
 `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
 ## Purpose
@@ -397,6 +397,36 @@ depend on each other.
      arithmetic; `nscore`'s D-016 parity unchanged.
    - ROADMAP §2: tie scores (D-092); weight ≤ 0; values outside the
      table.
+   - **Done.** `transform::ScoreTransform` (one row per reference value,
+     GSLIB's cumulative arithmetic, `ScorePolicies` with `gslib()`:
+     `TieScore`, `OnNonPositiveWeight`, `OutsideTable`), `Tail::Power` and
+     `Tail::Hyperbolic` on `BackTransform` with their validation, and
+     `transform::gslib_gcum` (the harness re-exports it). `NormalScoreTable`
+     now accepts repeated values (scores still strictly increasing), as
+     GSLIB's `backtr` does; `normal_scores` is unchanged. Notes:
+     - a value between two rows is interpolated linearly in score between
+       them in both tie modes, as GSLIB: the inverse of the back-transform
+       there;
+     - under `OutsideTable::NearestEnd` a value outside the range takes
+       the nearest end value's score, which is what GSLIB's clamp gives,
+       without its `vrgtr(nd)` defect;
+     - under GSLIB's tie rule a datum's round trip holds within rounding
+       (`powint` lands within an ulp or so of a row's score); under the
+       midpoint rule it is exact;
+     - `BackTransform::new` rejects a tail whose end score has probability
+       0 or 1 in `f64` (the linear tail was 0/0 there, the hyperbolic 0),
+       with a regression test;
+     - SG28's first half (no transform: the data are scores) is the
+       kernel's behaviour since step 1; a transform with no reference rows
+       is `Error::InvalidInput` here. The kernel takes the transform with
+       the local mean (step 5) and the CLI (step 8).
+   - Mutation checks: 13 mutations of the transform (the tie rule, the
+     weight policy, the row midpoint, the run's interval, interpolation
+     between rows, the outside policy, the power exponent, the hyperbolic
+     cap and its lower-tail ban, repeated scores in a table, `gcum`'s
+     saturation) each fail at least one test. GSLIB's clamp to the end
+     scores could never trigger after the nearest-end substitution, so it
+     was removed rather than tested.
 4. **Ordinary kriging** (D-087) and the realization report.
    - Tests: SG13; SG39's counts in the library.
    - Depends on 1.

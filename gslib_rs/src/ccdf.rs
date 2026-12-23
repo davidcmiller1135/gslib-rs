@@ -894,7 +894,7 @@ fn at(xs: &[f64], j: usize) -> f64 {
 /// GSLIB's `locate` on the whole array, 1-based: `j` with
 /// `xx(j) < x ≤ xx(j+1)`, 0 if `x ≤ xx(1)`, `n` if `x ≥ xx(n)` (F-039).
 /// For a decreasing array the comparison is mirrored, as in GSLIB.
-fn locate(xx: &[f64], x: f64) -> usize {
+pub(crate) fn locate(xx: &[f64], x: f64) -> usize {
     let n = xx.len();
     if at(xx, n) <= x {
         return n;
@@ -920,7 +920,7 @@ fn locate(xx: &[f64], x: f64) -> usize {
     clippy::manual_midpoint,
     reason = "reproduce GSLIB's unfused arithmetic bit for bit"
 )]
-fn powint(xlow: f64, xhigh: f64, ylow: f64, yhigh: f64, x: f64, pow: f64) -> f64 {
+pub(crate) fn powint(xlow: f64, xhigh: f64, ylow: f64, yhigh: f64, x: f64, pow: f64) -> f64 {
     if xhigh - xlow < EPSLON {
         (yhigh + ylow) / 2.0
     } else {

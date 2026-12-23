@@ -67,6 +67,19 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   errors by default; `GaussianPolicies::gslib()` selects GSLIB's
   behaviour for each. `random::open_uniforms` draws the uniforms it takes
   from a realization's stream.
+- `transform::ScoreTransform` (`docs/spec/sgsim.md` step 3, D-092): GSLIB
+  `sgsim`'s normal-score transform, one table row per reference value, so
+  a run of tied data keeps its spike through the back-transform. Tied data
+  are scored at the run's midpoint; `ScorePolicies::gslib()` selects
+  GSLIB's scores, drops rows with weight ≤ 0 and maps values outside the
+  table to the nearest end, which are errors by default.
+- `transform::Tail::{Power, Hyperbolic}`: GSLIB's tail options 2 and 4 for
+  `BackTransform`. `NormalScoreTable::from_pairs` now accepts repeated
+  values (a table with tied rows), as GSLIB's `backtr` does.
+  `BackTransform::new` now rejects a tail whose end score has probability
+  0 or 1 in `f64`, where the linear tail returned NaN.
+- `transform::gslib_gcum`: GSLIB's normal CDF approximation, reproduced
+  for the exact-stream mode.
 - **Removed:** `simulation::{sgsim, sisim, DataConditioning, Searches}`
   (D-095). Use `GaussianSimulation` and `IndicatorSimulation`, whose
   searches are `GaussianSearch` and `IndicatorSearch`.
