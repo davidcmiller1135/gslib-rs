@@ -619,6 +619,7 @@ mod tests {
         fn setup(
             policies: GaussianPolicies,
             min: usize,
+            kriging: GaussianKriging,
         ) -> (GaussianConfig, Vec<Sample>, GaussianSearch) {
             let model = CovarianceModel::try_from(
                 VariogramModel::new(
@@ -628,7 +629,7 @@ mod tests {
                 .unwrap(),
             )
             .unwrap();
-            let config = GaussianConfig::new(model, GaussianKriging::Simple, policies);
+            let config = GaussianConfig::new(model, kriging, policies);
             let data = (0..25)
                 .map(|i| {
                     let t = f64::from(i);
@@ -654,16 +655,22 @@ mod tests {
         }
 
         /// SG5, SG38: a planned realization on 70 × 70 nodes (two chunks) is
-        /// the sequential one, bit for bit, with 1, 2 and 8 threads; also
-        /// with GSLIB's unestimated nodes.
+        /// the sequential one, bit for bit, with 1, 2 and 8 threads, its
+        /// report too (SG39); also with GSLIB's unestimated nodes, and under
+        /// ordinary kriging.
         #[test]
         fn gaussian_realizations_are_identical_for_any_thread_count() {
             let legacy = GaussianPolicies {
                 too_few_data: OnTooFewData::Unestimated,
                 ..GaussianPolicies::default()
             };
-            for (policies, min) in [(GaussianPolicies::default(), 0), (legacy, 2)] {
-                let (config, data, search) = setup(policies, min);
+            let cases = [
+                (GaussianPolicies::default(), 0, GaussianKriging::Simple),
+                (legacy, 2, GaussianKriging::Simple),
+                (GaussianPolicies::default(), 0, GaussianKriging::Ordinary),
+            ];
+            for (policies, min, kriging) in cases {
+                let (config, data, search) = setup(policies, min, kriging);
                 let g = grid(70);
                 let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
                 let seed = Seed(20_261_223);
@@ -682,9 +689,18 @@ mod tests {
                     assert_eq!(
                         bits(&parallel),
                         bits(&sequential),
-                        "{threads} threads, ndmin {min}"
+                        "{threads} threads, ndmin {min}, {kriging:?}"
                     );
+                    assert_eq!(parallel.report, sequential.report, "{threads} threads");
                 }
+                // Early nodes have fewer than 4 neighbours: the count is not
+                // vacuous.
+                let counted = sequential.report.ordinary_as_simple;
+                assert_eq!(
+                    counted > 0,
+                    kriging == GaussianKriging::Ordinary,
+                    "{counted}"
+                );
             }
         }
 
@@ -692,7 +708,8 @@ mod tests {
         /// alone.
         #[test]
         fn gaussian_realization_k_alone_equals_the_batch() {
-            let (config, data, search) = setup(GaussianPolicies::default(), 0);
+            let (config, data, search) =
+                setup(GaussianPolicies::default(), 0, GaussianKriging::Simple);
             let g = grid(24);
             let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
             let seed = Seed(7);

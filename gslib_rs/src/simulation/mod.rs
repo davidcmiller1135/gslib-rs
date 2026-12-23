@@ -14,9 +14,9 @@ mod sis;
 mod table;
 
 pub use gaussian::{
-    GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPath, GaussianPlan,
-    GaussianPolicies, GaussianRealization, GaussianSearch, GaussianSimulation, GaussianSingular,
-    OnTwoDataAtNode,
+    GSLIB_ORDINARY_MIN_NEIGHBOURS, GaussianConditioning, GaussianConfig, GaussianKriging,
+    GaussianPath, GaussianPlan, GaussianPolicies, GaussianRealization, GaussianReport,
+    GaussianSearch, GaussianSimulation, GaussianSingular, OnTwoDataAtNode,
 };
 pub use grid::{Axis, Grid};
 pub use indicator::{
