@@ -4019,10 +4019,9 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
 - Rationale: the owner's choice. SK around the normal-score mean, which the
   transform fixes at 0, is the principled estimate where too few
   neighbours exist to estimate a local mean, and this is GSLIB's
-  algorithm, which every published `sgsim` OK result uses (`AGENTS.md`
-  precedence 3). It departs from *Legacy behaviour*'s "silent coercions
-  are off by default"; documenting and counting it keeps it from being
-  silent.
+  algorithm (`AGENTS.md` precedence 3). It departs from *Legacy
+  behaviour*'s "silent coercions are off by default"; documenting and
+  counting it keeps it from being silent.
 - Consequences: no policy enum for this rule; statistical OK fixtures
   compare like with like. External drift and collocated cokriging are
   decided with their types.
@@ -4299,3 +4298,52 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
   `zmax`, `sstrat`, `ndmin`, `noct`, the data's secondary column). A recipe
   change regenerates every fixture, whose outputs must stay byte-identical
   (R3).
+
+## D-095: sgsim's library API and CLI; the old functions go
+- Status: decided
+- Topic: sgsim.md
+- Question: The new kernel mirrors `IndicatorSimulation` (D-064, D-077);
+  the CLI keeps today's flags (D-077's precedent). What happens to the old
+  public `simulation::sgsim`, the one-threshold `simulation::sisim` (unused
+  since the `sisim` CLI moved to the indicator kernel), `DataConditioning`,
+  `Searches` and the fused `sequential()` loop? Nothing has been released.
+- Options: remove them; deprecate them for a while; keep them as thin
+  wrappers over the new kernels.
+- Decision (owner, 2026-12-23): **remove them** once the new kernel lands.
+  Their callers (CLI, `harness/tests/sgsim_stats.rs`, the
+  `kriging_bench` example, `parallel.rs`'s tests) move to the new API, and
+  the CHANGELOG notes the removal. A fused loop of the new kernel stays in
+  the tests as the plan/pass reference (as D-069).
+- The shape, settled by D-064 and D-077 (names indicative, fixed in the
+  steps that build them):
+  - **Library:** one configuration built only valid, the variants as
+    types: kriging `Simple`, `Ordinary`, `LocalMean { means, units }`,
+    `ExternalDrift { drift, data_drift }`, `Collocated { grids,
+    correlation, varred }`; the transform, `None` or a normal-score
+    transform (D-092: table, weights or reference, tails, limits); the
+    searches (as `IndicatorSearch`: strategy, node search, extent,
+    multiple grid), and the legacy policies of D-085 to D-092, with one
+    constructor selecting all of GSLIB's. `GaussianSimulation::{new,
+    path, plan_at, realization, realization_with}` and
+    `parallel::gaussian_realization`. A realization is its values in node
+    order (`Vec<Option<f64>>`, `None` only under a legacy policy) and a
+    report holding D-087's and D-090's counts. The exact mode is a
+    sequential runner over realizations (D-093).
+  - **Settled by the source, not asked:** a power structure is
+    `Error::InvalidInput`, as GSLIB stops (l. 245–249); a sill other than
+    1 is allowed, as GSLIB, and the CLI warns, as today.
+  - **CLI:** `sgsim` keeps every flag it has; it adds the kriging type, the
+    local-mean, drift and secondary grids with their columns and units,
+    `--correlation`, `--varred`, a weight column, a reference distribution,
+    `--lower-tail` and `--upper-tail` (as `sisim`'s), `--no-transform`,
+    `--multiple-grid`, writing the table, `--unest`, `--gslib-compat` and
+    `--exact-stream` (which implies `--gslib-compat`). It writes `sim_i`,
+    with `--unest` at an unestimated node, and prints each realization's
+    counts. Without `--zmin`/`--zmax` it clamps to the table's ends, as
+    today (gslib-rs's own option: GSLIB always takes both).
+- Rationale: nothing released, so the removal breaks nobody outside the
+  repository; two Gaussian kernels would double the tests and invite drift
+  (`AGENTS.md`, *No ceremony*). Existing CLI invocations keep working.
+- Consequences: the user's earlier question on the old `simulation::sisim`
+  is answered here; `sequential.rs` disappears with the last step that
+  needs it.

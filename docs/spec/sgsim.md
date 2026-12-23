@@ -1,8 +1,9 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
-Status: **in progress** (grill session 2026-12-10, decisions from D-083,
-finding F-045). GSLIB facts are in F-045, read from
-`vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
+Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
+D-083 to D-095, finding F-045); implementation not started. GSLIB facts
+are in F-045, read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and
+`SGSIM.INC`.
 
 ## Purpose
 
@@ -94,6 +95,33 @@ Also in scope: the exact-stream mode (D-093).
 - **Evidence** (D-094): exact no-neighbour cases bit for bit, exact
   conditional cases within the tolerance, statistical cases for every
   feature in the default mode, with mutation checks.
+- **API and CLI** (D-095): a configured `GaussianSimulation` mirroring
+  `IndicatorSimulation`; the CLI keeps its flags and adds the new options;
+  the old `simulation::{sgsim, sisim, DataConditioning, Searches}` and
+  `sequential()` are removed.
+
+### Where the owner departed from AGENTS.md's defaults
+
+D-087 (OK below 4 neighbours) and D-090 (external drift in sparse or flat
+neighbourhoods) keep GSLIB's fallbacks **on by default**, against
+*Legacy behaviour*'s "silent coercions are off by default". The owner
+chose this; the fallbacks are made visible instead, documented in the
+types and the CLI help and counted in every realization's report.
+
+### Consistency notes
+
+- **Two data at one node** under `sstrat = 0` are an error here (D-085),
+  while `sisim` keeps the closer silently (D-070). The cases differ: in
+  `sgsim` both data stay in the data search and the node's output would
+  be one of two values, while in `sisim` the kept datum replaces both.
+- **Unestimated nodes under the legacy too-few-data policy** (D-086) do
+  not force the fused loop, unlike `sisim`'s empty pdf (D-069): whether a
+  node is skipped depends only on the data search, never on values, so
+  the plan can tell.
+- **No data file** (settled by the `sisim` precedent, ROADMAP §2 "Missing
+  data file"): a file named by `--data` must exist; leaving `--data` out
+  simulates unconditionally. Unconditional runs with the transform need a
+  reference distribution, as GSLIB stops without one (F-045).
 
 ## Requirements
 
@@ -116,9 +144,11 @@ implementation plan.
   number drawn is `N + simulated nodes`, and replacing the uniform of
   simulated node j changes only that node and nodes after it in the path.
 - **SG4 (deviates).** With nothing found and SK, a node's value is
-  `standard_normal_quantile(u)` for its uniform `u`, bit for bit. A uniform
-  of exactly 0 or 1 from a caller is `Error::InvalidInput` naming the node.
-  Test: unconditional, radius below the node spacing.
+  `standard_normal_quantile(u)` for its uniform `u`, bit for bit. In the
+  default mode a uniform of exactly 0 or 1 from a caller is
+  `Error::InvalidInput` naming the node (the exact mode's `gslib_gauinv`
+  takes the closed interval, as GSLIB). Test: unconditional, radius below
+  the node spacing.
 - **SG5 (seeds).** The same (seed, k) gives the same realization for any
   thread count (P1); different k give different streams (D-037). Test: as
   `indicator_realizations_are_identical_for_any_thread_count`.
@@ -241,7 +271,9 @@ implementation plan.
   is `Error::InvalidInput`. Tests: each option against the formulas of
   `BACKTR.FOR` at 3 scores; the clamp under the hyperbolic tail.
 - **SG28 (no transform).** Without the transform, the data are used as
-  normal scores and the output is the simulated scores.
+  normal scores and the output is the simulated scores. An unconditional
+  run with the transform and no reference distribution is
+  `Error::InvalidInput`.
 - **SG29 (spike).** In a realization of data with a run of tied values,
   the proportion of nodes equal to the tied value is within 5 standard
   errors of the run's weight. Test: statistical, 30% of the data tied.
@@ -280,3 +312,117 @@ implementation plan.
   their nodes. Mutation check: dropping the drift row always, ignoring the
   local mean, ignoring the secondary, and a wrong OK variance are each
   caught.
+
+### API and CLI (D-095)
+
+- **SG37 (configuration).** The configuration is built only valid: a
+  power structure, an inconsistent grid (local mean, drift or secondary
+  without one value per node), an invalid tail or limit, or a policy that
+  does not apply is `Error::InvalidInput` at construction. Tests: one per
+  rule.
+- **SG38 (plan/pass).** `realization` equals the test-only fused loop bit
+  for bit, and `parallel::gaussian_realization` equals `realization` for
+  1, 2 and 8 threads. Tests: as `sisim`'s SI3 and P1.
+- **SG39 (report).** Each realization reports D-087's and D-090's counts,
+  and the CLI prints them. Test: SG13's and SG18's cases through the CLI.
+- **SG40 (CLI).** Every existing `sgsim` invocation still runs, with the
+  same output columns; each new flag reaches the library (end-to-end tests
+  bit for bit against the library, as `cli/tests/sisim.rs`);
+  `--exact-stream` selects every legacy policy; contradictory flags are a
+  usage error.
+- **SG41 (removal).** The old functions are gone and no caller is left.
+
+## Implementation plan
+
+Each step is one reviewable PR that passes every check in `AGENTS.md`.
+Each lists its requirements, the tests that prove them (with their oracle
+or invariant), and the ROADMAP §2 rows it adds. Steps 1, 3 and 11 do not
+depend on each other.
+
+1. **Kernel: SK on plan/pass with the table.** `GaussianSimulation` with
+   `Simple` kriging (D-095's shape): the stream of D-084
+   (`gslib_path_with`, `Open01`, `standard_normal_quantile`), data at nodes
+   (D-085), the failures and their legacy policies (D-086), node and
+   target covariances from `CovarianceTable::covering` (D-075),
+   `parallel::gaussian_realization`, and the fused loop as a test
+   reference. The old `simulation::sgsim` stays until step 2.
+   - Tests: SG2–SG12 as unit tests; SG5 and SG38 (bit for bit against the
+     fused loop; 1, 2 and 8 threads); the table against direct
+     evaluation within `4ε·C(0)` (as D-075).
+   - ROADMAP §2: "Two data on one node (`sgsim`, `sstrat = 0`)";
+     `sgsim` rows for singular systems, negative variances and too few
+     data.
+2. **Move the callers; remove the old API** (D-095). The `sgsim` CLI (its
+   existing flags), `harness/tests/sgsim_stats.rs`, the `kriging_bench`
+   example and `parallel.rs`'s tests move to `GaussianSimulation`;
+   `simulation::{sgsim, sisim, DataConditioning, Searches}` and
+   `sequential.rs` are deleted. CHANGELOG: realizations change for a given
+   seed (D-084, D-085), and the removed functions.
+   - Tests: `stats_unconditional` and `stats_conditional` still pass
+     unchanged (SG36); every existing CLI test still passes (SG40); SG41
+     by compilation.
+   - Depends on 1.
+3. **Transform** (D-092), pure, in `transform`: a table allowing repeated
+   values, midpoint scores for ties and GSLIB's as legacy, weights and a
+   reference distribution, the out-of-table rule, power and hyperbolic
+   tails, the `[zmin, zmax]` clamp, and GSLIB's `gcum` moved from the
+   harness into the library (D-093). `normal_scores` is unchanged.
+   - Tests: SG24–SG28, the tail formulas against `BACKTR.FOR`'s
+     arithmetic; `nscore`'s D-016 parity unchanged.
+   - ROADMAP §2: tie scores (D-092); weight ≤ 0; values outside the
+     table.
+4. **Ordinary kriging** (D-087) and the realization report.
+   - Tests: SG13; SG39's counts in the library.
+   - Depends on 1.
+5. **Locally varying mean** (D-088), both units.
+   - Tests: SG14–SG16.
+   - ROADMAP §2: data outside the grid for the local mean (legacy clamp).
+   - Depends on 1 and 3.
+6. **External drift** (D-089, D-090).
+   - Tests: SG17–SG19.
+   - ROADMAP §2: external drift's variance.
+   - Depends on 4 (the OK system and the report).
+7. **Collocated cokriging** (D-091), with the secondary's rank transform
+   and the grids per realization.
+   - Tests: SG20–SG23.
+   - ROADMAP §2: cokriging with nothing found; the number of secondary
+     grids; the partial-grid defect.
+   - Depends on 1 and 3.
+8. **CLI: every new option** (D-095): kriging types, grids, transform
+   options, tails, `--multiple-grid`, writing the table, `--unest`,
+   `--gslib-compat`, the counts printed.
+   - Tests: SG39 and SG40, end to end bit for bit against the library (as
+     `cli/tests/sisim.rs`); a mutation check of the flag wiring.
+   - Depends on 2–7.
+9. **Recipe and statistical fixtures** (D-094 C). The oracle recipe's
+   `sgsim` case gains D-094's parameters; every fixture is regenerated
+   and its outputs must stay byte-identical (R3); then the new
+   statistical cases and their harness tests, with the legacy policies
+   where the defaults depart (D-089, D-091, D-092) and the default's
+   invariant tests.
+   - Tests: SG29, SG36; mutation checks with counts in a finding.
+   - Depends on 3–7 (the harness calls the library).
+10. **Exact mode, part 1: the stream** (D-093). ACORN as one stream across
+    realizations, a sequential runner, `gslib_gauinv` and `gcum`, every
+    legacy policy. The (A) fixtures of D-094.
+    - Tests: SG30, SG34; the RN7 fixtures through the kernel, bit for
+      bit.
+    - Depends on 3, 9.
+11. **`sortem` port** (D-093).
+    - Tests: SG31's property tests and hand-traced cases with equal keys.
+12. **Exact mode, part 2: GSLIB's orders.** The spiral and data-search
+    orders by the port, `TableExtent::Gslib`, the transform's and the
+    secondary's tie orders; the (B) fixtures; the solver tolerance measured
+    and justified in a finding, and recorded with the fixtures.
+    - Tests: SG32, SG33, SG35.
+    - ROADMAP §2: "Node-search order (`sgsim`)" gains its legacy policy.
+    - Depends on 10, 11.
+13. **`--exact-stream` and the docs.** The CLI flag; README; CHANGELOG;
+    ROADMAP §1's `sgsim` row; this spec's status set to implemented;
+    `rng.md` step 5 marked done.
+    - Tests: SG40's `--exact-stream` case end to end.
+    - Depends on 8, 12.
+
+Nothing is blocked on `TODO(parity-verify)`: every GSLIB fact used here is
+read from the source (F-045). The one open number, step 12's solver
+tolerance, waits on evidence, not on a decision.
