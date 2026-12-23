@@ -59,7 +59,9 @@ use crate::error::{Error, Result};
 use crate::geometry::Point3;
 use crate::random::{Seed, Stream};
 use crate::sample::Sample;
-use crate::simulation::{IndicatorRealization, IndicatorSimulation};
+use crate::simulation::{
+    GaussianRealization, GaussianSimulation, IndicatorRealization, IndicatorSimulation,
+};
 use crate::variogram::{Lag, LagScheme, LagSums, PairPlan};
 
 /// Apply `f` to every item in parallel and return the results in item
@@ -122,6 +124,28 @@ where
         let stream = u64::try_from(k)
             .map_err(|_| Error::invalid("realization", format!("index {k} exceeds u64")))?;
         simulate(k, &mut seed.realization(stream))
+    })
+}
+
+/// One realization of Gaussian simulation, its path positions planned in
+/// parallel, chunk by chunk (D-069, `docs/spec/sgsim.md` step 1).
+///
+/// Bit for bit [`GaussianSimulation::realization`] for any thread count
+/// (SG38): each position's plan is computed by the same arithmetic,
+/// collected in position order, and the chunks are fixed by the algorithm.
+///
+/// # Errors
+/// As [`GaussianSimulation::realization`]: the first error in path order.
+pub fn gaussian_realization(
+    simulation: &GaussianSimulation<'_>,
+    uniform: &mut impl FnMut() -> f64,
+) -> Result<GaussianRealization> {
+    simulation.realization_with(uniform, |path, positions| {
+        // `collect` into a `Vec` keeps position order.
+        positions
+            .into_par_iter()
+            .map(|p| simulation.plan_at(path, p))
+            .collect()
     })
 }
 
@@ -576,6 +600,123 @@ mod tests {
             .unwrap();
             let mut stream = seed.realization(2);
             let alone = sim.realization(&mut || stream.random::<f64>()).unwrap();
+            assert_eq!(batch[2], alone);
+            assert!(batch[1] != alone, "different streams");
+        }
+    }
+
+    // --- Gaussian simulation (sgsim spec step 1, SG5, SG38) ---------------
+
+    mod gaussian {
+        use super::*;
+        use crate::search::{DataSearch, OnTooFewData, SearchEllipsoid, TableExtent};
+        use crate::simulation::{
+            Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies,
+            GaussianSearch, Grid,
+        };
+        use rand::RngExt;
+        use rand::distr::Open01;
+
+        fn grid(side: usize) -> Grid {
+            let axis = Axis {
+                count: side,
+                first_center: 0.5,
+                spacing: 1.0,
+            };
+            let one = Axis {
+                count: 1,
+                first_center: 0.5,
+                spacing: 1.0,
+            };
+            Grid::new(axis, axis, one).unwrap()
+        }
+
+        fn setup(
+            policies: GaussianPolicies,
+            min: usize,
+        ) -> (GaussianConfig, Vec<Sample>, GaussianSearch) {
+            let model = CovarianceModel::try_from(
+                VariogramModel::new(
+                    0.1,
+                    vec![Structure::isotropic(Kind::Spherical, 0.9, 6.0).unwrap()],
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            let config = GaussianConfig::new(model, GaussianKriging::Simple, policies);
+            let data = (0..25)
+                .map(|i| {
+                    let t = f64::from(i);
+                    let at = Point3::new(
+                        (t * 7.31).rem_euclid(70.0),
+                        (t * 3.17).rem_euclid(70.0),
+                        0.5,
+                    );
+                    Sample::new(at, (t * 0.37).sin()).unwrap()
+                })
+                .collect();
+            let search = GaussianSearch {
+                conditioning: GaussianConditioning::Search(
+                    DataSearch::new(SearchEllipsoid::isotropic(10.0).unwrap(), min, 8).unwrap(),
+                ),
+                nodes: SearchEllipsoid::isotropic(6.0).unwrap(),
+                max_nodes: 12,
+                node_octants: None,
+                extent: TableExtent::Ellipsoid,
+                multiple_grid: Some(2),
+            };
+            (config, data, search)
+        }
+
+        /// SG5, SG38: a planned realization on 70 × 70 nodes (two chunks) is
+        /// the sequential one, bit for bit, with 1, 2 and 8 threads; also
+        /// with GSLIB's unestimated nodes.
+        #[test]
+        fn gaussian_realizations_are_identical_for_any_thread_count() {
+            let legacy = GaussianPolicies {
+                too_few_data: OnTooFewData::Unestimated,
+                ..GaussianPolicies::default()
+            };
+            for (policies, min) in [(GaussianPolicies::default(), 0), (legacy, 2)] {
+                let (config, data, search) = setup(policies, min);
+                let g = grid(70);
+                let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
+                let seed = Seed(20_261_223);
+                let mut stream = seed.realization(0);
+                let sequential = sim.realization(&mut || stream.sample(Open01)).unwrap();
+                let bits = |r: &GaussianRealization| -> Vec<Option<u64>> {
+                    r.values.iter().map(|v| v.map(f64::to_bits)).collect()
+                };
+                for threads in pools() {
+                    let mut fresh = seed.realization(0);
+                    let parallel = with_threads(threads, || {
+                        gaussian_realization(&sim, &mut || fresh.sample(Open01))
+                    })
+                    .unwrap()
+                    .unwrap();
+                    assert_eq!(
+                        bits(&parallel),
+                        bits(&sequential),
+                        "{threads} threads, ndmin {min}"
+                    );
+                }
+            }
+        }
+
+        /// SG5 (P5, RN2): realization k of a parallel batch is realization k
+        /// alone.
+        #[test]
+        fn gaussian_realization_k_alone_equals_the_batch() {
+            let (config, data, search) = setup(GaussianPolicies::default(), 0);
+            let g = grid(24);
+            let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
+            let seed = Seed(7);
+            let batch = realizations(seed, 4, |_, stream| {
+                gaussian_realization(&sim, &mut || stream.sample(Open01))
+            })
+            .unwrap();
+            let mut stream = seed.realization(2);
+            let alone = sim.realization(&mut || stream.sample(Open01)).unwrap();
             assert_eq!(batch[2], alone);
             assert!(batch[1] != alone, "different streams");
         }

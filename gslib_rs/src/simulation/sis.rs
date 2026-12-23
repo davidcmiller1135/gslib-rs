@@ -285,7 +285,8 @@ fn at_node(node: usize, location: Point3, threshold: Option<usize>) -> impl FnOn
     }
 }
 
-fn l1(a: Point3, b: Point3) -> f64 {
+/// The L1 distance GSLIB uses to hold data at nodes.
+pub(crate) fn l1(a: Point3, b: Point3) -> f64 {
     (a.x - b.x).abs() + (a.y - b.y).abs() + (a.z - b.z).abs()
 }
 

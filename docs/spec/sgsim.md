@@ -1,7 +1,8 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
-D-083 to D-095, finding F-045); implementation not started. GSLIB facts
+D-083 to D-095, finding F-045; D-096 clarifies D-086); step 1 of the
+implementation plan is done (`simulation::GaussianSimulation`). GSLIB facts
 are in F-045, read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and
 `SGSIM.INC`.
 
@@ -182,7 +183,9 @@ implementation plan.
   node is missing in the output, is not a neighbour of any later node, and
   draws no uniform (SG3).
 - **SG12 (nothing found).** Under SK, or a locally varying mean, a node
-  with no data and no nodes is drawn from N(`gmean`, 1).
+  with no data and no nodes is drawn from N(`gmean`, C(0)), SK with no
+  data: N(`gmean`, 1) at the unit sill `sgsim` expects (D-096; the
+  exact-stream mode always uses 1, as GSLIB).
 
 ### Ordinary kriging (D-087)
 
@@ -351,7 +354,18 @@ depend on each other.
      evaluation within `4ε·C(0)` (as D-075).
    - ROADMAP §2: "Two data on one node (`sgsim`, `sstrat = 0`)";
      `sgsim` rows for singular systems, negative variances and too few
-     data.
+     data; nothing found with a sill other than 1 (D-096).
+   - **Done.** `simulation::gaussian` (`GaussianSimulation`,
+     `GaussianConfig`, `GaussianPolicies` with `gslib()`, `GaussianSearch`)
+     and `parallel::gaussian_realization`. With the data search, nodes
+     left unestimated by the legacy too-few-data policy depend only on the
+     data's geometry, so they are found once in `GaussianSimulation::new`
+     and every plan knows them. Mutation checks: making a fixed node
+     informed, an unestimated node informed, testing one equation with
+     `ksol`, drawing a uniform at every position, drawing N(0, 1) with
+     nothing found, dropping the L1 test, keeping the first of two data,
+     not checking the variance, and flipping the deviate's sign each fail
+     at least one test.
 2. **Move the callers; remove the old API** (D-095). The `sgsim` CLI (its
    existing flags), `harness/tests/sgsim_stats.rs`, the `kriging_bench`
    example and `parallel.rs`'s tests move to `GaussianSimulation`;
@@ -404,7 +418,8 @@ depend on each other.
    - Depends on 3–7 (the harness calls the library).
 10. **Exact mode, part 1: the stream** (D-093). ACORN as one stream across
     realizations, a sequential runner, `gslib_gauinv` and `gcum`, every
-    legacy policy. The (A) fixtures of D-094.
+    legacy policy, and N(`gmean`, 1) with nothing found whatever the sill
+    (D-096). The (A) fixtures of D-094.
     - Tests: SG30, SG34; the RN7 fixtures through the kernel, bit for
       bit.
     - Depends on 3, 9.

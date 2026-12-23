@@ -5,6 +5,7 @@
 //! keeps hidden global state. Seed one (e.g. `rand_chacha::ChaCha8Rng`) for
 //! reproducible runs, and give each thread its own.
 
+mod gaussian;
 mod grid;
 mod indicator;
 mod sasim;
@@ -12,6 +13,11 @@ mod sequential;
 mod sis;
 mod table;
 
+pub use gaussian::{
+    GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPath, GaussianPlan,
+    GaussianPolicies, GaussianRealization, GaussianSearch, GaussianSimulation, GaussianSingular,
+    OnTwoDataAtNode,
+};
 pub use grid::{Axis, Grid};
 pub use indicator::{
     Calibration, CategoryMatch, GriddedSecondary, IndicatorConfig, IndicatorKriging,

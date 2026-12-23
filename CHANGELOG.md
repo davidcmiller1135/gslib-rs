@@ -41,3 +41,14 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   realization of a batch, its cause kept.
 - `io::parse_calibration` and `io::read_calibration` read `bicalib`'s
   calibration table as `sisim_gs` does.
+- `simulation::GaussianSimulation` (`docs/spec/sgsim.md` step 1): sequential
+  Gaussian simulation with simple kriging on the covariance table, planned
+  and passed as `IndicatorSimulation` is, bit for bit the same for any
+  thread count (`parallel::gaussian_realization`). It draws its path and
+  one `Open01` uniform per simulated node from a caller's source, and its
+  values are `Φ⁻¹(u)` deviates. With the data search, a datum within L1
+  `0.0001` of a node fixes that node (D-085). Singular systems, negative
+  variances beyond rounding, too few data and two data at one node are
+  errors by default; `GaussianPolicies::gslib()` selects GSLIB's
+  behaviour for each. `simulation::sgsim` is unchanged until step 2
+  replaces it.
