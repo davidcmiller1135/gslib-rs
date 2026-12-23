@@ -63,13 +63,15 @@ forward direction (D-078).
 - **`sgsim` spec** (`docs/spec/sgsim.md`, grill session 2026-12-10 to
   2026-12-23): decisions D-083 to D-096 and finding F-045 cover the whole
   of `SGSIM.FOR` on the covariance table and plan/pass, plus the
-  exact-stream mode, in 13 steps. Steps 1–2 are done: the kernel
+  exact-stream mode, in 13 steps. Steps 1–3 are done: the kernel
   `simulation::GaussianSimulation` (simple kriging) and
   `parallel::gaussian_realization`; the `sgsim` CLI, the harness and the
   `kriging_bench` example use it, and the old `simulation::{sgsim, sisim}`
-  and `sequential.rs` are gone.
+  and `sequential.rs` are gone; GSLIB's transform
+  (`transform::ScoreTransform`, power and hyperbolic tails, `gslib_gcum`)
+  is in place for steps 5 and 8.
 
-**Suggested next steps:** (A) the `sgsim` plan, step 3 (the transform;
+**Suggested next steps:** (A) the `sgsim` plan, step 4 (ordinary kriging;
 step 11 is independent of it); (B) the `ik3d` spec, reusing `ccdf` and
 `simulation::indicator`; (C) the `.par` adapter and the compatibility mode
 (D5); (D) a fixture with a wide dip tolerance, to confirm F-024.
