@@ -127,8 +127,9 @@ where
     })
 }
 
-/// One realization of Gaussian simulation, its path positions planned in
-/// parallel, chunk by chunk (D-069, `docs/spec/sgsim.md` step 1).
+/// Realization `realization` (from 0) of Gaussian simulation, its path
+/// positions planned in parallel, chunk by chunk (D-069,
+/// `docs/spec/sgsim.md` step 1).
 ///
 /// Bit for bit [`GaussianSimulation::realization`] for any thread count
 /// (SG38): each position's plan is computed by the same arithmetic,
@@ -138,9 +139,10 @@ where
 /// As [`GaussianSimulation::realization`]: the first error in path order.
 pub fn gaussian_realization(
     simulation: &GaussianSimulation<'_>,
+    realization: usize,
     uniform: &mut impl FnMut() -> f64,
 ) -> Result<GaussianRealization> {
-    simulation.realization_with(uniform, |path, positions| {
+    simulation.realization_with(realization, uniform, |path, positions| {
         // `collect` into a `Vec` keeps position order.
         positions
             .into_par_iter()
@@ -433,8 +435,10 @@ mod tests {
         let config =
             GaussianConfig::new(model, GaussianKriging::Simple, GaussianPolicies::default());
         let sim = GaussianSimulation::new(&config, &data, &grid, &searches).unwrap();
-        let simulate =
-            |_: usize, rng: &mut Stream| sim.realization(&mut open_uniforms(rng)).map(|r| r.values);
+        let simulate = |k: usize, rng: &mut Stream| {
+            sim.realization(k, &mut open_uniforms(rng))
+                .map(|r| r.values)
+        };
         let bits = |runs: &[Vec<Option<f64>>]| -> Vec<Vec<Option<u64>>> {
             runs.iter()
                 .map(|r| r.iter().map(|v| v.map(f64::to_bits)).collect())
@@ -596,7 +600,7 @@ mod tests {
         use super::*;
         use crate::search::{DataSearch, OnTooFewData, SearchEllipsoid, TableExtent};
         use crate::simulation::{
-            Axis, ExternalDrift, GaussianConditioning, GaussianConfig, GaussianKriging,
+            Axis, Collocated, ExternalDrift, GaussianConditioning, GaussianConfig, GaussianKriging,
             GaussianPolicies, GaussianSearch, Grid,
         };
         use rand::RngExt;
@@ -681,14 +685,14 @@ mod tests {
                 let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
                 let seed = Seed(20_261_223);
                 let mut stream = seed.realization(0);
-                let sequential = sim.realization(&mut || stream.sample(Open01)).unwrap();
+                let sequential = sim.realization(0, &mut || stream.sample(Open01)).unwrap();
                 let bits = |r: &GaussianRealization| -> Vec<Option<u64>> {
                     r.values.iter().map(|v| v.map(f64::to_bits)).collect()
                 };
                 for threads in pools() {
                     let mut fresh = seed.realization(0);
                     let parallel = with_threads(threads, || {
-                        gaussian_realization(&sim, &mut || fresh.sample(Open01))
+                        gaussian_realization(&sim, 0, &mut || fresh.sample(Open01))
                     })
                     .unwrap()
                     .unwrap();
@@ -725,14 +729,54 @@ mod tests {
             let g = grid(24);
             let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
             let seed = Seed(7);
-            let batch = realizations(seed, 4, |_, stream| {
-                gaussian_realization(&sim, &mut || stream.sample(Open01))
+            let batch = realizations(seed, 4, |k, stream| {
+                gaussian_realization(&sim, k, &mut || stream.sample(Open01))
             })
             .unwrap();
             let mut stream = seed.realization(2);
-            let alone = sim.realization(&mut || stream.sample(Open01)).unwrap();
+            let alone = sim.realization(2, &mut || stream.sample(Open01)).unwrap();
             assert_eq!(batch[2], alone);
             assert!(batch[1] != alone, "different streams");
+        }
+
+        /// SG23: with one secondary grid per realization, realization k of a
+        /// batch takes grid k whatever the thread count: each equals the
+        /// sequential realization k, for 1, 2 and 8 threads.
+        #[test]
+        fn gaussian_secondary_grids_follow_the_realization() {
+            let g = grid(24);
+            let grids: Vec<Vec<Option<f64>>> = (0..4_u32)
+                .map(|k| {
+                    (0..576_u32)
+                        .map(|i| Some(f64::from(k).mul_add(1.7, f64::from(i) * 0.11).sin()))
+                        .collect()
+                })
+                .collect();
+            let kriging = GaussianKriging::Collocated(Collocated::new(&grids, 0.7, 1.0).unwrap());
+            let (config, data, search) = setup(GaussianPolicies::default(), 0, kriging);
+            let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
+            let seed = Seed(11);
+            let sequential: Vec<GaussianRealization> = (0..4_u64)
+                .map(|k| {
+                    let mut stream = seed.realization(k);
+                    sim.realization(usize::try_from(k).unwrap(), &mut || stream.sample(Open01))
+                        .unwrap()
+                })
+                .collect();
+            for threads in pools() {
+                let batch = with_threads(threads, || {
+                    realizations(seed, 4, |k, stream| {
+                        gaussian_realization(&sim, k, &mut || stream.sample(Open01))
+                    })
+                })
+                .unwrap()
+                .unwrap();
+                assert_eq!(batch, sequential, "{threads} threads");
+            }
+            // Realization 1 on grid 0 differs: the grid is the realization's.
+            let mut stream = seed.realization(1);
+            let other = sim.realization(0, &mut || stream.sample(Open01)).unwrap();
+            assert_ne!(other, sequential[1]);
         }
     }
 }

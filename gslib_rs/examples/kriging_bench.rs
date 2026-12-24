@@ -205,7 +205,7 @@ fn w4(g2: &Grid) -> Res<()> {
         (0..5_u64)
             .map(|k| {
                 let mut stream = Seed(7).realization(k);
-                Ok(simulation.realization(&mut open_uniforms(&mut stream))?)
+                Ok(simulation.realization(usize::try_from(k)?, &mut open_uniforms(&mut stream))?)
             })
             .collect::<Res<Vec<_>>>()
     })?;

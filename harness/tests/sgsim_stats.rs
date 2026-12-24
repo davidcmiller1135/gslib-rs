@@ -94,7 +94,7 @@ mod sgsim_stats {
             .map(|k| {
                 let mut stream = Seed(u64::from(p.seed)).realization(k);
                 simulation
-                    .realization(&mut open_uniforms(&mut stream))
+                    .realization(usize::try_from(k).unwrap(), &mut open_uniforms(&mut stream))
                     .unwrap()
                     .values
                     .into_iter()

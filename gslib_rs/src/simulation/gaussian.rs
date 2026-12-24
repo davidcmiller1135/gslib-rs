@@ -35,6 +35,9 @@
 //! residuals from each cell's mean are kriged. External drift
 //! ([`GaussianKriging::ExternalDrift`], D-089, D-090) adds GSLIB's drift
 //! row, dropped where the neighbours' drift is flat, which is counted too.
+//! Collocated cokriging ([`GaussianKriging::Collocated`], D-091) adds the
+//! node's secondary value, ranked into normal scores, under the Markov
+//! model; realization k takes grid k when there is one per realization.
 //!
 //! With a transform ([`GaussianConfig::with_transform`], D-092) the data
 //! and a local mean in the data's units are scored by it, the kernel works
@@ -63,6 +66,7 @@
 //! the path, then one per simulated node in path order.
 
 use std::borrow::Cow;
+use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
@@ -73,6 +77,7 @@ use crate::geometry::Point3;
 use crate::kriging::{VarianceReport, checked_variance};
 use crate::linalg::{Rank, gslib_ksol_singular, solve_general, solve_spd, symmetric_matrix};
 use crate::model::CovarianceModel;
+use crate::num::to_f64;
 use crate::random::gslib_path_with;
 use crate::sample::Sample;
 use crate::search::{
@@ -157,6 +162,17 @@ pub enum GaussianKriging {
     /// realization counts these nodes ([`GaussianReport::without_drift`]).
     /// D-087's simple kriging below 4 neighbours does not apply, as GSLIB.
     ExternalDrift(ExternalDrift),
+    /// Collocated cokriging with a secondary variable (GSLIB `ktype = 4`):
+    /// SK with the neighbours plus the node's secondary score `s(x₀)` under
+    /// the Markov model, cross-covariance `ρ·C(h)`, secondary variance 1,
+    /// right-hand side `ρ` (`SGSIM.FOR` l. 1458–1472); the mean adds the
+    /// secondary's weight times `s(x₀)` and the variance subtracts it times
+    /// `ρ` (l. 1530–1534).
+    ///
+    /// With no neighbours the node is drawn from the one-equation system,
+    /// N(ρ·s(x₀), C(0) − ρ²) (D-091); GSLIB ignores the secondary there
+    /// ([`CollocatedNothingFound::GslibIgnoresSecondary`]).
+    Collocated(Collocated),
 }
 
 /// Under [`GaussianKriging::ExternalDrift`], neighbours whose drift values
@@ -235,6 +251,159 @@ pub enum DriftVariance {
     /// GSLIB's: `C(0) − Σ wᵢ Cᵢ₀`, no multiplier subtracted, with the drift
     /// row or without (`SGSIM.FOR` l. 1518–1526).
     GslibOmitsMultipliers,
+}
+
+/// A collocated secondary variable (GSLIB `ktype = 4`, D-091): one or more
+/// grids, each turned into normal scores by rank, and the correlation `ρ`.
+///
+/// Each grid's scores are `Φ⁻¹` of the midpoint of its rank's interval with
+/// equal weights, `Φ⁻¹((r − ½)/N)` at rank `r`, times `varred` (GSLIB's
+/// variance reduction factor, `SGSIM.FOR` l. 609–627); a run of tied values
+/// shares the midpoint of its combined interval (D-092; GSLIB gives them
+/// distinct scores in `sortem`'s order). One grid serves every
+/// realization; with several, realization k takes grid k
+/// ([`Collocated::grid_for`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Collocated {
+    /// Each grid's normal scores, times `varred`.
+    scores: Vec<Vec<f64>>,
+    correlation: f64,
+}
+
+impl Collocated {
+    /// The secondary grids (each one value per node, x fastest), the
+    /// correlation `ρ` and `varred`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if there is no grid, a value is missing or not
+    /// finite (naming the grid and node; D-060), `ρ` is not in `[−1, 1]`, or
+    /// `varred` is not finite and positive (GSLIB checks neither).
+    pub fn new(grids: &[Vec<Option<f64>>], correlation: f64, varred: f64) -> Result<Self> {
+        if grids.is_empty() {
+            return Err(Error::invalid("secondary grids", "none given"));
+        }
+        if !(-1.0..=1.0).contains(&correlation) {
+            return Err(Error::invalid(
+                "correlation",
+                format!("{correlation} is not in [-1, 1]"),
+            ));
+        }
+        if !(varred.is_finite() && varred > 0.0) {
+            return Err(Error::invalid(
+                "variance reduction factor",
+                format!("{varred} is not finite and positive"),
+            ));
+        }
+        let scores = grids
+            .iter()
+            .enumerate()
+            .map(|(g, grid)| {
+                let values = grid
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| match v {
+                        Some(x) if x.is_finite() => Ok(*x),
+                        Some(x) => Err(Error::invalid(
+                            "secondary grid",
+                            format!("grid {}, node {} has the value {x}", g + 1, i + 1),
+                        )),
+                        None => Err(Error::invalid(
+                            "secondary grid",
+                            format!("grid {}, node {} has no value", g + 1, i + 1),
+                        )),
+                    })
+                    .collect::<Result<Vec<f64>>>()?;
+                rank_scores(&values, varred)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            scores,
+            correlation,
+        })
+    }
+
+    /// The correlation `ρ`.
+    #[must_use]
+    pub const fn correlation(&self) -> f64 {
+        self.correlation
+    }
+
+    /// Grid `grid`'s normal scores (times `varred`), if there is one.
+    #[must_use]
+    pub fn scores(&self, grid: usize) -> Option<&[f64]> {
+        self.scores.get(grid).map(Vec::as_slice)
+    }
+
+    /// The grid realization `realization` (from 0) takes: the only one, or
+    /// grid `realization`. A caller running `n` realizations can check them
+    /// all at once with `n − 1`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if there are several grids but fewer than
+    /// `realization + 1`, unless `policy` is [`OnTooFewGrids::ReuseLast`]
+    /// (D-091).
+    pub fn grid_for(&self, realization: usize, policy: OnTooFewGrids) -> Result<usize> {
+        let count = self.scores.len();
+        match (count, policy) {
+            (1, _) => Ok(0),
+            (_, _) if realization < count => Ok(realization),
+            (_, OnTooFewGrids::ReuseLast) => Ok(count.saturating_sub(1)),
+            (_, OnTooFewGrids::Error) => Err(Error::invalid(
+                "secondary grids",
+                format!(
+                    "realization {} has no grid: {count} grids serve one realization each \
+                     (one grid would serve every realization)",
+                    realization + 1
+                ),
+            )),
+        }
+    }
+}
+
+/// Normal scores by rank with equal weights, times `varred` (D-091,
+/// D-092): `Φ⁻¹` of the midpoint of each value's interval, a run of tied
+/// values sharing the midpoint of its combined interval.
+fn rank_scores(values: &[f64], varred: f64) -> Result<Vec<f64>> {
+    let n = to_f64(values.len());
+    let mut sorted: Vec<(f64, usize)> = values.iter().copied().zip(0..).collect();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut scores = vec![0.0; values.len()];
+    let mut below = 0;
+    // Equal values, −0 and +0 included, form one run.
+    for run in sorted.chunk_by(|a, b| a.0.partial_cmp(&b.0).is_some_and(Ordering::is_eq)) {
+        let p = (to_f64(below) + to_f64(run.len()) / 2.0) / n;
+        let score = standard_normal_quantile(p)? * varred;
+        for &(_, i) in run {
+            if let Some(slot) = scores.get_mut(i) {
+                *slot = score;
+            }
+        }
+        below += run.len();
+    }
+    Ok(scores)
+}
+
+/// Fewer secondary grids than realizations, but more than one (D-091).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnTooFewGrids {
+    /// [`Error::InvalidInput`] naming the first realization without a grid.
+    #[default]
+    Error,
+    /// GSLIB's: the last grid serves every later realization (`SGSIM.FOR`
+    /// l. 782–811 reads no more and keeps the last).
+    ReuseLast,
+}
+
+/// A node with no neighbours under collocated cokriging (D-091).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CollocatedNothingFound {
+    /// The one-equation collocated system: N(ρ·s(x₀), C(0) − ρ²).
+    #[default]
+    Secondary,
+    /// GSLIB's: simple kriging with no data, the secondary ignored
+    /// (`SGSIM.FOR` l. 939–943): N(0, C(0)), GSLIB's N(0, 1) at the unit
+    /// sill (D-096).
+    GslibIgnoresSecondary,
 }
 
 /// The units of a local-mean grid (D-088).
@@ -382,6 +551,11 @@ pub struct GaussianPolicies {
     pub outside_grid: OutsideGrid,
     /// External drift's variance (D-089).
     pub drift_variance: DriftVariance,
+    /// Fewer collocated secondary grids than realizations, but more than
+    /// one (D-091).
+    pub too_few_grids: OnTooFewGrids,
+    /// A node with no neighbours under collocated cokriging (D-091).
+    pub collocated_nothing_found: CollocatedNothingFound,
 }
 
 impl GaussianPolicies {
@@ -395,6 +569,8 @@ impl GaussianPolicies {
             too_few_data: OnTooFewData::Unestimated,
             outside_grid: OutsideGrid::ClampToEdge,
             drift_variance: DriftVariance::GslibOmitsMultipliers,
+            too_few_grids: OnTooFewGrids::ReuseLast,
+            collocated_nothing_found: CollocatedNothingFound::GslibIgnoresSecondary,
         }
     }
 }
@@ -514,6 +690,8 @@ struct NodePlan {
     ordinary_as_simple: bool,
     /// Under external drift, solved without the drift row (D-090).
     without_drift: bool,
+    /// Under collocated cokriging, the secondary's weight; 0 otherwise.
+    secondary: f64,
 }
 
 /// One realization: a value per node, x fastest.
@@ -586,6 +764,16 @@ pub struct GaussianSimulation<'a> {
     skipped: Vec<bool>,
 }
 
+/// The rows bordering a node's covariance matrix.
+struct Rows<'d> {
+    /// OK's unbias row (D-087; under external drift too).
+    unbiased: bool,
+    /// The external-drift row, with the neighbours' drift (D-090).
+    drift: Option<&'d [f64]>,
+    /// The collocated secondary, with `ρ` (D-091).
+    collocated: Option<f64>,
+}
+
 /// A gridded variable at the nodes and the searched data: a local mean in
 /// normal scores (D-088) or an external drift (D-090).
 #[derive(Debug)]
@@ -617,8 +805,9 @@ impl<'a> GaussianSimulation<'a> {
     /// datum outside the grid with a local mean under
     /// [`OutsideGrid::Error`] (D-088); two data at one node under
     /// [`OnTwoDataAtNode::Error`], or data breaking the two-part search's
-    /// policies; [`Error::LengthMismatch`] for a local mean or a drift
-    /// without one value per node, or a data drift without one per datum;
+    /// policies; [`Error::LengthMismatch`] for a local mean, a drift or a
+    /// secondary grid without one value per node, or a data drift without
+    /// one per datum;
     /// a searched datum outside the grid taking its cell's drift under
     /// [`OutsideGrid::Error`]; the node search's and the table's errors.
     pub fn new(
@@ -642,7 +831,8 @@ impl<'a> GaussianSimulation<'a> {
             )?),
             GaussianKriging::Simple
             | GaussianKriging::Ordinary
-            | GaussianKriging::ExternalDrift(_) => None,
+            | GaussianKriging::ExternalDrift(_)
+            | GaussianKriging::Collocated(_) => None,
         };
         let drift = match config.kriging() {
             GaussianKriging::ExternalDrift(drift) => Some(external_drift(
@@ -652,10 +842,16 @@ impl<'a> GaussianSimulation<'a> {
                 searched,
                 config.policies().outside_grid,
             )?),
-            GaussianKriging::Simple | GaussianKriging::Ordinary | GaussianKriging::LocalMean(_) => {
-                None
-            }
+            GaussianKriging::Simple
+            | GaussianKriging::Ordinary
+            | GaussianKriging::LocalMean(_)
+            | GaussianKriging::Collocated(_) => None,
         };
+        if let GaussianKriging::Collocated(secondary) = config.kriging() {
+            for scores in &secondary.scores {
+                check_lengths("secondary grid and grid nodes", grid.len(), scores.len())?;
+            }
+        }
         let model = config.model();
         let node_search = NodeSearch::new(
             grid,
@@ -758,9 +954,14 @@ impl<'a> GaussianSimulation<'a> {
     /// [`Error::AtNode`] around the first failure in path order: a singular
     /// system, a negative variance or too few data under the default
     /// policies (D-086), a data search's other errors, or a uniform not
-    /// strictly between 0 and 1.
-    pub fn realization(&self, uniform: &mut impl FnMut() -> f64) -> Result<GaussianRealization> {
-        self.realization_with(uniform, |path, positions| {
+    /// strictly between 0 and 1; [`Error::InvalidInput`] if realization
+    /// `realization` has no secondary grid ([`Collocated::grid_for`]).
+    pub fn realization(
+        &self,
+        realization: usize,
+        uniform: &mut impl FnMut() -> f64,
+    ) -> Result<GaussianRealization> {
+        self.realization_with(realization, uniform, |path, positions| {
             positions.map(|p| self.plan_at(path, p)).collect()
         })
     }
@@ -777,12 +978,14 @@ impl<'a> GaussianSimulation<'a> {
     /// `plan_chunk` returns the wrong number of plans.
     pub fn realization_with<P>(
         &self,
+        realization: usize,
         uniform: &mut impl FnMut() -> f64,
         mut plan_chunk: P,
     ) -> Result<GaussianRealization>
     where
         P: FnMut(&GaussianPath, Range<usize>) -> Vec<Result<GaussianPlan>>,
     {
+        let secondary = self.secondary(realization)?;
         let path = self.path(uniform);
         let mut values = self.start();
         let mut report = GaussianReport::default();
@@ -799,7 +1002,7 @@ impl<'a> GaussianSimulation<'a> {
                 let Some(&node) = path.order.get(position) else {
                     continue;
                 };
-                let value = self.value(node, &plan, &values, uniform())?;
+                let value = self.value(node, &plan, &values, secondary, uniform())?;
                 if let Some(slot) = values.get_mut(node) {
                     *slot = Some(value);
                 }
@@ -814,7 +1017,12 @@ impl<'a> GaussianSimulation<'a> {
     /// at once. The reference the planned realization is checked against
     /// (SG38).
     #[cfg(test)]
-    fn fused(&self, uniform: &mut impl FnMut() -> f64) -> Result<GaussianRealization> {
+    fn fused(
+        &self,
+        realization: usize,
+        uniform: &mut impl FnMut() -> f64,
+    ) -> Result<GaussianRealization> {
+        let secondary = self.secondary(realization)?;
         let order = gslib_path_with(uniform, self.grid, self.multiple_grid);
         let mut values = self.start();
         let mut report = GaussianReport::default();
@@ -829,7 +1037,7 @@ impl<'a> GaussianSimulation<'a> {
             else {
                 continue;
             };
-            let value = self.value(node, &plan, &values, uniform())?;
+            let value = self.value(node, &plan, &values, secondary, uniform())?;
             if let Some(slot) = values.get_mut(node) {
                 *slot = Some(value);
             }
@@ -853,6 +1061,16 @@ impl<'a> GaussianSimulation<'a> {
                 .collect(),
         };
         GaussianRealization { values, report }
+    }
+
+    /// Realization `realization`'s secondary scores under collocated
+    /// cokriging; `None` otherwise.
+    fn secondary(&self, realization: usize) -> Result<Option<&[f64]>> {
+        let GaussianKriging::Collocated(secondary) = self.config.kriging() else {
+            return Ok(None);
+        };
+        let grid = secondary.grid_for(realization, self.config.policies().too_few_grids)?;
+        Ok(secondary.scores(grid))
     }
 
     /// The local mean of `node`, in normal scores; 0 without one.
@@ -916,10 +1134,16 @@ impl<'a> GaussianSimulation<'a> {
             .select(self.grid, node, informed)
             .map_err(at_node(node, target))?;
         neighbours.extend(nodes.into_iter().map(Neighbour::Node));
-        if neighbours.is_empty() {
-            // Simple kriging with no data (D-086), under OK (D-087) and
-            // external drift (D-090) too, around the local mean if any
-            // (D-088).
+        let collocated = matches!(self.config.kriging(), GaussianKriging::Collocated(_));
+        if neighbours.is_empty()
+            && !(collocated
+                && self.config.policies().collocated_nothing_found
+                    == CollocatedNothingFound::Secondary)
+        {
+            // Simple kriging with no data (D-086), under OK (D-087),
+            // external drift (D-090) and GSLIB's collocated cokriging
+            // (D-091) too, around the local mean if any (D-088). Collocated
+            // cokriging's own is its one-equation system, below.
             let c0 = self.config.model().sill();
             return Ok(Planned::Node(NodePlan {
                 neighbours,
@@ -929,6 +1153,7 @@ impl<'a> GaussianSimulation<'a> {
                 sd: c0.max(0.0).sqrt(),
                 ordinary_as_simple: matches!(self.config.kriging(), GaussianKriging::Ordinary),
                 without_drift: matches!(self.config.kriging(), GaussianKriging::ExternalDrift(_)),
+                secondary: 0.0,
             }));
         }
         self.krige(node, target, neighbours)
@@ -949,6 +1174,54 @@ impl<'a> GaussianSimulation<'a> {
 
     /// The kriging plan of `node` from its neighbours: data first, nearest
     /// first, then nodes in the node search's order (`krige`).
+    /// Borders a node's covariance matrix and right-hand side with the rows
+    /// `rows` asks for: OK's unbias row, the external-drift row, the
+    /// collocated secondary, in that order.
+    ///
+    /// GSLIB's constraint rows are scaled here, as `kt3d`'s, which keeps the
+    /// rank test unit-free and changes no weight: the unbias row to the sill,
+    /// the drift row to the sill over its largest |value|. The legacy policy
+    /// keeps GSLIB's unscaled rows, for its pivot test. The variance is the
+    /// same either way: each multiplier's term is `x[k]·rhs[k]`.
+    fn border(
+        &self,
+        node: usize,
+        mut matrix: DMatrix<f64>,
+        rhs: &mut Vec<f64>,
+        rows: &Rows<'_>,
+        legacy: bool,
+    ) -> DMatrix<f64> {
+        let c0 = self.config.model().sill();
+        let border = if legacy || !(c0.is_finite() && c0 > 0.0) {
+            1.0
+        } else {
+            c0
+        };
+        if rows.unbiased {
+            // GSLIB's unbias row and column of 1s (l. 1424–1432).
+            let n = matrix.nrows();
+            matrix = matrix.resize(n + 1, n + 1, border);
+            if let Some(corner) = matrix.get_mut((n, n)) {
+                *corner = 0.0;
+            }
+            rhs.push(border);
+        }
+        if let Some(drifts) = rows.drift {
+            let target_drift = self
+                .drift
+                .as_ref()
+                .and_then(|g| g.nodes.get(node))
+                .copied()
+                .unwrap_or(0.0);
+            let scale = if legacy { None } else { Some(border) };
+            matrix = add_drift_row(matrix, rhs, drifts, target_drift, scale);
+        }
+        if let Some(rho) = rows.collocated {
+            matrix = add_secondary_row(matrix, rhs, rho);
+        }
+        matrix
+    }
+
     /// Which constraint rows a node's system has, given its number of
     /// neighbours and their drift values: the unbias row under OK with at
     /// least [`GSLIB_ORDINARY_MIN_NEIGHBOURS`] (D-087) and always under
@@ -962,7 +1235,9 @@ impl<'a> GaussianSimulation<'a> {
         match self.config.kriging() {
             GaussianKriging::Ordinary => (n >= GSLIB_ORDINARY_MIN_NEIGHBOURS, false),
             GaussianKriging::ExternalDrift(_) => (true, span >= GSLIB_FLAT_DRIFT_SPAN),
-            GaussianKriging::Simple | GaussianKriging::LocalMean(_) => (false, false),
+            GaussianKriging::Simple
+            | GaussianKriging::LocalMean(_)
+            | GaussianKriging::Collocated(_) => (false, false),
         }
     }
 
@@ -1000,40 +1275,25 @@ impl<'a> GaussianSimulation<'a> {
         let without_drift = is_drift && !with_drift;
         // D-088: the residuals from the local means, if any.
         let mean = self.mean_at(node);
-        let system = match (unbiased, with_drift) {
-            (_, true) => "external drift Gaussian",
-            (true, false) => "ordinary Gaussian",
-            (false, false) => "simple Gaussian",
+        let collocated = match kriging {
+            GaussianKriging::Collocated(c) => Some(c.correlation),
+            GaussianKriging::Simple
+            | GaussianKriging::Ordinary
+            | GaussianKriging::LocalMean(_)
+            | GaussianKriging::ExternalDrift(_) => None,
         };
-        // GSLIB's constraint rows are scaled here, as `kt3d`'s, which keeps
-        // the rank test unit-free and changes no weight: the unbias row to
-        // the sill, the drift row to the sill over its largest |value|. The
-        // legacy policy keeps GSLIB's unscaled rows, for its pivot test. The
-        // variance is the same either way: each multiplier's term is
-        // `x[k]·rhs[k]`.
-        let border = if legacy || !(c0.is_finite() && c0 > 0.0) {
-            1.0
-        } else {
-            c0
+        let system = match (unbiased, with_drift, collocated) {
+            (_, true, _) => "external drift Gaussian",
+            (true, false, _) => "ordinary Gaussian",
+            (false, false, Some(_)) => "collocated Gaussian",
+            (false, false, None) => "simple Gaussian",
         };
-        if unbiased {
-            // GSLIB's unbias row and column of 1s (l. 1424–1432).
-            matrix = matrix.resize(n + 1, n + 1, border);
-            if let Some(corner) = matrix.get_mut((n, n)) {
-                *corner = 0.0;
-            }
-            rhs.push(border);
-        }
-        if with_drift {
-            let target_drift = self
-                .drift
-                .as_ref()
-                .and_then(|g| g.nodes.get(node))
-                .copied()
-                .unwrap_or(0.0);
-            let scale = if legacy { None } else { Some(border) };
-            matrix = add_drift_row(matrix, &mut rhs, &drifts, target_drift, scale);
-        }
+        let rows = Rows {
+            unbiased,
+            drift: with_drift.then_some(drifts.as_slice()),
+            collocated,
+        };
+        matrix = self.border(node, matrix, &mut rhs, &rows, legacy);
         // GSLIB solves one equation as `r/a`, untested (l. 1491).
         if legacy && matrix.nrows() > 1 && gslib_ksol_singular(matrix.clone()) {
             return Ok(NodePlan {
@@ -1044,6 +1304,7 @@ impl<'a> GaussianSimulation<'a> {
                 sd: 1.0,
                 ordinary_as_simple,
                 without_drift,
+                secondary: 0.0,
             });
         }
         let rank = if legacy { Rank::Report } else { Rank::Enforce };
@@ -1067,7 +1328,11 @@ impl<'a> GaussianSimulation<'a> {
             .zip(&rhs)
             .take(terms)
             .fold(c0, |v, (w, r)| (-w).mul_add(*r, v));
-        let weights: Vec<f64> = solved.x.iter().take(neighbours.len()).copied().collect();
+        let weights: Vec<f64> = solved.x.iter().take(n).copied().collect();
+        let secondary = match collocated {
+            Some(_) => solved.x.get(n).copied().unwrap_or(0.0),
+            None => 0.0,
+        };
         Ok(NodePlan {
             means: Self::at_neighbours(self.means.as_ref(), &neighbours),
             neighbours,
@@ -1076,13 +1341,21 @@ impl<'a> GaussianSimulation<'a> {
             sd: standard_deviation(variance, solved.cond, c0, target, system, policies.variance)?,
             ordinary_as_simple,
             without_drift,
+            secondary,
         })
     }
 
     /// The value of a simulated node from its plan, the current values and
     /// its uniform `u`: `mean + Σ wᵢ (yᵢ − meansᵢ) + σ·Φ⁻¹(u)`, summed as
     /// GSLIB's `cmean` (`SGSIM.FOR` l. 1520–1529).
-    fn value(&self, node: usize, plan: &NodePlan, values: &[Option<f64>], u: f64) -> Result<f64> {
+    fn value(
+        &self,
+        node: usize,
+        plan: &NodePlan,
+        values: &[Option<f64>],
+        secondary: Option<&[f64]>,
+        u: f64,
+    ) -> Result<f64> {
         let wrap = at_node(node, self.grid.node(node));
         let deviate = standard_normal_quantile(u).map_err(wrap)?;
         let mut estimate = 0.0;
@@ -1098,8 +1371,11 @@ impl<'a> GaussianSimulation<'a> {
             let residual = y - plan.means.get(k).copied().unwrap_or(0.0);
             estimate = w.mul_add(residual, estimate);
         }
-        // The sum starts at +0 and so is never −0: adding a mean of 0 leaves
+        // GSLIB's `cmean + s(na+1)·lvm` (l. 1532). The sum starts at +0 and
+        // so is never −0: adding a secondary term `0·0` or a mean of 0 leaves
         // it exactly as it was.
+        let s = secondary.and_then(|g| g.get(node)).copied().unwrap_or(0.0);
+        estimate = plan.secondary.mul_add(s, estimate);
         Ok(plan.sd.mul_add(deviate, estimate + plan.mean))
     }
 }
@@ -1161,6 +1437,28 @@ fn add_drift_row(
         }
     }
     rhs.push(target * factor);
+    bordered
+}
+
+/// Borders a simple-kriging system with the collocated secondary under the
+/// Markov model (`SGSIM.FOR` l. 1458–1472): its covariance with neighbour
+/// `i` is `ρ·Cᵢ₀` (the neighbour's right-hand side), its variance 1, and its
+/// right-hand side `ρ`.
+fn add_secondary_row(matrix: DMatrix<f64>, rhs: &mut Vec<f64>, rho: f64) -> DMatrix<f64> {
+    let last = matrix.nrows();
+    let mut bordered = matrix.resize(last + 1, last + 1, 0.0);
+    for (i, c) in rhs.iter().enumerate() {
+        if let Some(e) = bordered.get_mut((i, last)) {
+            *e = rho * c;
+        }
+        if let Some(e) = bordered.get_mut((last, i)) {
+            *e = rho * c;
+        }
+    }
+    if let Some(e) = bordered.get_mut((last, last)) {
+        *e = 1.0;
+    }
+    rhs.push(rho);
     bordered
 }
 
@@ -1380,7 +1678,7 @@ mod tests {
     /// A realization from `values`, and the number of uniforms it drew.
     fn run(sim: &GaussianSimulation<'_>, values: &[f64]) -> (Result<GaussianRealization>, usize) {
         let mut drawn = 0;
-        let result = sim.realization(&mut replay(values, &mut drawn));
+        let result = sim.realization(0, &mut replay(values, &mut drawn));
         (result, drawn)
     }
 
@@ -1553,8 +1851,8 @@ mod tests {
     #[test]
     fn planned_realizations_equal_the_fused_loop() {
         // SG38 (sequential half): both strategies, a multiple grid, and
-        // GSLIB's policies with unestimated nodes; SK, OK, a local mean and
-        // an external drift.
+        // GSLIB's policies with unestimated nodes; SK, OK, a local mean, an
+        // external drift and a collocated secondary.
         let grid = square(12);
         let data = scattered(15);
         let cases = [
@@ -1574,11 +1872,13 @@ mod tests {
             .collect();
         let local = LocalMean::new(&means, LocalMeanUnits::Data).unwrap();
         let drift = ExternalDrift::new(&means, None).unwrap();
+        let secondary = Collocated::new(std::slice::from_ref(&means), 0.6, 0.9).unwrap();
         let krigings = [
             GaussianKriging::Simple,
             GaussianKriging::Ordinary,
             GaussianKriging::LocalMean(local),
             GaussianKriging::ExternalDrift(drift),
+            GaussianKriging::Collocated(secondary),
         ];
         for (case, ((policies, conditioning, levels), kriging)) in cases
             .into_iter()
@@ -1594,7 +1894,7 @@ mod tests {
                 let (planned, drawn) = run(&sim, &us);
                 let planned = planned.unwrap();
                 let mut fused_drawn = 0;
-                let fused = sim.fused(&mut replay(&us, &mut fused_drawn)).unwrap();
+                let fused = sim.fused(0, &mut replay(&us, &mut fused_drawn)).unwrap();
                 assert_eq!(bits(&planned), bits(&fused), "case {case}, seed {seed}");
                 assert_eq!(planned.report, fused.report, "case {case}, seed {seed}");
                 assert_eq!(drawn, fused_drawn, "case {case}: the same draws");
@@ -1909,7 +2209,7 @@ mod tests {
         let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
         let realization = run(&sim, &uniforms(3, 2 * grid.len())).0.unwrap();
         let values: Vec<f64> = realization.values.into_iter().map(Option::unwrap).collect();
-        let n = crate::num::to_f64(values.len());
+        let n = to_f64(values.len());
         let mean = values.iter().sum::<f64>() / n;
         let variance = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
         assert!(mean.abs() < 5.0 / n.sqrt(), "mean {mean}");
@@ -2932,5 +3232,302 @@ mod tests {
             "{plan:?}"
         );
         assert!(!plan.without_drift, "the drift varied");
+    }
+
+    // --- collocated cokriging (D-091; SG20-SG23) ------------------------
+
+    fn secondary(grids: &[&[f64]], rho: f64, varred: f64) -> Collocated {
+        let grids: Vec<Vec<Option<f64>>> = grids
+            .iter()
+            .map(|g| g.iter().copied().map(Some).collect())
+            .collect();
+        Collocated::new(&grids, rho, varred).unwrap()
+    }
+
+    fn collocated(grids: &[&[f64]], rho: f64, varred: f64) -> GaussianKriging {
+        GaussianKriging::Collocated(secondary(grids, rho, varred))
+    }
+
+    /// A secondary grid for `square(3)`: distinct values, out of order.
+    const SECONDARY: [f64; 9] = [3.1, -0.4, 2.2, 0.9, 5.0, -1.7, 0.3, 1.1, 4.4];
+
+    #[test]
+    fn collocated_system_matches_a_hand_built_system() {
+        // SG20: the first node of the path, 4 data neighbours, at a sill of
+        // 1.5 with a nugget, against the Markov-model system solved by LU:
+        // the weights, the secondary's, the variance and the realized value.
+        let grid = square(3);
+        let data = around_one_node();
+        let cov = model(0.2, 1.3, 4.0);
+        let c0 = cov.sill();
+        let (rho, varred) = (0.6, 0.8);
+        let cfg = GaussianConfig::new(
+            cov.clone(),
+            collocated(&[&SECONDARY], rho, varred),
+            GaussianPolicies::default(),
+        );
+        let sim =
+            GaussianSimulation::new(&cfg, &data, &grid, &search(data_search(10.0, 0, 4), 0.5))
+                .unwrap();
+        let us = uniforms(70, 2 * grid.len());
+        let path = path_of(&sim, &us);
+        let node = path.order()[0];
+        let plan = node_plan(sim.plan_at(&path, 0).unwrap().0);
+        let rows = data_rows(&plan);
+        let n = rows.len();
+        assert_eq!(n, 4);
+        let target = grid.node(node);
+        let at = |i: usize| data[rows[i]].location();
+        let mut lhs = DMatrix::<f64>::zeros(n + 1, n + 1);
+        let mut rhs = DVector::<f64>::zeros(n + 1);
+        for i in 0..n {
+            for j in 0..n {
+                lhs[(i, j)] = cov.covariance(at(i), at(j));
+            }
+            rhs[i] = cov.covariance(at(i), target);
+            lhs[(i, n)] = rho * rhs[i];
+            lhs[(n, i)] = rho * rhs[i];
+        }
+        lhs[(n, n)] = 1.0;
+        rhs[n] = rho;
+        let x = lhs.lu().solve(&rhs).unwrap();
+        for (i, w) in plan.weights.iter().enumerate() {
+            assert!((w - x[i]).abs() < 1e-12, "weight {i}: {w} vs {}", x[i]);
+        }
+        assert!((plan.secondary - x[n]).abs() < 1e-12);
+        assert!(x[n].abs() > 0.1, "the secondary matters: {}", x[n]);
+        let variance = c0 - (0..=n).map(|i| x[i] * rhs[i]).sum::<f64>();
+        assert!(plan.sd.mul_add(plan.sd, -variance).abs() < 1e-12 * c0);
+
+        let scores = rank_scores(&SECONDARY, varred).unwrap();
+        let kriged: f64 = (0..n).map(|i| x[i] * data[rows[i]].value()).sum();
+        let mean = x[n].mul_add(scores[node], kriged);
+        let deviate = standard_normal_quantile(us[grid.len()]).unwrap();
+        let expected = variance.sqrt().mul_add(deviate, mean);
+        let value = run(&sim, &us).0.unwrap().values[node].unwrap();
+        assert!((value - expected).abs() < 1e-12, "{value} vs {expected}");
+
+        // ρ = 0 is simple kriging.
+        let zero = GaussianConfig::new(
+            cov.clone(),
+            collocated(&[&SECONDARY], 0.0, varred),
+            GaussianPolicies::default(),
+        );
+        let simple = config(cov, GaussianPolicies::default());
+        let searches = search(data_search(10.0, 0, 4), 0.5);
+        let plan_of = |given: &GaussianConfig| {
+            let built = GaussianSimulation::new(given, &data, &grid, &searches).unwrap();
+            node_plan(built.plan_at(&path, 0).unwrap().0)
+        };
+        let (z, sk) = (plan_of(&zero), plan_of(&simple));
+        assert_eq!(z.secondary.to_bits(), 0.0_f64.to_bits());
+        for (w, v) in z.weights.iter().zip(&sk.weights) {
+            assert!((w - v).abs() < 1e-14, "{w} vs {v}");
+        }
+        assert!((z.sd - sk.sd).abs() < 1e-14);
+    }
+
+    #[test]
+    fn collocated_nothing_found() {
+        // SG21: no neighbours (radius below the spacing, no data): the
+        // one-equation system N(ρ·s(x₀), C(0) − ρ²), or GSLIB's N(0, 1)
+        // ignoring the secondary, bit for bit.
+        let grid = square(3);
+        let rho = 0.7;
+        let scores = rank_scores(&SECONDARY, 1.0).unwrap();
+        let us = uniforms(71, 2 * grid.len());
+        let legacy = GaussianPolicies {
+            collocated_nothing_found: CollocatedNothingFound::GslibIgnoresSecondary,
+            ..GaussianPolicies::default()
+        };
+        for (policies, kriged) in [
+            (GaussianPolicies::default(), true),
+            (legacy, false),
+            (GaussianPolicies::gslib(), false),
+        ] {
+            let cfg = GaussianConfig::new(
+                model(0.0, 1.0, 4.0),
+                collocated(&[&SECONDARY], rho, 1.0),
+                policies,
+            );
+            let sim =
+                GaussianSimulation::new(&cfg, &[], &grid, &search(data_search(0.5, 0, 8), 0.5))
+                    .unwrap();
+            let realization = run(&sim, &us).0.unwrap();
+            for (position, &node) in path_of(&sim, &us).order().iter().enumerate() {
+                let q = standard_normal_quantile(us[grid.len() + position]).unwrap();
+                let expected = if kriged {
+                    (-rho)
+                        .mul_add(rho, 1.0)
+                        .sqrt()
+                        .mul_add(q, rho * scores[node])
+                } else {
+                    q
+                };
+                assert_eq!(
+                    realization.values[node].map(f64::to_bits),
+                    Some(expected.to_bits()),
+                    "node {node}, kriged {kriged}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn secondary_rank_scores() {
+        // SG22: distinct values give Φ⁻¹((r − ½)/N)·varred at rank r, bit
+        // for bit; a run of ties shares its combined interval's midpoint;
+        // one value scores 0.
+        let values = [0.7, -2.0, 3.5, 1.1, 0.0, 9.0, -0.3];
+        let ranks = [4, 1, 6, 5, 3, 7, 2];
+        for varred in [1.0, 0.6] {
+            let scores = rank_scores(&values, varred).unwrap();
+            for (score, r) in scores.iter().zip(ranks) {
+                let expected =
+                    standard_normal_quantile((f64::from(r) - 0.5) / 7.0).unwrap() * varred;
+                assert_eq!(score.to_bits(), expected.to_bits(), "rank {r}");
+            }
+        }
+        // 1.0 alone, then 2.0 twice (ranks 2 and 3), −0.0 and 0.0 together
+        // below them: sorted −1, ±0 (2), 1, 2 (2), 5 over 7 values.
+        let tied = [2.0, 1.0, 0.0, 2.0, -0.0, 5.0, -1.0];
+        let scores = rank_scores(&tied, 1.0).unwrap();
+        let q = |p: f64| standard_normal_quantile(p).unwrap();
+        let expected = [
+            q(5.0 / 7.0),
+            q(3.5 / 7.0),
+            q(2.0 / 7.0),
+            q(5.0 / 7.0),
+            q(2.0 / 7.0),
+            q(6.5 / 7.0),
+            q(0.5 / 7.0),
+        ];
+        for (i, (got, want)) in scores.iter().zip(expected).enumerate() {
+            assert_eq!(got.to_bits(), want.to_bits(), "value {i}");
+        }
+        assert_eq!(rank_scores(&[42.0], 0.5).unwrap(), [0.0]);
+    }
+
+    #[test]
+    fn secondary_grids_per_realization() {
+        // SG23: one grid serves every realization; with several, realization
+        // k takes grid k, each ranked on its own; too few grids are an error
+        // (GSLIB reuses the last); wrong lengths and bad values.
+        let grid = square(3);
+        let data = around_one_node();
+        let searches = search(data_search(10.0, 0, 4), 1.5);
+        let g0 = SECONDARY;
+        let g1 = [0.2, 7.0, -3.0, 1.5, 0.1, 2.9, 6.1, -0.8, 4.0];
+        let g2 = [9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0];
+        let us = uniforms(72, 2 * grid.len());
+        let bits = |kriging: GaussianKriging, policies: GaussianPolicies, k: usize| {
+            let cfg = GaussianConfig::new(model(0.0, 1.0, 4.0), kriging, policies);
+            let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches)?;
+            let mut drawn = 0;
+            sim.realization(k, &mut replay(&us, &mut drawn)).map(|r| {
+                r.values
+                    .iter()
+                    .map(|v| v.map(f64::to_bits))
+                    .collect::<Vec<_>>()
+            })
+        };
+        let strict = GaussianPolicies::default();
+        let one = bits(collocated(&[&g0], 0.6, 1.0), strict, 0).unwrap();
+        assert_eq!(bits(collocated(&[&g0], 0.6, 1.0), strict, 4).unwrap(), one);
+        let three = || collocated(&[&g0, &g1, &g2], 0.6, 1.0);
+        for (k, g) in [g0, g1, g2].iter().enumerate() {
+            let alone = bits(collocated(&[g], 0.6, 1.0), strict, 0).unwrap();
+            assert_eq!(bits(three(), strict, k).unwrap(), alone, "realization {k}");
+        }
+        assert_ne!(bits(three(), strict, 1).unwrap(), one, "the grids differ");
+        let too_few = bits(three(), strict, 3).unwrap_err();
+        assert!(
+            matches!(too_few, Error::InvalidInput { .. })
+                && too_few.to_string().contains("realization 4"),
+            "{too_few}"
+        );
+        let reuse = GaussianPolicies {
+            too_few_grids: OnTooFewGrids::ReuseLast,
+            ..strict
+        };
+        let last = bits(collocated(&[&g2], 0.6, 1.0), strict, 0).unwrap();
+        assert_eq!(bits(three(), reuse, 5).unwrap(), last);
+
+        let c = secondary(&[&g0, &g1, &g2], 0.6, 1.0);
+        assert_eq!(c.grid_for(2, OnTooFewGrids::Error).unwrap(), 2);
+        assert!(c.grid_for(3, OnTooFewGrids::Error).is_err());
+        assert_eq!(c.grid_for(3, OnTooFewGrids::ReuseLast).unwrap(), 2);
+        let single = secondary(&[&g0], 0.6, 1.0);
+        assert_eq!(single.grid_for(1000, OnTooFewGrids::Error).unwrap(), 0);
+
+        let short = bits(collocated(&[&g0, &g1[..8]], 0.6, 1.0), strict, 0);
+        assert!(
+            matches!(short, Err(Error::LengthMismatch { .. })),
+            "{short:?}"
+        );
+        let present: Vec<Option<f64>> = g0.iter().copied().map(Some).collect();
+        let mut missing = present.clone();
+        missing[3] = None;
+        let absent = Collocated::new(&[present.clone(), missing], 0.6, 1.0).unwrap_err();
+        assert!(absent.to_string().contains("grid 2, node 4"), "{absent}");
+        let mut nan = present.clone();
+        nan[0] = Some(f64::NAN);
+        let not_finite = Collocated::new(&[nan], 0.6, 1.0).unwrap_err();
+        assert!(
+            not_finite.to_string().contains("grid 1, node 1"),
+            "{not_finite}"
+        );
+        assert!(Collocated::new(&[], 0.6, 1.0).is_err());
+        for rho in [1.2, -1.5, f64::NAN] {
+            assert!(
+                Collocated::new(std::slice::from_ref(&present), rho, 1.0).is_err(),
+                "ρ = {rho}"
+            );
+        }
+        for rho in [1.0, -1.0, 0.0] {
+            assert!(
+                Collocated::new(std::slice::from_ref(&present), rho, 1.0).is_ok(),
+                "ρ = {rho}"
+            );
+        }
+        for varred in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                Collocated::new(std::slice::from_ref(&present), 0.6, varred).is_err(),
+                "varred {varred}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_singular_collocated_system() {
+        // D-086 under collocated cokriging: two data at one location are an
+        // error by default; GSLIB's prior N(0, 1), the secondary ignored,
+        // under its policies.
+        let grid = square(1);
+        let data = [
+            sample(0.0, 1.2, 0.4),
+            sample(0.0, 1.2, -0.3),
+            sample(1.3, 0.1, -1.1),
+        ];
+        let searches = search(data_search(10.0, 0, 8), 0.5);
+        let build = |policies| {
+            GaussianConfig::new(
+                model(0.0, 1.0, 4.0),
+                collocated(&[&[2.0]], 0.6, 1.0),
+                policies,
+            )
+        };
+        let strict = build(GaussianPolicies::default());
+        let sim = GaussianSimulation::new(&strict, &data, &grid, &searches).unwrap();
+        let err = run(&sim, &[0.5, 0.5]).0.unwrap_err();
+        assert!(
+            matches!(source(&err), Error::SingularSystem { .. }),
+            "{err}"
+        );
+        let legacy = build(GaussianPolicies::gslib());
+        let gslib = GaussianSimulation::new(&legacy, &data, &grid, &searches).unwrap();
+        let plan = node_plan(gslib.plan_at(&path_of(&gslib, &[0.5]), 0).unwrap().0);
+        assert!(plan.weights.is_empty() && plan.secondary.to_bits() == 0.0_f64.to_bits());
+        assert_eq!(plan.sd.to_bits(), 1.0_f64.to_bits());
     }
 }

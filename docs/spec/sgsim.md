@@ -2,9 +2,9 @@
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
 D-083 to D-095, finding F-045; D-096 clarifies D-086, D-097 D-090); steps
-1–6 of the implementation plan are done (`simulation::GaussianSimulation`
-with simple and ordinary kriging, the locally varying mean and external
-drift, every caller on it, and
+1–7 of the implementation plan are done (`simulation::GaussianSimulation`
+with simple and ordinary kriging, the locally varying mean, external drift
+and collocated cokriging, every caller on it, and
 `transform::ScoreTransform`, which the kernel takes as a
 `GaussianTransform`). GSLIB facts are in F-045, read from
 `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
@@ -247,7 +247,8 @@ implementation plan.
   side ρ; the mean adds the secondary's weight times `s(x₀)`. Test: a
   hand-built system of 4 neighbours, within `1e-12`.
 - **SG21 (nothing found).** With no neighbours a node is drawn from
-  N(ρ·s(x₀), 1 − ρ²); under the legacy policy from N(0, 1). Test: radius
+  N(ρ·s(x₀), C(0) − ρ²), the one-equation system; under the legacy policy
+  from N(0, C(0)) (D-096; `1 − ρ²` and N(0, 1) at the unit sill). Test: radius
   below the node spacing, both policies, bit for bit against
   `standard_normal_quantile`.
 - **SG22 (secondary transform).** The secondary grid becomes normal scores
@@ -576,6 +577,56 @@ depend on each other.
    - ROADMAP §2: cokriging with nothing found; the number of secondary
      grids; the partial-grid defect.
    - Depends on 1 and 3.
+   - **Done.** `GaussianKriging::Collocated(Collocated)`: SK with the
+     neighbours plus the node's secondary score under the Markov model
+     (l. 1458–1472, 1530–1534). `Collocated::new(grids, correlation,
+     varred)` ranks each grid into normal scores on its own,
+     `Φ⁻¹((r − ½)/N)·varred`, ties sharing their run's midpoint (D-092).
+     `Collocated::grid_for` gives realization k's grid: the only one, or
+     grid k; too few is an error, `OnTooFewGrids::ReuseLast` GSLIB's.
+     `GaussianPolicies` gains `too_few_grids` and
+     `collocated_nothing_found` (`CollocatedNothingFound`). Notes:
+     - **the realization's index:** `GaussianSimulation::realization`,
+       `realization_with` and `parallel::gaussian_realization` now take
+       `k` (from 0), which picks the secondary grid under collocated
+       cokriging and is ignored otherwise, so realization k's grid is
+       fixed by k and parallel batches stay deterministic (D-037, D-091).
+       The weights do not depend on the secondary's values, only on `ρ`,
+       so plans (`plan_at`) take no index; only the pass reads the grid;
+     - the estimate is GSLIB's `cmean + s(na+1)·lvm` (l. 1532), added
+       after the neighbours' sum; with no secondary its weight and score
+       are 0 and the arithmetic is unchanged bit for bit;
+     - nothing found solves the one-equation system (weight `ρ`, variance
+       `C(0) − ρ²`), D-091's `1 − ρ²` at the unit sill; GSLIB's legacy is
+       SK with no data, N(0, C(0)), GSLIB's N(0, 1) at the unit sill, as
+       D-096 (the exact mode, step 10, uses 1);
+     - GSLIB's prior for a singular system ignores the secondary too
+       (`cmean = gmean = 0`, l. 1505);
+     - a grid of the wrong length is `Error::LengthMismatch` (as steps 5
+       and 6); a partial grid in a file, and the count against `nsim`
+       before running (`grid_for(nsim − 1)`), are the CLI's, step 8;
+     - `ρ` outside `[−1, 1]` and a `varred` that is not finite and
+       positive are `Error::InvalidInput` (GSLIB checks neither; not
+       asked: a correlation outside `[−1, 1]` is not a valid model,
+       `AGENTS.md` *Explicit failures*);
+     - tests: the first node of a path against the Markov system solved
+       by LU (weights, the secondary's weight, variance, the realized
+       value) within `1e-12`; `ρ = 0` is SK within `1e-14`; nothing found
+       under both policies and GSLIB's, bit for bit; the rank scores bit
+       for bit, ties (−0 and +0 together) and `varred`; one grid for
+       every realization, grid k for realization k (equal to that grid
+       alone), too few grids (an error naming the realization; GSLIB's
+       reuse), `grid_for`, wrong lengths, missing and NaN values, the
+       parameters; a singular system under both policies; the planned and
+       fused loops; batches with 1, 2 and 8 threads equal the sequential
+       realizations, grid k each.
+   - Mutation checks: 24 mutations; 23 fail at least one test (the
+     secondary's weight, score, row, variance, right-hand side and
+     cross-covariances, its term in the variance, both nothing-found
+     policies, the rank scores' midpoint, ties, signed zeros, `varred` and
+     ranks, the grid choice in each case, the length and parameter checks,
+     non-finite values). The survivor scales only the upper triangle's
+     cross-covariance, which the Cholesky solve does not read.
 8. **CLI: every new option** (D-095): kriging types, grids, transform
    options, tails, `--multiple-grid`, writing the table, `--unest`,
    `--gslib-compat`, the counts printed.
