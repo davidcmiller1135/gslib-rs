@@ -670,7 +670,7 @@ mod tests {
                 (GaussianPolicies::default(), 0, GaussianKriging::Ordinary),
             ];
             for (policies, min, kriging) in cases {
-                let (config, data, search) = setup(policies, min, kriging);
+                let (config, data, search) = setup(policies, min, kriging.clone());
                 let g = grid(70);
                 let sim = GaussianSimulation::new(&config, &data, &g, &search).unwrap();
                 let seed = Seed(20_261_223);

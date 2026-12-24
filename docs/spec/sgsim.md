@@ -1,9 +1,11 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
-D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–4 of the
+D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–5 of the
 implementation plan are done (`simulation::GaussianSimulation` with simple
-and ordinary kriging, every caller on it, and `transform::ScoreTransform`). GSLIB facts are in F-045, read from
+and ordinary kriging and the locally varying mean, every caller on it, and
+`transform::ScoreTransform`, which the kernel takes as a
+`GaussianTransform`). GSLIB facts are in F-045, read from
 `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
 ## Purpose
@@ -463,6 +465,48 @@ depend on each other.
    - Tests: SG14–SG16.
    - ROADMAP §2: data outside the grid for the local mean (legacy clamp).
    - Depends on 1 and 3.
+   - **Done.** `GaussianKriging::LocalMean(LocalMean)` with
+     `LocalMeanUnits::{Data, NormalScores}`, and
+     `GaussianPolicies::outside_grid`. The data's units need the data's
+     transform, so the kernel now takes it (D-095's "the transform, `None`
+     or a normal-score transform"): `GaussianTransform` (a
+     `ScoreTransform` and the tails of its back-transform), given by
+     `GaussianConfig::with_transform`. With one, `GaussianSimulation::new`
+     takes the data in their own units and scores them, a local mean in
+     the data's units is scored as a datum is, and every node of a
+     realization is back-transformed (GSLIB back-transforms data at nodes
+     too, l. 1007–1012); without one, nothing changes. This completes
+     SG28 in the library; the CLI keeps its own transform until step 8.
+     Notes:
+     - the estimate is GSLIB's `cmean`, `Σ wᵢ (yᵢ − mᵢ)` summed from 0
+       then `+ m(x₀)`; with no local mean every `mᵢ` and `m(x₀)` is 0 and
+       the arithmetic is SK's bit for bit (the existing tests pass
+       unchanged);
+     - a datum's mean is its cell's by `getindx` (`Grid::clamped_cell`),
+       for searched data only: under the two-part search the data are
+       nodes, with their node's mean, and the search's own `OutsideGrid`
+       governs them;
+     - a local mean of the wrong length is `Error::LengthMismatch`, the
+       crate's error for a count mismatch (as the indicator kernel's
+       gridded inputs), where SG16 says `Error::InvalidInput`;
+     - `GaussianKriging` holds the grid, so it is no longer `Copy` and
+       `GaussianConfig::kriging` returns a reference;
+     - tests: each node against a hand-built SK system on the residuals
+       (`kriging::simple_kriging_solution`) within `1e-12`; node
+       neighbours' residuals from their own cells; nothing found
+       (N(m(x₀), C(0)) at a sill of 2) and GSLIB's prior around m(x₀) for
+       a singular system; SG15's three comparisons bit for bit; a mean
+       outside the table (error naming the node; the nearest end under
+       `OutsideTable::NearestEnd`); SG16's inputs, the legacy clamp's edge
+       cell and the two-part search's exemption; a realization with a
+       transform equals the back-transform of one of the scored data, bit
+       for bit, and a datum at its node comes back exactly; the planned
+       and fused loops agree under a local mean.
+   - Mutation checks: 13 mutations (a neighbour's mean, the target's mean,
+     the mean with nothing found and in GSLIB's prior, a datum's and a
+     node's mean, the data-unit scoring, the outside-grid check and its
+     scope, the back-transform, the data's scoring, the length check, a
+     missing mean) each fail at least one test.
 6. **External drift** (D-089, D-090).
    - Tests: SG17–SG19.
    - ROADMAP §2: external drift's variance.

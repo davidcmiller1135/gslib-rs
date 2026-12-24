@@ -67,6 +67,16 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   errors by default; `GaussianPolicies::gslib()` selects GSLIB's
   behaviour for each. `random::open_uniforms` draws the uniforms it takes
   from a realization's stream.
+- `simulation::GaussianKriging::LocalMean` (`docs/spec/sgsim.md` step 5,
+  D-088): simple kriging of the residuals from a locally varying mean
+  (`LocalMean`), given in the data's units (scored with the data, as
+  GSLIB) or in normal scores (`LocalMeanUnits`). A searched datum outside
+  the grid is an error; `GaussianPolicies::outside_grid` selects GSLIB's
+  edge cell.
+- `simulation::GaussianTransform` and `GaussianConfig::with_transform`:
+  with a transform, `GaussianSimulation` scores the data and
+  back-transforms every realization. `GaussianKriging` is no longer
+  `Copy`, and `GaussianConfig::kriging` returns a reference.
 - `simulation::GaussianKriging::Ordinary` (`docs/spec/sgsim.md` step 4,
   D-087): ordinary kriging in `GaussianSimulation`, with GSLIB's rule that
   a node with fewer than `GSLIB_ORDINARY_MIN_NEIGHBOURS` (4) data and

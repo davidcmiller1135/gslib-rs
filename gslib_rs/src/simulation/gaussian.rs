@@ -31,6 +31,13 @@
 //! `ktype = 0`). Ordinary kriging ([`GaussianKriging::Ordinary`]) is
 //! GSLIB's rule: simple kriging below [`GSLIB_ORDINARY_MIN_NEIGHBOURS`]
 //! neighbours, counted in each realization's [`GaussianReport`] (D-087).
+//! With a locally varying mean ([`GaussianKriging::LocalMean`], D-088) the
+//! residuals from each cell's mean are kriged.
+//!
+//! With a transform ([`GaussianConfig::with_transform`], D-092) the data
+//! and a local mean in the data's units are scored by it, the kernel works
+//! in normal scores, and every node of a realization is back-transformed;
+//! without one, the data are normal scores and so is the output (SG28).
 //!
 //! A plan depends on the values of nothing: whether a node is informed
 //! depends only on the path and on the data's geometry. So positions are
@@ -53,6 +60,7 @@
 //! D-084). The stream is consumed in a fixed order: one uniform per node for
 //! the path, then one per simulated node in path order.
 
+use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
@@ -71,7 +79,7 @@ use crate::search::{
 };
 use crate::simulation::sis::l1;
 use crate::simulation::{CovarianceTable, GSLIB_AT_NODE, Grid, PLAN_CHUNK};
-use crate::transform::standard_normal_quantile;
+use crate::transform::{BackTransform, ScoreTransform, Tail, standard_normal_quantile};
 
 /// How the conditioning data enter (GSLIB `sstrat`).
 #[derive(Debug, Clone, Copy)]
@@ -107,7 +115,7 @@ pub struct GaussianSearch {
 }
 
 /// The kriging that gives each node's conditional distribution.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub enum GaussianKriging {
     /// Simple kriging around 0, the normal-score mean (GSLIB `ktype = 0`).
@@ -123,6 +131,109 @@ pub enum GaussianKriging {
     /// inflate the variance. Each realization counts these nodes
     /// ([`GaussianReport::ordinary_as_simple`]).
     Ordinary,
+    /// Simple kriging of the residuals from a locally varying mean (GSLIB
+    /// `ktype = 2`, D-088): a node's mean is
+    /// `m(x₀) + Σ wᵢ (yᵢ − m(xᵢ))` with simple kriging's weights and
+    /// variance, each `m` the mean of the cell holding the target, datum or
+    /// node (`SGSIM.FOR` l. 1325–1343, 1529). With nothing found, or a
+    /// singular system under [`GaussianSingular::GslibPrior`], the node is
+    /// drawn around `m(x₀)`.
+    LocalMean(LocalMean),
+}
+
+/// The units of a local-mean grid (D-088).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LocalMeanUnits {
+    /// The data's units, as GSLIB (`SGSIM.FOR` l. 553–563): with a
+    /// transform, each value is scored exactly as a datum is
+    /// ([`ScoreTransform::score`], with its tie and outside policies);
+    /// without one, it is used as is.
+    #[default]
+    Data,
+    /// Normal scores, used as is whatever the transform. (A normal-score
+    /// map of a mean is not the mean of the scores.)
+    NormalScores,
+}
+
+/// A locally varying mean: one value per node, x fastest (GSLIB `ktype =
+/// 2`, D-088).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LocalMean {
+    values: Vec<f64>,
+    units: LocalMeanUnits,
+}
+
+impl LocalMean {
+    /// One value per node, x fastest, `None` where the file had none.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] naming the node if a value is missing or not
+    /// finite: GSLIB has no rule for a missing mean and would use the
+    /// missing code as one (D-060, D-088).
+    pub fn new(values: &[Option<f64>], units: LocalMeanUnits) -> Result<Self> {
+        let values = values
+            .iter()
+            .enumerate()
+            .map(|(node, v)| match v {
+                Some(m) if m.is_finite() => Ok(*m),
+                Some(m) => Err(Error::invalid(
+                    "local mean",
+                    format!("node {} has the value {m}", node + 1),
+                )),
+                None => Err(Error::invalid(
+                    "local mean",
+                    format!("node {} has no value", node + 1),
+                )),
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { values, units })
+    }
+
+    /// The value at each node.
+    #[must_use]
+    pub fn values(&self) -> &[f64] {
+        &self.values
+    }
+
+    /// The units.
+    #[must_use]
+    pub const fn units(&self) -> LocalMeanUnits {
+        self.units
+    }
+}
+
+/// `sgsim`'s normal-score transform, both ways (D-092).
+///
+/// The data, and a local mean in the data's units, are scored by its
+/// [`ScoreTransform`]; every node of a realization is back-transformed by
+/// the same table with the given tails, which clamp to their bounds.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GaussianTransform {
+    scores: ScoreTransform,
+    back: BackTransform,
+}
+
+impl GaussianTransform {
+    /// The transform `scores`, back-transformed with these tails.
+    ///
+    /// # Errors
+    /// As [`BackTransform::new`] for the tails.
+    pub fn new(scores: ScoreTransform, lower: Tail, upper: Tail) -> Result<Self> {
+        let back = BackTransform::new(scores.table().clone(), lower, upper)?;
+        Ok(Self { scores, back })
+    }
+
+    /// The forward transform.
+    #[must_use]
+    pub const fn scores(&self) -> &ScoreTransform {
+        &self.scores
+    }
+
+    /// The back-transform.
+    #[must_use]
+    pub const fn back(&self) -> &BackTransform {
+        &self.back
+    }
 }
 
 /// Under [`GaussianKriging::Ordinary`], a node's system needs at least this
@@ -168,6 +279,10 @@ pub struct GaussianPolicies {
     /// leaves the node unestimated, uninformed and without a uniform, as
     /// GSLIB.
     pub too_few_data: OnTooFewData,
+    /// A searched datum outside the grid, whose local mean is its cell's
+    /// (D-088): [`OutsideGrid::ClampToEdge`] takes the nearest edge cell's,
+    /// as GSLIB's `getindx` (`SGSIM.FOR` l. 581–586).
+    pub outside_grid: OutsideGrid,
 }
 
 impl GaussianPolicies {
@@ -179,24 +294,27 @@ impl GaussianPolicies {
             singular: GaussianSingular::GslibPrior,
             variance: VarianceReport::Raw,
             too_few_data: OnTooFewData::Unestimated,
+            outside_grid: OutsideGrid::ClampToEdge,
         }
     }
 }
 
 /// What a Gaussian simulation computes: the normal-score covariance, the
-/// kriging, and the policies.
+/// kriging, the policies, and the transform if any.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GaussianConfig {
     model: CovarianceModel,
     kriging: GaussianKriging,
     policies: GaussianPolicies,
+    transform: Option<GaussianTransform>,
 }
 
 impl GaussianConfig {
-    /// A configuration. The model should have a sill of 1, as the data are
-    /// normal scores; another sill is allowed, as GSLIB allows it. A power
-    /// structure cannot be given: it has no covariance (GSLIB stops,
-    /// D-095).
+    /// A configuration without a transform: the data are normal scores and
+    /// so is the output (SG28). The model should have a sill of 1, as the
+    /// data are normal scores; another sill is allowed, as GSLIB allows it.
+    /// A power structure cannot be given: it has no covariance (GSLIB
+    /// stops, D-095).
     #[must_use]
     pub const fn new(
         model: CovarianceModel,
@@ -207,7 +325,16 @@ impl GaussianConfig {
             model,
             kriging,
             policies,
+            transform: None,
         }
+    }
+
+    /// The same configuration with a transform: the data are in their own
+    /// units, scored by it, and realizations are back-transformed (D-092).
+    #[must_use]
+    pub fn with_transform(mut self, transform: GaussianTransform) -> Self {
+        self.transform = Some(transform);
+        self
     }
 
     /// The normal-score covariance model.
@@ -218,14 +345,20 @@ impl GaussianConfig {
 
     /// The kriging.
     #[must_use]
-    pub const fn kriging(&self) -> GaussianKriging {
-        self.kriging
+    pub const fn kriging(&self) -> &GaussianKriging {
+        &self.kriging
     }
 
     /// The policies.
     #[must_use]
     pub const fn policies(&self) -> GaussianPolicies {
         self.policies
+    }
+
+    /// The transform, if any.
+    #[must_use]
+    pub const fn transform(&self) -> Option<&GaussianTransform> {
+        self.transform.as_ref()
     }
 }
 
@@ -267,11 +400,14 @@ enum Neighbour {
 }
 
 /// What a simulated node is drawn from, fixed before any value is known:
-/// N(`mean + Σ wᵢ yᵢ`, `sd²`).
+/// N(`mean + Σ wᵢ (yᵢ − meansᵢ)`, `sd²`).
 #[derive(Debug, Clone, PartialEq)]
 struct NodePlan {
     neighbours: Vec<Neighbour>,
     weights: Vec<f64>,
+    /// Each neighbour's local mean; empty without one.
+    means: Vec<f64>,
+    /// The target's mean: its local mean, else 0.
     mean: f64,
     sd: f64,
     /// Under ordinary kriging, solved by simple kriging (D-087).
@@ -281,7 +417,8 @@ struct NodePlan {
 /// One realization: a value per node, x fastest.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GaussianRealization {
-    /// The simulated value or the datum held, in normal-score units; `None`
+    /// The simulated value or the datum held: back-transformed to the
+    /// data's units with a transform, else in normal-score units; `None`
     /// for a node left unestimated under [`OnTooFewData::Unestimated`].
     pub values: Vec<Option<f64>>,
     /// What GSLIB's rules for sparse neighbourhoods did (SG39).
@@ -323,7 +460,10 @@ struct FixedNode {
 #[derive(Debug)]
 pub struct GaussianSimulation<'a> {
     config: &'a GaussianConfig,
-    data: &'a [Sample],
+    /// The data in normal scores: scored by the transform, if any.
+    data: Cow<'a, [Sample]>,
+    /// The local means in normal scores, if any.
+    means: Option<Means>,
     grid: &'a Grid,
     search: Option<(DataSearch, SuperBlock)>,
     node_search: NodeSearch,
@@ -336,6 +476,15 @@ pub struct GaussianSimulation<'a> {
     skipped: Vec<bool>,
 }
 
+/// A local mean in normal scores (D-088).
+#[derive(Debug)]
+struct Means {
+    /// Each node's.
+    nodes: Vec<f64>,
+    /// Each datum's, its cell's (searched data only; empty otherwise).
+    data: Vec<f64>,
+}
+
 fn at_node(node: usize, location: Point3) -> impl FnOnce(Error) -> Error {
     move |e| Error::AtNode {
         node,
@@ -346,20 +495,40 @@ fn at_node(node: usize, location: Point3) -> impl FnOnce(Error) -> Error {
 }
 
 impl<'a> GaussianSimulation<'a> {
-    /// Prepare a simulation of `grid` conditioned on `data` (normal scores):
-    /// fix data at nodes (D-085), and build the node search and the
-    /// covariance table.
+    /// Prepare a simulation of `grid` conditioned on `data` (in their own
+    /// units, scored by the configuration's transform; normal scores
+    /// without one): score the data and the local mean, fix data at nodes
+    /// (D-085), and build the node search and the covariance table.
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] for two data at one node under
+    /// [`Error::InvalidInput`] for a datum or a local mean (data units) the
+    /// transform cannot score (D-092), naming its row or node; a searched
+    /// datum outside the grid with a local mean under
+    /// [`OutsideGrid::Error`] (D-088); two data at one node under
     /// [`OnTwoDataAtNode::Error`], or data breaking the two-part search's
-    /// policies; the node search's and the table's errors.
+    /// policies; [`Error::LengthMismatch`] for a local mean without one
+    /// value per node; the node search's and the table's errors.
     pub fn new(
         config: &'a GaussianConfig,
         data: &'a [Sample],
         grid: &'a Grid,
         search: &GaussianSearch,
     ) -> Result<Self> {
+        let data: Cow<'a, [Sample]> = match config.transform() {
+            None => Cow::Borrowed(data),
+            Some(t) => Cow::Owned(score_data(data, t.scores())?),
+        };
+        let searched = matches!(search.conditioning, GaussianConditioning::Search(_));
+        let means = match config.kriging() {
+            GaussianKriging::LocalMean(local) => Some(local_means(
+                local,
+                config.transform(),
+                grid,
+                if searched { &data } else { &[] },
+                config.policies().outside_grid,
+            )?),
+            GaussianKriging::Simple | GaussianKriging::Ordinary => None,
+        };
         let model = config.model();
         let node_search = NodeSearch::new(
             grid,
@@ -372,11 +541,11 @@ impl<'a> GaussianSimulation<'a> {
         let table = CovarianceTable::covering(grid, std::slice::from_ref(model), &node_search)?;
         let (fixed, data_search) = match search.conditioning {
             GaussianConditioning::Search(data_search) => (
-                fix_near_nodes(data, grid, config.policies().two_data_at_node)?,
-                Some((data_search, SuperBlock::new(data))),
+                fix_near_nodes(&data, grid, config.policies().two_data_at_node)?,
+                Some((data_search, SuperBlock::new(&data))),
             ),
             GaussianConditioning::AssignToNodes { shared, outside } => (
-                assign_to_nodes(data, grid, shared, outside)?
+                assign_to_nodes(&data, grid, shared, outside)?
                     .into_iter()
                     .map(|row| {
                         row.and_then(|r| data.get(r)).map(|d| FixedNode {
@@ -407,6 +576,7 @@ impl<'a> GaussianSimulation<'a> {
         Ok(Self {
             config,
             data,
+            means,
             grid,
             search: data_search,
             node_search,
@@ -509,7 +679,7 @@ impl<'a> GaussianSimulation<'a> {
             }
             start = positions.end;
         }
-        Ok(GaussianRealization { values, report })
+        Ok(self.finish(values, report))
     }
 
     /// The fused loop: each node planned from the current state and drawn
@@ -540,7 +710,48 @@ impl<'a> GaussianSimulation<'a> {
             }
             report.count(&plan);
         }
-        Ok(GaussianRealization { values, report })
+        Ok(self.finish(values, report))
+    }
+
+    /// The realization: back-transformed with a transform (D-092; GSLIB
+    /// back-transforms every node, data included, `SGSIM.FOR`
+    /// l. 1007–1012).
+    fn finish(&self, values: Vec<Option<f64>>, report: GaussianReport) -> GaussianRealization {
+        let values = match self.config.transform() {
+            None => values,
+            Some(t) => values
+                .into_iter()
+                .map(|v| v.map(|y| t.back().apply(y)))
+                .collect(),
+        };
+        GaussianRealization { values, report }
+    }
+
+    /// The local mean of `node`, in normal scores; 0 without one.
+    fn mean_at(&self, node: usize) -> f64 {
+        self.means
+            .as_ref()
+            .and_then(|m| m.nodes.get(node))
+            .copied()
+            .unwrap_or(0.0)
+    }
+
+    /// Each neighbour's local mean; empty without one.
+    fn neighbour_means(&self, neighbours: &[Neighbour]) -> Vec<f64> {
+        let Some(means) = &self.means else {
+            return Vec::new();
+        };
+        neighbours
+            .iter()
+            .map(|nb| {
+                match *nb {
+                    Neighbour::Datum(d) => means.data.get(d),
+                    Neighbour::Node(i) => means.nodes.get(i),
+                }
+                .copied()
+                .unwrap_or(0.0)
+            })
+            .collect()
     }
 
     /// The data's values at the nodes they fix.
@@ -578,14 +789,16 @@ impl<'a> GaussianSimulation<'a> {
             .map_err(at_node(node, target))?;
         neighbours.extend(nodes.into_iter().map(Neighbour::Node));
         if neighbours.is_empty() {
-            // Simple kriging with no data (D-086), under OK too (D-087).
+            // Simple kriging with no data (D-086), under OK too (D-087),
+            // around the local mean if any (D-088).
             let c0 = self.config.model().sill();
             return Ok(Planned::Node(NodePlan {
                 neighbours,
                 weights: Vec::new(),
-                mean: 0.0,
+                means: Vec::new(),
+                mean: self.mean_at(node),
                 sd: c0.max(0.0).sqrt(),
-                ordinary_as_simple: self.config.kriging() == GaussianKriging::Ordinary,
+                ordinary_as_simple: matches!(self.config.kriging(), GaussianKriging::Ordinary),
             }));
         }
         self.krige(node, target, neighbours)
@@ -632,10 +845,11 @@ impl<'a> GaussianSimulation<'a> {
         let legacy = policies.singular == GaussianSingular::GslibPrior;
         let c0 = model.sill();
         // D-087: OK only with enough neighbours, else SK.
-        let kriging = self.config.kriging();
-        let ordinary = kriging == GaussianKriging::Ordinary
-            && neighbours.len() >= GSLIB_ORDINARY_MIN_NEIGHBOURS;
-        let ordinary_as_simple = kriging == GaussianKriging::Ordinary && !ordinary;
+        let is_ordinary = matches!(self.config.kriging(), GaussianKriging::Ordinary);
+        let ordinary = is_ordinary && neighbours.len() >= GSLIB_ORDINARY_MIN_NEIGHBOURS;
+        let ordinary_as_simple = is_ordinary && !ordinary;
+        // D-088: the residuals from the local means, if any.
+        let mean = self.mean_at(node);
         let system = if ordinary {
             "ordinary Gaussian"
         } else {
@@ -664,7 +878,8 @@ impl<'a> GaussianSimulation<'a> {
             return Ok(NodePlan {
                 neighbours: Vec::new(),
                 weights: Vec::new(),
-                mean: 0.0,
+                means: Vec::new(),
+                mean,
                 sd: 1.0,
                 ordinary_as_simple,
             });
@@ -685,21 +900,23 @@ impl<'a> GaussianSimulation<'a> {
             .fold(c0, |v, (w, r)| (-w).mul_add(*r, v));
         let weights: Vec<f64> = solved.x.iter().take(neighbours.len()).copied().collect();
         Ok(NodePlan {
+            means: self.neighbour_means(&neighbours),
             neighbours,
             weights,
-            mean: 0.0,
+            mean,
             sd: standard_deviation(variance, solved.cond, c0, target, system, policies.variance)?,
             ordinary_as_simple,
         })
     }
 
     /// The value of a simulated node from its plan, the current values and
-    /// its uniform `u`: `mean + Σ wᵢ yᵢ + σ·Φ⁻¹(u)`.
+    /// its uniform `u`: `mean + Σ wᵢ (yᵢ − meansᵢ) + σ·Φ⁻¹(u)`, summed as
+    /// GSLIB's `cmean` (`SGSIM.FOR` l. 1520–1529).
     fn value(&self, node: usize, plan: &NodePlan, values: &[Option<f64>], u: f64) -> Result<f64> {
         let wrap = at_node(node, self.grid.node(node));
         let deviate = standard_normal_quantile(u).map_err(wrap)?;
-        let mut mean = plan.mean;
-        for (&nb, &w) in plan.neighbours.iter().zip(&plan.weights) {
+        let mut estimate = 0.0;
+        for (k, (&nb, &w)) in plan.neighbours.iter().zip(&plan.weights).enumerate() {
             let y = match nb {
                 Neighbour::Datum(d) => self.data.get(d).map(Sample::value),
                 Neighbour::Node(i) => values.get(i).copied().flatten(),
@@ -707,9 +924,13 @@ impl<'a> GaussianSimulation<'a> {
             .ok_or_else(|| {
                 Error::invalid("neighbour", format!("{nb:?} of node {node} has no value"))
             })?;
-            mean = w.mul_add(y, mean);
+            // `y − 0` is `y` exactly: without a local mean, the sum is SK's.
+            let residual = y - plan.means.get(k).copied().unwrap_or(0.0);
+            estimate = w.mul_add(residual, estimate);
         }
-        Ok(plan.sd.mul_add(deviate, mean))
+        // The sum starts at +0 and so is never −0: adding a mean of 0 leaves
+        // it exactly as it was.
+        Ok(plan.sd.mul_add(deviate, estimate + plan.mean))
     }
 }
 
@@ -726,6 +947,70 @@ fn standard_deviation(
     report: VarianceReport,
 ) -> Result<f64> {
     checked_variance(variance, cond, c0, target, system, report).map(|v| v.max(0.0).sqrt())
+}
+
+/// The data's normal scores (D-092), naming a row the transform cannot
+/// score.
+fn score_data(data: &[Sample], scores: &ScoreTransform) -> Result<Vec<Sample>> {
+    data.iter()
+        .enumerate()
+        .map(|(row, d)| {
+            scores
+                .score(d.value())
+                .and_then(|y| Sample::new(d.location(), y))
+                .map_err(|e| Error::invalid("conditioning data", format!("row {}: {e}", row + 1)))
+        })
+        .collect()
+}
+
+/// A local mean in normal scores (D-088): each node's value, scored in
+/// the data's units with a transform; each searched datum's, its cell's
+/// (`getindx`, `SGSIM.FOR` l. 579–586).
+fn local_means(
+    local: &LocalMean,
+    transform: Option<&GaussianTransform>,
+    grid: &Grid,
+    searched: &[Sample],
+    outside: OutsideGrid,
+) -> Result<Means> {
+    check_lengths("local means and grid nodes", grid.len(), local.values.len())?;
+    let nodes: Vec<f64> = match (local.units, transform) {
+        (LocalMeanUnits::Data, Some(t)) => local
+            .values
+            .iter()
+            .enumerate()
+            .map(|(node, &m)| {
+                t.scores()
+                    .score(m)
+                    .map_err(|e| Error::invalid("local mean", format!("node {}: {e}", node + 1)))
+            })
+            .collect::<Result<_>>()?,
+        (LocalMeanUnits::Data, None) | (LocalMeanUnits::NormalScores, _) => local.values.clone(),
+    };
+    let data = searched
+        .iter()
+        .enumerate()
+        .map(|(row, d)| {
+            let (cell, inside) = grid.clamped_cell(d.location());
+            if !inside && outside == OutsideGrid::Error {
+                return Err(Error::invalid(
+                    "conditioning data",
+                    format!(
+                        "row {} at {:?} is outside the grid, so has no local mean",
+                        row + 1,
+                        d.location()
+                    ),
+                ));
+            }
+            grid.index_of(cell)
+                .and_then(|i| nodes.get(i))
+                .copied()
+                .ok_or_else(|| {
+                    Error::invalid("conditioning data", format!("row {} has no cell", row + 1))
+                })
+        })
+        .collect::<Result<_>>()?;
+    Ok(Means { nodes, data })
 }
 
 /// GSLIB's data at nodes under the data search (`SGSIM.FOR` l. 856–883,
@@ -780,6 +1065,7 @@ mod tests {
     use crate::kriging::{ordinary_kriging_solution, simple_kriging_solution};
     use crate::model::{Kind, Structure, VariogramModel};
     use crate::simulation::Axis;
+    use crate::transform::{OutsideTable, ScorePolicies};
     use rand::distr::Open01;
     use rand::{RngExt, SeedableRng};
     use rand_chacha::ChaCha8Rng;
@@ -1026,7 +1312,7 @@ mod tests {
     #[test]
     fn planned_realizations_equal_the_fused_loop() {
         // SG38 (sequential half): both strategies, a multiple grid, and
-        // GSLIB's policies with unestimated nodes.
+        // GSLIB's policies with unestimated nodes; SK, OK and a local mean.
         let grid = square(12);
         let data = scattered(15);
         let cases = [
@@ -1041,10 +1327,18 @@ mod tests {
                 Some(1),
             ),
         ];
-        let krigings = [GaussianKriging::Simple, GaussianKriging::Ordinary];
+        let means: Vec<Option<f64>> = (0..grid.len())
+            .map(|i| Some((f64::from(u32::try_from(i).unwrap()) * 0.37).sin() * 0.5))
+            .collect();
+        let local = LocalMean::new(&means, LocalMeanUnits::Data).unwrap();
+        let krigings = [
+            GaussianKriging::Simple,
+            GaussianKriging::Ordinary,
+            GaussianKriging::LocalMean(local),
+        ];
         for (case, ((policies, conditioning, levels), kriging)) in cases
             .into_iter()
-            .flat_map(|c| krigings.map(|k| (c, k)))
+            .flat_map(|c| krigings.clone().map(|k| (c, k)))
             .enumerate()
         {
             let cfg = GaussianConfig::new(model(0.1, 0.9, 5.0), kriging, policies);
@@ -1549,7 +1843,7 @@ mod tests {
             for kriging in [GaussianKriging::Simple, GaussianKriging::Ordinary] {
                 let cfg = GaussianConfig::new(
                     model(0.0, 1.0, 20.0),
-                    kriging,
+                    kriging.clone(),
                     GaussianPolicies::default(),
                 );
                 let mut searches = search(data_search(30.0, 0, 8), 30.0);
@@ -1652,5 +1946,374 @@ mod tests {
             "{plan:?}"
         );
         assert!(!plan.ordinary_as_simple, "solved by OK's rule, singular");
+    }
+
+    // --- the locally varying mean (D-088; SG14-SG16) --------------------
+
+    /// A mean varying across `grid`: `0.1 + 0.3·ix − 0.2·iy`.
+    fn varying_mean(grid: &Grid) -> Vec<f64> {
+        (0..grid.len())
+            .map(|node| {
+                let [ix, iy, _] = grid.cell_of(node);
+                let (ix, iy) = (
+                    f64::from(u32::try_from(ix).unwrap()),
+                    f64::from(u32::try_from(iy).unwrap()),
+                );
+                0.3f64.mul_add(ix, 0.2f64.mul_add(-iy, 0.1))
+            })
+            .collect()
+    }
+
+    fn local_mean(values: &[f64], units: LocalMeanUnits) -> GaussianKriging {
+        let values: Vec<Option<f64>> = values.iter().copied().map(Some).collect();
+        GaussianKriging::LocalMean(LocalMean::new(&values, units).unwrap())
+    }
+
+    /// Five data off the nodes of `square(4)`.
+    fn five_data() -> Vec<Sample> {
+        vec![
+            sample(0.3, 0.9, 1.1),
+            sample(1.8, 2.2, -0.4),
+            sample(3.1, 0.4, 0.7),
+            sample(2.6, 3.3, -1.0),
+            sample(0.7, 2.9, 0.2),
+        ]
+    }
+
+    #[test]
+    fn local_mean_residuals_match_a_hand_built_system() {
+        // SG14: with data only, each node is m(x₀) + SK of the residuals
+        // y − m(cell of the datum), with SK's variance.
+        let grid = square(4);
+        let means = varying_mean(&grid);
+        let data = five_data();
+        let cov = model(0.1, 0.9, 4.0);
+        let cfg = GaussianConfig::new(
+            cov.clone(),
+            local_mean(&means, LocalMeanUnits::NormalScores),
+            GaussianPolicies::default(),
+        );
+        let sim =
+            GaussianSimulation::new(&cfg, &data, &grid, &search(data_search(10.0, 0, 8), 0.5))
+                .unwrap();
+        // The cell holding a datum, independently: cells are [k, k + 1).
+        let cell = |c: f64| {
+            (0..4_u32)
+                .position(|k| f64::from(k) <= c && c < f64::from(k + 1))
+                .unwrap()
+        };
+        let cell_mean = |d: &Sample| means[cell(d.location().x) + 4 * cell(d.location().y)];
+        let residuals: Vec<Sample> = data
+            .iter()
+            .map(|d| Sample::new(d.location(), d.value() - cell_mean(d)).unwrap())
+            .collect();
+        let us = uniforms(50, 2 * grid.len());
+        let realization = run(&sim, &us).0.unwrap();
+        let path = path_of(&sim, &us);
+        for (position, &node) in path.order().iter().enumerate() {
+            let sk = simple_kriging_solution(&residuals, grid.node(node), &cov, 0.0).unwrap();
+            let deviate = standard_normal_quantile(us[grid.len() + position]).unwrap();
+            let expected = sk
+                .estimate
+                .variance
+                .sqrt()
+                .mul_add(deviate, means[node] + sk.estimate.value);
+            let value = realization.values[node].unwrap();
+            assert!(
+                (value - expected).abs() < 1e-12,
+                "node {node}: {value} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_mean_applies_to_node_neighbours() {
+        // SG14: a node neighbour's residual is from its own cell's mean.
+        let grid = line(6, 0.5, 1.0);
+        let means = [0.5, -0.3, 0.8, 0.1, -0.6, 0.2];
+        let cfg = GaussianConfig::new(
+            model(0.0, 1.0, 20.0),
+            local_mean(&means, LocalMeanUnits::Data),
+            GaussianPolicies::default(),
+        );
+        let sim = GaussianSimulation::new(&cfg, &[], &grid, &search(data_search(30.0, 0, 8), 30.0))
+            .unwrap();
+        let us = uniforms(51, 2 * grid.len());
+        let realization = run(&sim, &us).0.unwrap();
+        let path = path_of(&sim, &us);
+        for (position, planned) in plans(&sim, &path).into_iter().enumerate() {
+            let node = path.order()[position];
+            let plan = node_plan(planned);
+            assert_eq!(plan.mean.to_bits(), means[node].to_bits(), "node {node}");
+            let mut expected = means[node];
+            for (nb, w) in plan.neighbours.iter().zip(&plan.weights) {
+                let Neighbour::Node(i) = *nb else {
+                    panic!("no data here");
+                };
+                expected += w * (realization.values[i].unwrap() - means[i]);
+            }
+            let deviate = standard_normal_quantile(us[grid.len() + position]).unwrap();
+            expected = plan.sd.mul_add(deviate, expected);
+            let value = realization.values[node].unwrap();
+            assert!(
+                (value - expected).abs() < 1e-12,
+                "node {node}: {value} vs {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn local_mean_with_nothing_found_or_a_singular_system() {
+        // SG14 (D-096): nothing found is N(m(x₀), C(0)); a singular system
+        // under GSLIB's policy is its prior around m(x₀).
+        let grid = square(3);
+        let means = varying_mean(&grid);
+        let cfg = GaussianConfig::new(
+            model(0.0, 2.0, 4.0),
+            local_mean(&means, LocalMeanUnits::Data),
+            GaussianPolicies::default(),
+        );
+        let sim = GaussianSimulation::new(&cfg, &[], &grid, &search(data_search(5.0, 0, 8), 0.5))
+            .unwrap();
+        let us = uniforms(52, 2 * grid.len());
+        let realization = run(&sim, &us).0.unwrap();
+        for (position, &node) in path_of(&sim, &us).order().iter().enumerate() {
+            let deviate = standard_normal_quantile(us[grid.len() + position]).unwrap();
+            let expected = 2.0f64.sqrt().mul_add(deviate, means[node]);
+            let value = realization.values[node].unwrap();
+            assert!(
+                (value - expected).abs() < 1e-15,
+                "node {node}: {value} vs {expected}"
+            );
+        }
+
+        let one = square(1);
+        let twins = [sample(0.2, 0.3, 1.0), sample(0.2, 0.3, -1.0)];
+        let legacy = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            local_mean(&[0.7], LocalMeanUnits::Data),
+            GaussianPolicies::gslib(),
+        );
+        let gslib =
+            GaussianSimulation::new(&legacy, &twins, &one, &search(data_search(5.0, 0, 8), 0.5))
+                .unwrap();
+        let plan = node_plan(gslib.plan_at(&path_of(&gslib, &[0.5]), 0).unwrap().0);
+        assert!(plan.weights.is_empty(), "{plan:?}");
+        assert_eq!(
+            (plan.mean.to_bits(), plan.sd.to_bits()),
+            (0.7_f64.to_bits(), 1.0_f64.to_bits())
+        );
+    }
+
+    /// Data in their own units, and their transform (clamped tails).
+    fn units_data() -> (Vec<Sample>, GaussianTransform) {
+        let data = vec![
+            sample(0.3, 0.9, 1.0),
+            sample(1.8, 2.2, 2.0),
+            sample(3.1, 0.4, 2.0),
+            sample(2.6, 3.3, 3.5),
+            sample(0.7, 2.9, 5.0),
+            sample(3.4, 2.1, 8.0),
+        ];
+        let values: Vec<f64> = data.iter().map(Sample::value).collect();
+        let scores = ScoreTransform::new(&values, None, ScorePolicies::default()).unwrap();
+        (
+            data,
+            GaussianTransform::new(scores, Tail::Clamp, Tail::Clamp).unwrap(),
+        )
+    }
+
+    #[test]
+    fn local_mean_units() {
+        // SG15: in the data's units the grid is scored as a datum is; in
+        // normal scores it is used as is; with untransformed data the two
+        // agree, bit for bit.
+        let grid = square(4);
+        let (data, transform) = units_data();
+        let raw: Vec<f64> = (0..grid.len())
+            .map(|n| 0.4f64.mul_add(f64::from(u32::try_from(n).unwrap()), 1.5))
+            .collect();
+        let scored: Vec<f64> = raw
+            .iter()
+            .map(|&m| transform.scores().score(m).unwrap())
+            .collect();
+        let searches = search(data_search(10.0, 0, 8), 2.0);
+        let us = uniforms(53, 2 * grid.len());
+        let realize = |kriging: GaussianKriging, given: Option<&GaussianTransform>| {
+            let mut cfg =
+                GaussianConfig::new(model(0.1, 0.9, 4.0), kriging, GaussianPolicies::default());
+            if let Some(t) = given {
+                cfg = cfg.with_transform(t.clone());
+            }
+            let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
+            bits(&run(&sim, &us).0.unwrap())
+        };
+        let in_data_units = realize(local_mean(&raw, LocalMeanUnits::Data), Some(&transform));
+        let pre_scored = realize(
+            local_mean(&scored, LocalMeanUnits::NormalScores),
+            Some(&transform),
+        );
+        let raw_as_scores = realize(
+            local_mean(&raw, LocalMeanUnits::NormalScores),
+            Some(&transform),
+        );
+        assert_eq!(in_data_units, pre_scored, "data units = the scored grid");
+        assert_ne!(in_data_units, raw_as_scores, "normal scores: used as is");
+        let untransformed = |units| realize(local_mean(&scored, units), None);
+        assert_eq!(
+            untransformed(LocalMeanUnits::Data),
+            untransformed(LocalMeanUnits::NormalScores),
+            "no transform: the same"
+        );
+
+        // A mean outside the table (8 is the largest value) fails, naming
+        // its node, unless the transform maps it to the nearest end.
+        let mut high = raw;
+        high[5] = 9.0;
+        let strict = GaussianConfig::new(
+            model(0.1, 0.9, 4.0),
+            local_mean(&high, LocalMeanUnits::Data),
+            GaussianPolicies::default(),
+        )
+        .with_transform(transform.clone());
+        let err = GaussianSimulation::new(&strict, &data, &grid, &searches).unwrap_err();
+        assert!(err.to_string().contains("node 6"), "{err}");
+        let values: Vec<f64> = data.iter().map(Sample::value).collect();
+        let near = ScorePolicies {
+            outside: OutsideTable::NearestEnd,
+            ..ScorePolicies::default()
+        };
+        let nearest = GaussianTransform::new(
+            ScoreTransform::new(&values, None, near).unwrap(),
+            Tail::Clamp,
+            Tail::Clamp,
+        )
+        .unwrap();
+        let cfg = GaussianConfig::new(
+            model(0.1, 0.9, 4.0),
+            local_mean(&high, LocalMeanUnits::Data),
+            GaussianPolicies::default(),
+        )
+        .with_transform(nearest);
+        let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
+        let at_end = sim.means.as_ref().unwrap().nodes[5];
+        assert_eq!(
+            at_end.to_bits(),
+            transform.scores().score(8.0).unwrap().to_bits()
+        );
+    }
+
+    #[test]
+    fn local_mean_inputs() {
+        // SG16: missing or non-finite values, the wrong count, and a
+        // searched datum outside the grid.
+        let missing =
+            LocalMean::new(&[Some(0.1), Some(0.2), None], LocalMeanUnits::Data).unwrap_err();
+        assert!(missing.to_string().contains("node 3"), "{missing}");
+        let nan = LocalMean::new(&[Some(f64::NAN)], LocalMeanUnits::Data).unwrap_err();
+        assert!(nan.to_string().contains("node 1"), "{nan}");
+
+        let grid = square(4);
+        let means = varying_mean(&grid);
+        let searches = search(data_search(10.0, 0, 8), 2.0);
+        let short = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            local_mean(&means[..15], LocalMeanUnits::Data),
+            GaussianPolicies::default(),
+        );
+        let mismatch = GaussianSimulation::new(&short, &five_data(), &grid, &searches).unwrap_err();
+        assert!(
+            matches!(mismatch, Error::LengthMismatch { .. }),
+            "{mismatch}"
+        );
+
+        let mut outside = five_data();
+        outside.push(sample(5.2, 1.4, 0.3));
+        let strict = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            local_mean(&means, LocalMeanUnits::Data),
+            GaussianPolicies::default(),
+        );
+        let err = GaussianSimulation::new(&strict, &outside, &grid, &searches).unwrap_err();
+        assert!(err.to_string().contains("row 6"), "{err}");
+        // GSLIB's clamp: the edge cell (3, 1)'s mean.
+        let clamp = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            local_mean(&means, LocalMeanUnits::Data),
+            GaussianPolicies {
+                outside_grid: OutsideGrid::ClampToEdge,
+                ..GaussianPolicies::default()
+            },
+        );
+        let sim = GaussianSimulation::new(&clamp, &outside, &grid, &searches).unwrap();
+        assert_eq!(
+            sim.means.as_ref().unwrap().data[5].to_bits(),
+            means[3 + 4].to_bits()
+        );
+        // The two-part search's own policy governs its data: no local-mean
+        // check (its data are nodes, with their node's mean).
+        let assigned = search(
+            GaussianConditioning::AssignToNodes {
+                shared: OnSharedNode::Error,
+                outside: OutsideGrid::ClampToEdge,
+            },
+            2.0,
+        );
+        assert!(GaussianSimulation::new(&strict, &outside, &grid, &assigned).is_ok());
+    }
+
+    #[test]
+    fn a_transform_scores_the_data_and_back_transforms_the_output() {
+        // SG28 and D-092: with a transform, a realization is the
+        // back-transform of the realization of the scored data, bit for
+        // bit; a datum held at its node comes back exactly (midpoint ties).
+        let grid = square(4);
+        let (mut data, _) = units_data();
+        data.push(sample(2.5, 1.5, 2.0));
+        let values: Vec<f64> = data.iter().map(Sample::value).collect();
+        let table = ScoreTransform::new(&values, None, ScorePolicies::default()).unwrap();
+        let transform =
+            GaussianTransform::new(table, Tail::Linear(0.0), Tail::Linear(10.0)).unwrap();
+        let scored: Vec<Sample> = data
+            .iter()
+            .map(|d| {
+                Sample::new(d.location(), transform.scores().score(d.value()).unwrap()).unwrap()
+            })
+            .collect();
+        let searches = search(data_search(10.0, 0, 8), 2.0);
+        let plain = config(model(0.1, 0.9, 4.0), GaussianPolicies::default());
+        let with = plain.clone().with_transform(transform.clone());
+        let us = uniforms(54, 2 * grid.len());
+        let in_scores = run(
+            &GaussianSimulation::new(&plain, &scored, &grid, &searches).unwrap(),
+            &us,
+        )
+        .0
+        .unwrap();
+        let in_units = run(
+            &GaussianSimulation::new(&with, &data, &grid, &searches).unwrap(),
+            &us,
+        )
+        .0
+        .unwrap();
+        let expected: Vec<Option<u64>> = in_scores
+            .values
+            .iter()
+            .map(|v| v.map(|y| transform.back().apply(y).to_bits()))
+            .collect();
+        assert_eq!(bits(&in_units), expected);
+        let held = grid.node_index(Point3::new(2.5, 1.5, 0.5)).unwrap();
+        assert_eq!(
+            in_units.values[held].map(f64::to_bits),
+            Some(2.0_f64.to_bits())
+        );
+
+        // A datum the transform cannot score fails, naming its row.
+        let reference =
+            ScoreTransform::new(&[1.5, 3.0, 6.0], None, ScorePolicies::default()).unwrap();
+        let narrow = plain
+            .with_transform(GaussianTransform::new(reference, Tail::Clamp, Tail::Clamp).unwrap());
+        let err = GaussianSimulation::new(&narrow, &data, &grid, &searches).unwrap_err();
+        assert!(err.to_string().contains("row 1"), "{err}");
     }
 }
