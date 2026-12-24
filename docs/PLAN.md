@@ -61,9 +61,9 @@ forward direction (D-078).
   one-threshold kernel `simulation::sisim` was removed by the `sgsim`
   plan's step 2 (D-095).
 - **`sgsim` spec** (`docs/spec/sgsim.md`, grill session 2026-12-10 to
-  2026-12-23): decisions D-083 to D-097 and finding F-045 cover the whole
+  2026-12-23): decisions D-083 to D-098 and finding F-045 cover the whole
   of `SGSIM.FOR` on the covariance table and plan/pass, plus the
-  exact-stream mode, in 13 steps. Steps 1–7 are done: the kernel
+  exact-stream mode, in 13 steps. Steps 1–8 are done: the kernel
   `simulation::GaussianSimulation` (simple and ordinary kriging, with
   GSLIB's simple kriging below 4 neighbours counted in each realization's
   `GaussianReport`, the locally varying mean in either units, external
@@ -75,10 +75,15 @@ forward direction (D-078).
   `kriging_bench` example use it, and the old `simulation::{sgsim, sisim}`
   and `sequential.rs` are gone; GSLIB's transform
   (`transform::ScoreTransform`, power and hyperbolic tails, `gslib_gcum`)
-  is in the kernel, and the CLI moves to it in step 8.
+  is in the kernel. The `sgsim` CLI (`cli/src/sgsim.rs`) exposes every
+  option (D-095, D-098: kriging types and their grids, the transform's
+  weights, reference, tails and table, `--no-transform`,
+  `--multiple-grid`, `--unest`, `--gslib-compat`) and prints the counts;
+  each run is checked bit for bit against the library
+  (`cli/tests/sgsim.rs`).
 
-**Suggested next steps:** (A) the `sgsim` plan, step 8 (the CLI's new
-options; step 11 is independent of it); (B) the `ik3d` spec, reusing `ccdf` and
+**Suggested next steps:** (A) the `sgsim` plan, step 9 (the recipe and
+statistical fixtures; step 11, the `sortem` port, is independent of it); (B) the `ik3d` spec, reusing `ccdf` and
 `simulation::indicator`; (C) the `.par` adapter and the compatibility mode
 (D5); (D) a fixture with a wide dip tolerance, to confirm F-024.
 

@@ -101,6 +101,21 @@ purpose (docs/ROADMAP.md §2), `--gslib-compat` selects GSLIB's behaviour
 throughout: its singular test, unestimated nodes, drift frame, local-mean
 residuals, trend variance and cross-validation rule.
 
+**Gaussian simulation.** `sgsim` transforms the data to normal scores with
+GSLIB `sgsim`'s table (`--weight-col` for declustering weights, or
+`--reference FILE` for a reference distribution; `--write-table` writes
+it), simulates, and back-transforms with the tails (`--zmin`, `--zmax`,
+`--lower-tail linear|power:W`, `--upper-tail linear|power:W|hyperbolic:W`;
+without a bound, values are clamped to the table's ends); `--no-transform`
+simulates normal scores. `--kriging simple|ordinary`, or a grid file with
+one row per node, x fastest: `--local-mean` (`--local-mean-units
+data|normal-scores`), `--drift` (`--data-drift-col` for the data's own) or
+`--secondary` with `--correlation` and `--varred` (one grid, or one per
+realization). Under ordinary kriging or an external drift it prints, per
+realization, how many nodes GSLIB's rules solved another way. Leave out
+`--data` to simulate unconditionally. `--multiple-grid N`, `--unest` and
+`--gslib-compat` as for `sisim`.
+
 **Indicator simulation.** `sisim` has two forms, which cannot be mixed.
 `--threshold T` simulates one threshold, its probability the proportion of
 data at or below `T`, and writes `ind_i` (1 at or below `T`). The full form

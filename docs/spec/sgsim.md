@@ -1,12 +1,12 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
-D-083 to D-095, finding F-045; D-096 clarifies D-086, D-097 D-090); steps
-1–7 of the implementation plan are done (`simulation::GaussianSimulation`
-with simple and ordinary kriging, the locally varying mean, external drift
-and collocated cokriging, every caller on it, and
-`transform::ScoreTransform`, which the kernel takes as a
-`GaussianTransform`). GSLIB facts are in F-045, read from
+D-083 to D-095, finding F-045; D-096 clarifies D-086, D-097 D-090, D-098
+D-095's command line); steps 1–8 of the implementation plan are done
+(`simulation::GaussianSimulation` with simple and ordinary kriging, the
+locally varying mean, external drift and collocated cokriging, every
+caller on it, `transform::ScoreTransform`, which the kernel takes as a
+`GaussianTransform`, and every option on the `sgsim` command line). GSLIB facts are in F-045, read from
 `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
 ## Purpose
@@ -633,6 +633,58 @@ depend on each other.
    - Tests: SG39 and SG40, end to end bit for bit against the library (as
      `cli/tests/sisim.rs`); a mutation check of the flag wiring.
    - Depends on 2–7.
+   - **Done.** `cli/src/sgsim.rs` builds the `GaussianConfig` and
+     `GaussianSearch` the flags document (D-095, D-098): `--kriging
+     simple|ordinary`, `--local-mean` (with `--local-mean-col`,
+     `--local-mean-units`), `--drift` (`--drift-col`, `--data-drift-col`),
+     `--secondary` (`--secondary-col`, `--correlation`, `--varred`); the
+     transform from the data with `--weight-col`, or from `--reference`
+     (`--reference-value-col`, `--reference-weight-col`), with
+     `--lower-tail`/`--upper-tail` towards `--zmin`/`--zmax`, or
+     `--no-transform`; `--write-table`, `--multiple-grid`, `--unest`,
+     `--gslib-compat`. `--data` is optional. Notes:
+     - the CLI now uses GSLIB `sgsim`'s transform (D-092) in place of
+       `nscore`'s, so a given seed gives different values than before,
+       and one datum is too few for the table, as in GSLIB; the existing
+       test of octants in the node search runs with `--no-transform`;
+     - every value column read passes the sentinel guard and the data's
+       trimming limits (D-098), so a missing grid value is the library's
+       error naming the node;
+     - a partial secondary grid is an error naming the file, and so is a
+       count of grids that leaves a realization without one, before any
+       realization runs (`Collocated::grid_for(nsim − 1)`);
+     - the counts (SG39) are printed on standard output after the run,
+       one line per realization, under ordinary kriging and external
+       drift only;
+     - `--gslib-compat` selects `GaussianPolicies::gslib()`,
+       `ScorePolicies::gslib()`, GSLIB's node-table limits and, with
+       `--assign-data`, the two-part search's legacy policies, as
+       `sisim`'s; `--exact-stream` is step 13;
+     - tests (`cli/tests/sgsim.rs`): the existing flags (simple kriging,
+       linear or clamped tails, the two-part search), ordinary kriging and
+       external drift with their counts printed (some nodes, not all, in
+       every realization; the data's drift from their cells or their
+       column), the local mean in both units, cokriging with one grid and
+       with a grid per realization, too few grids (refused before any
+       file is written; reused under `--gslib-compat`), a partial grid,
+       data weights with power and hyperbolic tails and the table written
+       (bit for bit), a reference distribution trimmed by `--tmin` with
+       its weights, `--no-transform` with and without data, an
+       unconditional run from a reference distribution, `--gslib-compat`
+       with unestimated nodes written as `--unest` and multiple grids, a
+       missing grid value (refused by the guard, then named by node), and
+       20 contradictory or incomplete combinations as usage errors; each
+       run's `sim_i` equals the library's bit for bit; unit tests of
+       `validate` and of `--gslib-compat`'s policies and searches.
+   - Mutation check: 25 mutations of the flag wiring, each failing at
+     least one test: the local mean's units and column, the data's drift
+     column, `--varred` and the correlation's sign, each of
+     `--gslib-compat`'s parts (kernel policies, transform policies, node
+     table, two-part search), `--multiple-grid`, each tail option, the data
+     and reference weights, the reference's trimming, each count and
+     printing counts for other kriging, `--unest`, `--kriging ordinary`,
+     the grid-count check before running, a partial grid accepted, the
+     table's column order, and grid values left untrimmed.
 9. **Recipe and statistical fixtures** (D-094 C). The oracle recipe's
    `sgsim` case gains D-094's parameters; every fixture is regenerated
    and its outputs must stay byte-identical (R3); then the new

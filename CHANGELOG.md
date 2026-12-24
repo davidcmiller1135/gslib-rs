@@ -8,6 +8,34 @@ command line; earlier work is described in `docs/ROADMAP.md`.
 
 ### `gslib-rs sgsim`
 
+- **Every option of GSLIB `sgsim`** (`docs/spec/sgsim.md` step 8, D-095,
+  D-098):
+  - kriging: `--kriging simple|ordinary`, a locally varying mean
+    (`--local-mean`, `--local-mean-col`, `--local-mean-units
+    data|normal-scores`), an external drift (`--drift`, `--drift-col`,
+    `--data-drift-col`) or collocated cokriging (`--secondary`,
+    `--secondary-col`, `--correlation`, `--varred`, one grid or one per
+    realization);
+  - the transform: declustering weights (`--weight-col`), a reference
+    distribution (`--reference`, `--reference-value-col`,
+    `--reference-weight-col`), the tails (`--lower-tail linear|power:W`,
+    `--upper-tail linear|power:W|hyperbolic:W` towards `--zmin`/`--zmax`),
+    `--write-table FILE`, or `--no-transform` to simulate normal scores;
+  - `--multiple-grid N`, `--unest` (default −99) and `--gslib-compat`,
+    which selects GSLIB's behaviour wherever gslib-rs differs on purpose;
+  - `--data` is optional: without it the simulation is unconditional;
+  - under ordinary kriging or an external drift, each realization's count
+    of nodes GSLIB's rules solved another way is printed on standard
+    output.
+- **The normal-score transform is now GSLIB `sgsim`'s** (D-092): one table
+  row per datum, a run of tied data spanning its scores, in place of
+  `nscore`'s. Existing invocations keep their flags and output columns,
+  but a given seed gives different values. A run on a single datum with
+  the transform now fails, as GSLIB's does; give `--no-transform` or
+  `--reference`.
+- Values in the grid files, the data's drift column and a reference
+  distribution pass the same missing-value guard and `--tmin`/`--tmax` as
+  the data's values; a missing grid value is an error naming the node.
 - **It runs on the new Gaussian kernel** (`docs/spec/sgsim.md` steps 1–2)
   and keeps every flag, but a given seed gives different realizations
   than before:
