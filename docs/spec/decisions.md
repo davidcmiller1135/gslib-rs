@@ -4398,3 +4398,83 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
   (step 10) may add the sentinels if a fixture needs them.
 - Consequences: a ROADMAP §2 row; a test counts equal drifts of 2·10⁶ as
   flat.
+
+## D-098: The `sgsim` command line's shape
+- Status: decided (not asked, found while implementing step 8; the owner
+  may overturn any part)
+- Topic: sgsim.md
+- Question: D-095 lists the flags `sgsim` gains, but not how the kriging
+  type and its grids are spelled, how a grid's values are read, which
+  counts are printed where, or the transformation table's file format.
+- Options considered for each part, in order:
+  - the kriging type: `--kriging` with five values plus one grid file
+    (GSLIB's `ktype` with one `lvmfl`); or `--kriging simple|ordinary`
+    and a flag per grid (`--local-mean`, `--drift`, `--secondary`), each
+    selecting its kriging type, as `sisim`'s `--prior-means` does;
+  - a grid's values: read as numbers, as GSLIB (`SGSIM.FOR` l. 549–550);
+    or behind the sentinel guard and the data's `--tmin`/`--tmax`, as
+    `sisim`'s `--secondary` (GSLIB `sisim_gs` trims it);
+  - the counts: on every run, or only where the kriging type has a rule
+    to count; on standard output or standard error;
+  - the table: GSLIB's two bare columns at `f12.5` (l. 402–421); or a
+    GSLIB file with a header, at full precision.
+- Decision:
+  - **kriging:** `--kriging simple|ordinary` (simple without it), and
+    `--local-mean FILE`, `--drift FILE` and `--secondary FILE`, each
+    selecting its kriging type; any two of them, or one with `--kriging`,
+    is a usage error. Each has its column (`--local-mean-col`,
+    `--drift-col`, `--secondary-col`, default 4, the value column of a
+    file gslib-rs writes); `--local-mean-units data|normal-scores`;
+    `--data-drift-col` (GSLIB `isecvr`; without it a datum takes its
+    cell's drift); `--correlation` (required with `--secondary`) and
+    `--varred` (default 1, as GSLIB). The secondary file holds one grid,
+    or several one after another; a partial grid is an error, and so,
+    before any realization runs, is a count of grids that leaves a
+    realization without one (`Collocated::grid_for(nsim − 1)`);
+  - **values:** every value column read (the data's, a grid's, the data's
+    drift and the reference distribution's) passes the sentinel guard,
+    `--tmin`/`--tmax` and the non-finite policies, so a missing-value
+    code is refused or trimmed, and a trimmed grid value or datum's drift
+    is then the library's error naming the node or row (D-060). The
+    weight columns (`--weight-col`, GSLIB `iwt`; `--reference-weight-col`,
+    GSLIB `iswt`) are read as numbers, as GSLIB, their checks the
+    transform's (D-092);
+  - **transform:** `--reference FILE` with `--reference-value-col`
+    (default 1) and `--reference-weight-col` replaces the data as the
+    table's rows (GSLIB `ismooth = 1`), so `--weight-col` with it is a
+    usage error; `--lower-tail linear|power:W` needs `--zmin`,
+    `--upper-tail linear|power:W|hyperbolic:W` needs `--zmax`, a bound
+    without a tail option is linear, and no bound clamps to the table's
+    end (as before); `--no-transform` refuses every transform flag;
+    without `--data`, a transform needs `--reference` (a usage error, as
+    GSLIB stops without a file for its table, l. 334–338);
+  - **counts:** printed on standard output after the run, one line per
+    realization in order, under ordinary kriging (`ordinary_as_simple`)
+    and external drift (`without_drift`) only: the other kriging types
+    have no such rule and their counts are always 0;
+  - **table:** `--write-table FILE` writes a GSLIB file, columns `value`
+    and `normal score`, at full precision, so it reads back bit for bit.
+- Rationale: one flag per grid keeps each grid's column and units next to
+  it and makes a contradiction a usage error, as `sisim`'s full form
+  does (`AGENTS.md`, *Explicit failure over silent coercion*). Reading
+  every value column the same way applies D-021's guard wherever a
+  missing-value code could be mistaken for data, and its trimming is the
+  only way a CLI user can mark a value missing; GSLIB reads such codes as
+  numbers (ROADMAP §2 rows for missing local-mean, secondary and drift
+  values). The trimming uses the data's limits, which may be wrong for a
+  drift or secondary variable whose range differs: such a value fails
+  explicitly, naming the node, and `--no-trimming` keeps every value.
+  Standard output is otherwise empty, so the counts are easy to read by
+  a script; standard error keeps warnings and errors.
+- Consequences:
+  - the CLI moves from `nscore`'s transform to GSLIB `sgsim`'s (D-092),
+    as step 3 planned, so existing invocations keep their flags and
+    output columns but give different values for a given seed; a run on
+    a single datum with the transform now fails, as GSLIB's does ("too
+    few data for transformation"), and needs `--no-transform` or
+    `--reference` (an exception to SG40's "every existing invocation
+    still runs", flagged to the owner);
+  - `--data` becomes optional (unconditional runs, as `sisim`'s);
+  - `--zmin`/`--zmax` take negative numbers;
+  - ROADMAP §2 rows: the missing data file and the grid files' values
+    (`sgsim`), and the table's format.

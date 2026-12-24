@@ -731,13 +731,13 @@ mod cli {
         assert!(needs_flag.contains("--assign-data"), "{needs_flag}");
         // --per-octant also limits the node search, as GSLIB's noct does:
         // with one datum the data search is unaffected, so a different
-        // realization from the same seed can only come from the nodes.
-        // Linear tails keep the back-transform from mapping every score to
-        // the single datum.
+        // realization from the same seed can only come from the nodes. One
+        // datum is too few for the transformation table (D-092), so the
+        // datum is a normal score and the output is the simulated scores.
         let one = "d\n4\nX\nY\nZ\nV\n0 0 0 1\n";
-        let tails = ["--zmin", "0", "--zmax", "10"];
-        let all_nodes = sgsim_with(one, &tails).unwrap();
-        let by_octant = sgsim_with(one, &[&tails[..], &["--per-octant", "1"]].concat()).unwrap();
+        let scores = ["--no-transform"];
+        let all_nodes = sgsim_with(one, &scores).unwrap();
+        let by_octant = sgsim_with(one, &[&scores[..], &["--per-octant", "1"]].concat()).unwrap();
         assert_ne!(all_nodes, by_octant, "octants change the node search");
         // GSLIB's node table runs too.
         assert_eq!(

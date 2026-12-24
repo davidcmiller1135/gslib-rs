@@ -284,14 +284,14 @@ enum KrigingKind {
 
 /// `--lower-tail`, `--middle`, `--upper-tail`.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum TailSpec {
+pub(crate) enum TailSpec {
     Linear,
     Power(f64),
     Tabulated,
     Hyperbolic(f64),
 }
 
-fn parse_tail(spec: &str) -> Result<TailSpec, String> {
+pub(crate) fn parse_tail(spec: &str) -> Result<TailSpec, String> {
     let omega = |w: &str| {
         w.parse::<f64>()
             .map_err(|e| format!("{spec:?}: exponent {w:?}: {e}"))
