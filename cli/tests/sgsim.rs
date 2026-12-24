@@ -547,7 +547,8 @@ mod sgsim {
             .arg("sgsim")
             .args(GRID)
             .args(flags(&data, &partial))
-            .args(["--out-prefix", "unused"])
+            .arg("--out-prefix")
+            .arg(dir.path().join("partial"))
             .assert()
             .code(1)
             .stderr(contains(
@@ -743,14 +744,8 @@ mod sgsim {
             bin()
                 .arg("sgsim")
                 .args(GRID)
-                .args([
-                    "--data",
-                    &data,
-                    "--local-mean",
-                    &mean,
-                    "--out-prefix",
-                    "unused",
-                ])
+                .args(["--data", &data, "--local-mean", &mean, "--out-prefix"])
+                .arg(dir.path().join("refused"))
                 .args(MODEL)
                 .args(extra)
                 .assert()
