@@ -4082,7 +4082,7 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
 - Consequences: a ROADMAP §2 row; a test against a hand-built system; the
   external-drift statistical fixture runs gslib-rs under the legacy
   variance, and a second check confirms the default's variance against
-  the model.
+  the model (by exchangeability of the truth and a realization, D-099).
 
 ## D-090: External drift in sparse or flat neighbourhoods
 - Status: decided
@@ -4285,7 +4285,9 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
   - Where gslib-rs's default departs from GSLIB (D-089, D-091, D-092), the
     statistical case runs gslib-rs under the legacy policy, and a separate
     test checks the default against its invariant (the model's variogram,
-    the collocated variance, the spike's proportion).
+    the collocated variance, the spike's proportion). For D-089, the
+    model's variogram was replaced by exchangeability of the truth and a
+    realization (D-099, F-046).
   - **Mutation checks** for each new comparison, with counts recorded in a
     finding (PLAN §6), as D-076.
 - Rationale: statistical parity is the default level (`AGENTS.md`,
@@ -4478,3 +4480,154 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
   - `--zmin`/`--zmax` take negative numbers;
   - ROADMAP §2 rows: the missing data file and the grid files' values
     (`sgsim`), and the table's format.
+
+## Finding F-046: sgsim's statistical fixtures and their mutation checks (2026-12-24)
+From `docs/spec/sgsim.md` step 9 (D-094 C): the oracle recipe's `sgsim`
+case with D-094's parameters, eight new statistical fixtures, and the
+harness tests in `harness/tests/sgsim_stats.rs`. Reference build:
+gfortran 13.3.0, recipe `6fab9f92…` (commit `a1c5cd6`).
+
+- **R3.** With the recipe extended, every fixture was regenerated: the 85
+  existing ones changed only in `provenance.toml` (recipe hash, commit,
+  time); every output stayed byte-identical.
+- **GSLIB's reuse of the last secondary grid lasts one realization.** The
+  first draft of `stats_collocated` gave GSLIB one secondary grid for 100
+  realizations. Realization 2's read hits the end of the file and jumps
+  to `977` (`SGSIM.FOR` l. 790), so it reuses realization 1's scores, as
+  F-045 says. Realization 3's read then stops the run with "Fortran
+  runtime error: Read past ENDFILE record" at l. 790: `end=` does not
+  catch it. Under the reference build, a file of G grids therefore serves
+  at most G + 1 realizations. This was observed with gfortran 13.3.0 only;
+  no claim is made about other compilers. `OnTooFewGrids::ReuseLast`
+  reuses the last grid for every later realization, which goes beyond
+  GSLIB's one extra realization. The fixture now reads a suite of 100
+  grids, one per realization (`secondary_by_realization`, seed 26).
+- **D-094's "model's variogram" cannot test D-089's default.** Both
+  experiments ran on gslib-rs only, with `stats_drift`'s model:
+  - **Conditional:** the data (`gaussian_on_grid`) are independent
+    N(0, 1) draws, not drawn from the model, so neither variance
+    reproduces the model's variogram. At γx(1), against the model's
+    0.1865, the default gives 0.245 (+16.8 SE) and GSLIB's variance
+    0.226.
+  - **Unconditional:** external drift with previously simulated nodes
+    only is unstable. Two neighbours with nearly equal drift give
+    weights like `(m₀ − m₂)/(m₁ − m₂)`. Under the default the
+    realizations explode (mean square 56, γ about 14–31). Under GSLIB's
+    variance the run fails with `NegativeVariance` (−0.011) under the
+    default variance policy.
+
+  The test that replaces it (D-099) is exchangeability. Draw the truth
+  exactly from the model plus a drift `a₀ + β·m(x)`. Given the data,
+  `E[(truth − y₁)² − (y₁ − y₂)²]` is `σ²_e − σ²`: the error variance of the
+  system solved, less the variance drawn from. Over 2000 truths, with the
+  target's drift (1.2) outside the data's (0–0.8):
+  - the default gives 0.2875 (1.65 SE);
+  - GSLIB's variance gives 1.6631 (16.3 SE).
+
+  With 20 000 truths the default was −0.3 SE. With the target's drift
+  inside the data's (0.4), GSLIB's variance also passed: its missing
+  multipliers are then small. That is why the test extrapolates.
+- **Collocated cokriging with nothing found** (D-091). `stats_collocated`
+  was run without data and with a search radius below the node spacing,
+  over its 100 grids. Under the default, `E[(y − ρs)²]` is 0.6370, which is
+  −0.49 SE from `1 − ρ² = 0.64`, and the slope of y on s is 0.6014, 0.27 SE
+  from `ρ = 0.6`. GSLIB's rule gives 1.3515 (55 SE) and 0.0017 (−94 SE).
+- **The spike** (SG29). Under the default tie score, `stats_spike`'s
+  proportion of nodes at the tied value (30% of the data) is 0.3002,
+  0.07 SE from 0.3. Under GSLIB's score (`TieScore::GslibLocate`) it is
+  0.2862, −4.14 SE. GSLIB's score of tied data is therefore not shown to
+  fail at N = 100, and the test checks only the default.
+- **`stats_ok` was redesigned.** Its first design was `stats_conditional`
+  with `ktype = 1`: no nugget, at most 8 data and 12 nodes. That design
+  could not see OK's variance. With adjacent simulated nodes in every
+  neighbourhood, the simple-kriging weights already sum to nearly 1, so
+  OK's Lagrange multiplier is close to 0. A variance that leaves it out
+  gave 0 mismatches. Candidate designs were each run under gslib-rs with
+  and without the multiplier, on the same streams. Only a nugget with a
+  small search separated them by more than 5 SE at N = 100:
+  - without a nugget, the first design: 1.2 SE;
+  - without a nugget, at most 4 data and 4 nodes: 1.4 SE;
+  - without a nugget, 4 and 4 with a range of 2 or 3: at most 4.6 SE;
+  - a nugget of 0.3 with 4 and 4: 3.5 SE;
+  - a nugget of 0.5 with 8 and 12: 1.3 SE;
+  - a nugget of 0.5 to 0.9 with 3 or 4 data and 2 to 4 nodes: 5.3 to
+    9.3 SE.
+
+  The case now has a nugget of 0.8 (a spherical structure of 0.2, range
+  8) and at most 3 data and 3 nodes. There the variance mutation is
+  8.8 SE at γy(1), and ordinary kriging solved as simple kriging is
+  11.0 SE. GSLIB against gslib-rs: worst 2.22 SE.
+- **Mutation checks** (as D-076). Each mutation was planted in
+  `gslib_rs/src/simulation/gaussian.rs` or `transform.rs`, then
+  `harness/tests/sgsim_stats.rs` was run whole. The table gives the tests
+  that failed, and the comparison's mismatches (statistics beyond 5 SE)
+  per case:
+
+  | Mutation | Tests failed | Mismatches |
+  |---|---|---|
+  | Drift row always dropped (SG36) | comparison; drift exchangeability | `stats_drift` 2 |
+  | Local mean ignored (SG36) | comparison | `stats_local_mean` 12 |
+  | Secondary ignored, no row in the system (SG36) | comparison; collocated invariant | `stats_collocated` 1 |
+  | OK's variance without its multiplier (SG36) | comparison | `stats_ok` 12 |
+  | The node's secondary value taken as 0 | comparison; collocated invariant | `stats_collocated` 18 |
+  | Grid 1 for every realization | comparison; collocated invariant | `stats_collocated` 1 |
+  | OK solved as SK | comparison | `stats_ok` 13 |
+  | OK at any count (no SK below 4 neighbours) | none | 0 |
+  | Assigned data not informed for the node search | comparison | `stats_two_part` 4 |
+  | Multiple grid ignored | none | 0 |
+  | Reference weights ignored | comparison | `stats_reference` 2 |
+  | Hyperbolic upper tail as linear | none | 0 |
+  | Power lower tail as linear | none | 0 |
+  | Default drift variance as GSLIB's | drift exchangeability | 0 |
+  | Default nothing-found rule as GSLIB's | collocated invariant | 0 |
+  | Default tie score as GSLIB's | none | 0 |
+
+  SG36's four are caught. The four not caught are below what these
+  statistics can see at N = 100, and other tests cover them:
+  - **GSLIB's simple kriging below 4 neighbours:** such nodes are only the
+    first few of a path. Step 4's unit tests and the realization's
+    counts check the rule.
+  - **The multiple grid:** it changes only the path's order, and the
+    exact `multiple_grid` fixture checks that order bit for bit (F-017).
+  - **The tails:** they act only beyond the table's end scores, on half
+    the first or last row's weight. Step 3's unit tests check them, and
+    step 10's (A) fixtures will check them bit for bit.
+  - **The default's tie score:** at −4.14 SE it is within the 5 SE bound.
+
+## D-099: External drift's default variance is tested by exchangeability
+- Status: decided (not asked, found while implementing step 9; the owner
+  may overturn it)
+- Topic: sgsim.md (harness.md)
+- Question: D-094 checks D-089's default variance against "the model's
+  variogram". F-046 shows that this check cannot work: conditional data
+  are not drawn from the model, and unconditional external drift has
+  unbounded weights. What replaces it?
+- Options:
+  - the model's variogram in an unconditional case, which explodes;
+  - the model's variogram in a conditional case, which is biased by the
+    data whichever variance is used;
+  - exchangeability of the truth and a realization given the data, on
+    exact draws from the model plus a drift;
+  - only the hand-built system of step 6's unit tests.
+- Decision: **exchangeability.** Draw the truth by Cholesky from
+  `stats_drift`'s model plus `a₀ + β·m(x)` (`a₀ = 0.5`, `β = 3`), at one
+  node and five data. The target's drift lies outside the data's range.
+  The test requires
+  `|E[(truth − y₁)² − (y₁ − y₂)²]| ≤ 5 SE` over 2000 truths, where `y₁`
+  and `y₂` are two realizations given the same data. GSLIB's variance
+  must fail the same test, beyond 5 SE. The test is
+  `external_drift_default_makes_the_truth_exchangeable` in
+  `harness/tests/sgsim_stats.rs`.
+- Rationale:
+  - **Independent of the implementation** (`AGENTS.md`, *Test invariants
+    and contracts independently of the implementation*). The truth comes
+    from the model alone, and the statistic's expectation is 0 exactly
+    when the variance drawn from is the error variance of the system
+    solved, whatever `a₀` and `β`.
+  - **It separates the two variances.** It shows GSLIB's defect (16.3 SE
+    in F-046's run), which the model's variogram could not do.
+- Consequences:
+  - D-094's "the model's variogram" no longer applies to D-089. D-094's
+    text is left as written and points here;
+  - the collocated variance (D-091) and the spike (SG29) keep D-094's
+    invariants.
