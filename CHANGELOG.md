@@ -67,6 +67,11 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   errors by default; `GaussianPolicies::gslib()` selects GSLIB's
   behaviour for each. `random::open_uniforms` draws the uniforms it takes
   from a realization's stream.
+- `simulation::GaussianKriging::Ordinary` (`docs/spec/sgsim.md` step 4,
+  D-087): ordinary kriging in `GaussianSimulation`, with GSLIB's rule that
+  a node with fewer than `GSLIB_ORDINARY_MIN_NEIGHBOURS` (4) data and
+  nodes is solved by simple kriging. `GaussianRealization` gains a
+  `report` (`GaussianReport`) counting those nodes.
 - `transform::ScoreTransform` (`docs/spec/sgsim.md` step 3, D-092): GSLIB
   `sgsim`'s normal-score transform, one table row per reference value, so
   a run of tied data keeps its spike through the back-transform. Tied data

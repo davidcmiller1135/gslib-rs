@@ -28,7 +28,9 @@
 //!    l. 941–943, the same at the unit sill `sgsim` expects).
 //!
 //! Simple kriging is around 0, the normal-score mean (GSLIB's `gmean` for
-//! `ktype = 0`).
+//! `ktype = 0`). Ordinary kriging ([`GaussianKriging::Ordinary`]) is
+//! GSLIB's rule: simple kriging below [`GSLIB_ORDINARY_MIN_NEIGHBOURS`]
+//! neighbours, counted in each realization's [`GaussianReport`] (D-087).
 //!
 //! A plan depends on the values of nothing: whether a node is informed
 //! depends only on the path and on the data's geometry. So positions are
@@ -59,7 +61,7 @@ use nalgebra::DVector;
 use crate::error::{Error, Result, check_lengths};
 use crate::geometry::Point3;
 use crate::kriging::{VarianceReport, checked_variance};
-use crate::linalg::{Rank, gslib_ksol_singular, solve_spd, symmetric_matrix};
+use crate::linalg::{Rank, gslib_ksol_singular, solve_general, solve_spd, symmetric_matrix};
 use crate::model::CovarianceModel;
 use crate::random::gslib_path_with;
 use crate::sample::Sample;
@@ -110,7 +112,23 @@ pub struct GaussianSearch {
 pub enum GaussianKriging {
     /// Simple kriging around 0, the normal-score mean (GSLIB `ktype = 0`).
     Simple,
+    /// Ordinary kriging (GSLIB `ktype = 1`): the weights sum to 1 and the
+    /// variance includes the Lagrange multiplier,
+    /// `C(0) − Σ wᵢ Cᵢ₀ − μ` (`SGSIM.FOR` l. 1424–1432, 1517–1526).
+    ///
+    /// **GSLIB's rule, kept by default (D-087):** a node with fewer than
+    /// [`GSLIB_ORDINARY_MIN_NEIGHBOURS`] data and nodes in its system is
+    /// solved by simple kriging around 0 instead (l. 948–951), and one with
+    /// none is drawn from N(0, C(0)), so that sparse neighbourhoods do not
+    /// inflate the variance. Each realization counts these nodes
+    /// ([`GaussianReport::ordinary_as_simple`]).
+    Ordinary,
 }
+
+/// Under [`GaussianKriging::Ordinary`], a node's system needs at least this
+/// many data and nodes, or it is solved by simple kriging (GSLIB's 4,
+/// `SGSIM.FOR` l. 951; D-087).
+pub const GSLIB_ORDINARY_MIN_NEIGHBOURS: usize = 4;
 
 /// Two data within L1 [`GSLIB_AT_NODE`] of one node under the data search
 /// (D-085).
@@ -256,6 +274,8 @@ struct NodePlan {
     weights: Vec<f64>,
     mean: f64,
     sd: f64,
+    /// Under ordinary kriging, solved by simple kriging (D-087).
+    ordinary_as_simple: bool,
 }
 
 /// One realization: a value per node, x fastest.
@@ -264,6 +284,29 @@ pub struct GaussianRealization {
     /// The simulated value or the datum held, in normal-score units; `None`
     /// for a node left unestimated under [`OnTooFewData::Unestimated`].
     pub values: Vec<Option<f64>>,
+    /// What GSLIB's rules for sparse neighbourhoods did (SG39).
+    pub report: GaussianReport,
+}
+
+/// The counts of one realization's nodes that GSLIB's rules for sparse
+/// neighbourhoods solved another way (D-087; SG39). They depend on the
+/// realization's path, so differ between realizations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub struct GaussianReport {
+    /// Under [`GaussianKriging::Ordinary`], the simulated nodes with fewer
+    /// than [`GSLIB_ORDINARY_MIN_NEIGHBOURS`] data and nodes, none
+    /// included, which were solved by simple kriging; 0 under simple
+    /// kriging.
+    pub ordinary_as_simple: usize,
+}
+
+impl GaussianReport {
+    const fn count(&mut self, plan: &NodePlan) {
+        if plan.ordinary_as_simple {
+            self.ordinary_as_simple += 1;
+        }
+    }
 }
 
 /// A datum's value at a node.
@@ -444,6 +487,7 @@ impl<'a> GaussianSimulation<'a> {
     {
         let path = self.path(uniform);
         let mut values = self.start();
+        let mut report = GaussianReport::default();
         let len = path.order.len();
         let mut start = 0;
         while start < len {
@@ -461,10 +505,11 @@ impl<'a> GaussianSimulation<'a> {
                 if let Some(slot) = values.get_mut(node) {
                     *slot = Some(value);
                 }
+                report.count(&plan);
             }
             start = positions.end;
         }
-        Ok(GaussianRealization { values })
+        Ok(GaussianRealization { values, report })
     }
 
     /// The fused loop: each node planned from the current state and drawn
@@ -474,6 +519,7 @@ impl<'a> GaussianSimulation<'a> {
     fn fused(&self, uniform: &mut impl FnMut() -> f64) -> Result<GaussianRealization> {
         let order = gslib_path_with(uniform, self.grid, self.multiple_grid);
         let mut values = self.start();
+        let mut report = GaussianReport::default();
         let mut informed: Vec<bool> = self
             .fixed
             .iter()
@@ -492,8 +538,9 @@ impl<'a> GaussianSimulation<'a> {
             if let Some(flag) = informed.get_mut(node) {
                 *flag = true;
             }
+            report.count(&plan);
         }
-        Ok(GaussianRealization { values })
+        Ok(GaussianRealization { values, report })
     }
 
     /// The data's values at the nodes they fix.
@@ -531,13 +578,14 @@ impl<'a> GaussianSimulation<'a> {
             .map_err(at_node(node, target))?;
         neighbours.extend(nodes.into_iter().map(Neighbour::Node));
         if neighbours.is_empty() {
-            // Simple kriging with no data (D-086).
+            // Simple kriging with no data (D-086), under OK too (D-087).
             let c0 = self.config.model().sill();
             return Ok(Planned::Node(NodePlan {
                 neighbours,
                 weights: Vec::new(),
                 mean: 0.0,
                 sd: c0.max(0.0).sqrt(),
+                ordinary_as_simple: self.config.kriging() == GaussianKriging::Ordinary,
             }));
         }
         self.krige(node, target, neighbours)
@@ -556,8 +604,8 @@ impl<'a> GaussianSimulation<'a> {
         [ca[0] - cb[0], ca[1] - cb[1], ca[2] - cb[2]]
     }
 
-    /// The simple-kriging plan of `node` from its neighbours: data first,
-    /// nearest first, then nodes in the node search's order (`krige`).
+    /// The kriging plan of `node` from its neighbours: data first, nearest
+    /// first, then nodes in the node search's order (`krige`).
     fn krige(&self, node: usize, target: Point3, neighbours: Vec<Neighbour>) -> Result<NodePlan> {
         let model = self.config.model();
         let location = |nb: Neighbour| match nb {
@@ -578,38 +626,70 @@ impl<'a> GaussianSimulation<'a> {
                 .unwrap_or_else(|| model.covariance(target, location(*a))),
             Neighbour::Datum(_) => model.covariance(target, location(*a)),
         };
-        let matrix = symmetric_matrix(&neighbours, between);
-        let rhs: Vec<f64> = neighbours.iter().map(to_target).collect();
+        let mut matrix = symmetric_matrix(&neighbours, between);
+        let mut rhs: Vec<f64> = neighbours.iter().map(to_target).collect();
         let policies = self.config.policies();
         let legacy = policies.singular == GaussianSingular::GslibPrior;
+        let c0 = model.sill();
+        // D-087: OK only with enough neighbours, else SK.
+        let kriging = self.config.kriging();
+        let ordinary = kriging == GaussianKriging::Ordinary
+            && neighbours.len() >= GSLIB_ORDINARY_MIN_NEIGHBOURS;
+        let ordinary_as_simple = kriging == GaussianKriging::Ordinary && !ordinary;
+        let system = if ordinary {
+            "ordinary Gaussian"
+        } else {
+            "simple Gaussian"
+        };
+        if ordinary {
+            // GSLIB's unbias row and column of 1s (l. 1424–1432). Scaled to
+            // the sill here, as `kt3d`'s, which keeps the rank test unit-free
+            // and changes no weight; the legacy policy keeps GSLIB's 1s, for
+            // its pivot test. The variance below is the same either way: the
+            // multiplier's term is `x[n]·rhs[n]`.
+            let border = if legacy || !(c0.is_finite() && c0 > 0.0) {
+                1.0
+            } else {
+                c0
+            };
+            let n = neighbours.len();
+            matrix = matrix.resize(n + 1, n + 1, border);
+            if let Some(corner) = matrix.get_mut((n, n)) {
+                *corner = 0.0;
+            }
+            rhs.push(border);
+        }
         // GSLIB solves one equation as `r/a`, untested (l. 1491).
-        if legacy && neighbours.len() > 1 && gslib_ksol_singular(matrix.clone()) {
+        if legacy && matrix.nrows() > 1 && gslib_ksol_singular(matrix.clone()) {
             return Ok(NodePlan {
                 neighbours: Vec::new(),
                 weights: Vec::new(),
                 mean: 0.0,
                 sd: 1.0,
+                ordinary_as_simple,
             });
         }
         let rank = if legacy { Rank::Report } else { Rank::Enforce };
-        let solved = solve_spd(
-            matrix,
-            &DVector::from_column_slice(&rhs),
-            "simple Gaussian",
-            rank,
-        )?;
-        let weights: Vec<f64> = solved.x.iter().copied().collect();
-        // GSLIB's `cstdev = cbb − Σ s(i)·rr(i)`, in neighbour order.
-        let c0 = model.sill();
-        let variance = weights
+        let b = DVector::from_column_slice(&rhs);
+        let solved = if ordinary {
+            solve_general(matrix, &b, system, rank)?
+        } else {
+            solve_spd(matrix, &b, system, rank)?
+        };
+        // GSLIB's `cstdev = cbb − Σ s(i)·rr(i)`, in neighbour order, then
+        // `− s(na+1)` under OK (l. 1517–1527).
+        let variance = solved
+            .x
             .iter()
             .zip(&rhs)
             .fold(c0, |v, (w, r)| (-w).mul_add(*r, v));
+        let weights: Vec<f64> = solved.x.iter().take(neighbours.len()).copied().collect();
         Ok(NodePlan {
             neighbours,
             weights,
             mean: 0.0,
-            sd: standard_deviation(variance, solved.cond, c0, target, policies.variance)?,
+            sd: standard_deviation(variance, solved.cond, c0, target, system, policies.variance)?,
+            ordinary_as_simple,
         })
     }
 
@@ -642,10 +722,10 @@ fn standard_deviation(
     cond: f64,
     c0: f64,
     target: Point3,
+    system: &'static str,
     report: VarianceReport,
 ) -> Result<f64> {
-    checked_variance(variance, cond, c0, target, "simple Gaussian", report)
-        .map(|v| v.max(0.0).sqrt())
+    checked_variance(variance, cond, c0, target, system, report).map(|v| v.max(0.0).sqrt())
 }
 
 /// GSLIB's data at nodes under the data search (`SGSIM.FOR` l. 856–883,
@@ -697,7 +777,7 @@ fn fix_near_nodes(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kriging::simple_kriging_solution;
+    use crate::kriging::{ordinary_kriging_solution, simple_kriging_solution};
     use crate::model::{Kind, Structure, VariogramModel};
     use crate::simulation::Axis;
     use rand::distr::Open01;
@@ -961,21 +1041,24 @@ mod tests {
                 Some(1),
             ),
         ];
-        for (case, (policies, conditioning, levels)) in cases.into_iter().enumerate() {
-            let cfg = config(model(0.1, 0.9, 5.0), policies);
+        let krigings = [GaussianKriging::Simple, GaussianKriging::Ordinary];
+        for (case, ((policies, conditioning, levels), kriging)) in cases
+            .into_iter()
+            .flat_map(|c| krigings.map(|k| (c, k)))
+            .enumerate()
+        {
+            let cfg = GaussianConfig::new(model(0.1, 0.9, 5.0), kriging, policies);
             let mut searches = search(conditioning, 4.0);
             searches.multiple_grid = levels;
             let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
             for seed in 0..3 {
                 let us = uniforms(10 + seed, 2 * grid.len());
                 let (planned, drawn) = run(&sim, &us);
+                let planned = planned.unwrap();
                 let mut fused_drawn = 0;
                 let fused = sim.fused(&mut replay(&us, &mut fused_drawn)).unwrap();
-                assert_eq!(
-                    bits(&planned.unwrap()),
-                    bits(&fused),
-                    "case {case}, seed {seed}"
-                );
+                assert_eq!(bits(&planned), bits(&fused), "case {case}, seed {seed}");
+                assert_eq!(planned.report, fused.report, "case {case}, seed {seed}");
                 assert_eq!(drawn, fused_drawn, "case {case}: the same draws");
             }
         }
@@ -1138,7 +1221,7 @@ mod tests {
         // SG10.
         let target = Point3::new(0.0, 0.0, 0.0);
         let sd = |variance: f64, report: VarianceReport| {
-            standard_deviation(variance, 10.0, 1.0, target, report)
+            standard_deviation(variance, 10.0, 1.0, target, "simple Gaussian", report)
         };
         let sd_bits =
             |variance: f64, report: VarianceReport| sd(variance, report).unwrap().to_bits();
@@ -1360,5 +1443,214 @@ mod tests {
             Some(1.0_f64.to_bits()),
             "edge node"
         );
+    }
+
+    // --- ordinary kriging (D-087; SG13, SG39) ---------------------------
+
+    /// Six data around the one node of `square(1)`, at (0.5, 0.5); none
+    /// within L1 `GSLIB_AT_NODE` of it.
+    fn around_one_node() -> Vec<Sample> {
+        vec![
+            sample(0.0, 1.2, 0.4),
+            sample(1.3, 0.1, -1.1),
+            sample(-0.8, -0.4, 0.9),
+            sample(2.0, 1.9, 0.2),
+            sample(-1.5, 1.0, -0.6),
+            sample(0.9, -1.7, 1.4),
+        ]
+    }
+
+    /// The plan of the one node of `square(1)` with the nearest `max` data.
+    fn one_node_plan(kriging: GaussianKriging, policies: GaussianPolicies, max: usize) -> NodePlan {
+        let grid = square(1);
+        let data = around_one_node();
+        let cfg = GaussianConfig::new(model(0.2, 1.3, 4.0), kriging, policies);
+        let searches = search(data_search(10.0, 0, max), 0.5);
+        let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
+        let path = path_of(&sim, &[0.5]);
+        node_plan(sim.plan_at(&path, 0).unwrap().0)
+    }
+
+    #[test]
+    fn ordinary_kriging_below_four_neighbours_is_simple() {
+        // SG13: with 1-3 data, OK's plan is SK's, bit for bit, and counted.
+        for policies in [GaussianPolicies::default(), GaussianPolicies::gslib()] {
+            for max in 1..GSLIB_ORDINARY_MIN_NEIGHBOURS {
+                let ok = one_node_plan(GaussianKriging::Ordinary, policies, max);
+                let sk = one_node_plan(GaussianKriging::Simple, policies, max);
+                assert_eq!(ok.neighbours.len(), max);
+                let weight_bits =
+                    |p: &NodePlan| p.weights.iter().map(|w| w.to_bits()).collect::<Vec<_>>();
+                assert_eq!(weight_bits(&ok), weight_bits(&sk), "{max} data");
+                assert_eq!(ok.sd.to_bits(), sk.sd.to_bits(), "{max} data");
+                assert!(
+                    ok.ordinary_as_simple && !sk.ordinary_as_simple,
+                    "{max} data"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_kriging_from_four_neighbours() {
+        // SG13: with 4 or more data, the weights sum to 1 and the weights and
+        // variance are those of an independent OK solve (in variograms, with
+        // its own scaling), at a sill of 1.5 with a nugget; under GSLIB's
+        // policies too, whose border is GSLIB's 1s.
+        let data = around_one_node();
+        let target = square(1).node(0);
+        let cov = model(0.2, 1.3, 4.0);
+        for policies in [GaussianPolicies::default(), GaussianPolicies::gslib()] {
+            for max in GSLIB_ORDINARY_MIN_NEIGHBOURS..=data.len() {
+                let plan = one_node_plan(GaussianKriging::Ordinary, policies, max);
+                assert!(!plan.ordinary_as_simple, "{max} data");
+                let rows: Vec<Sample> = plan
+                    .neighbours
+                    .iter()
+                    .map(|nb| match nb {
+                        Neighbour::Datum(row) => data[*row],
+                        Neighbour::Node(i) => panic!("node {i} in a one-node grid"),
+                    })
+                    .collect();
+                assert_eq!(rows.len(), max);
+                let sum: f64 = plan.weights.iter().sum();
+                assert!(
+                    (sum - 1.0).abs() < 1e-12,
+                    "{max} data: weights sum to {sum}"
+                );
+                let reference = ordinary_kriging_solution(&rows, target, cov.variogram()).unwrap();
+                for (w, r) in plan.weights.iter().zip(&reference.weights) {
+                    assert!((w - r).abs() < 1e-12, "{max} data: weight {w} vs {r}");
+                }
+                let variance = plan.sd * plan.sd;
+                let expected = reference.estimate.variance;
+                assert!(
+                    (variance - expected).abs() < 1e-12,
+                    "{max} data: {variance} vs {expected}"
+                );
+                // OK's variance exceeds SK's: the multiplier's term.
+                let sk = one_node_plan(GaussianKriging::Simple, policies, max);
+                assert!(variance > sk.sd * sk.sd, "{max} data");
+            }
+        }
+    }
+
+    #[test]
+    fn realizations_count_the_nodes_solved_by_simple_kriging() {
+        // SG13, SG39: on a line of 6 nodes whose node search finds every
+        // earlier node, position p has p neighbours (plus the data), so OK
+        // solves exactly the positions with 4 or more, whatever the path; a
+        // node search of at most 3 never reaches 4; SK counts nothing.
+        let grid = line(6, 0.5, 1.0);
+        let two = [sample(1.2, 0.3, 0.8), sample(4.1, 0.6, -0.5)];
+        let cases: [(&[Sample], usize, usize); 4] =
+            [(&[], 8, 4), (&[], 3, 6), (&two, 8, 2), (&two, 1, 6)];
+        for (data, max_nodes, expected) in cases {
+            for kriging in [GaussianKriging::Simple, GaussianKriging::Ordinary] {
+                let cfg = GaussianConfig::new(
+                    model(0.0, 1.0, 20.0),
+                    kriging,
+                    GaussianPolicies::default(),
+                );
+                let mut searches = search(data_search(30.0, 0, 8), 30.0);
+                searches.max_nodes = max_nodes;
+                let sim = GaussianSimulation::new(&cfg, data, &grid, &searches).unwrap();
+                for seed in 0..3 {
+                    let us = uniforms(40 + seed, 2 * grid.len());
+                    let realization = run(&sim, &us).0.unwrap();
+                    let counted = realization.report.ordinary_as_simple;
+                    let want = if kriging == GaussianKriging::Ordinary {
+                        expected
+                    } else {
+                        0
+                    };
+                    assert_eq!(
+                        counted,
+                        want,
+                        "{} data, {max_nodes} nodes, {kriging:?}",
+                        data.len()
+                    );
+                    // Each plan agrees: OK's weights sum to 1.
+                    let path = path_of(&sim, &us);
+                    for (position, planned) in plans(&sim, &path).into_iter().enumerate() {
+                        let plan = node_plan(planned);
+                        let found = data.len() + position.min(max_nodes);
+                        assert_eq!(plan.neighbours.len(), found, "position {position}");
+                        let ordinary = kriging == GaussianKriging::Ordinary
+                            && found >= GSLIB_ORDINARY_MIN_NEIGHBOURS;
+                        assert_eq!(
+                            plan.ordinary_as_simple,
+                            kriging == GaussianKriging::Ordinary && !ordinary
+                        );
+                        if ordinary {
+                            let sum: f64 = plan.weights.iter().sum();
+                            assert!((sum - 1.0).abs() < 1e-12, "position {position}: {sum}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ordinary_with_nothing_found_is_the_prior() {
+        // SG13: a node with no neighbours under OK is N(0, C(0)), counted.
+        let grid = square(4);
+        let cfg = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            GaussianKriging::Ordinary,
+            GaussianPolicies::default(),
+        );
+        let searches = search(data_search(5.0, 0, 8), 0.5);
+        let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
+        let us = uniforms(5, 2 * grid.len());
+        let realization = run(&sim, &us).0.unwrap();
+        assert_eq!(realization.report.ordinary_as_simple, grid.len());
+        let path = path_of(&sim, &us);
+        for (position, &node) in path.order().iter().enumerate() {
+            let expected = standard_normal_quantile(us[grid.len() + position]).unwrap();
+            assert_eq!(
+                realization.values[node].map(f64::to_bits),
+                Some(expected.to_bits())
+            );
+        }
+    }
+
+    #[test]
+    fn a_singular_ordinary_system() {
+        // D-086 under OK: two data at one location give a singular system,
+        // an error by default and GSLIB's prior N(0, 1) under its policy.
+        let grid = square(1);
+        let data = [
+            sample(0.0, 1.2, 0.4),
+            sample(0.0, 1.2, -0.3),
+            sample(1.3, 0.1, -1.1),
+            sample(-0.8, -0.4, 0.9),
+        ];
+        let searches = search(data_search(10.0, 0, 8), 0.5);
+        let default = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            GaussianKriging::Ordinary,
+            GaussianPolicies::default(),
+        );
+        let strict = GaussianSimulation::new(&default, &data, &grid, &searches).unwrap();
+        let err = run(&strict, &[0.5, 0.5]).0.unwrap_err();
+        assert!(
+            matches!(source(&err), Error::SingularSystem { .. }),
+            "{err}"
+        );
+        let legacy = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            GaussianKriging::Ordinary,
+            GaussianPolicies::gslib(),
+        );
+        let gslib = GaussianSimulation::new(&legacy, &data, &grid, &searches).unwrap();
+        let path = path_of(&gslib, &[0.5]);
+        let plan = node_plan(gslib.plan_at(&path, 0).unwrap().0);
+        assert!(
+            plan.weights.is_empty() && plan.sd.to_bits() == 1.0_f64.to_bits(),
+            "{plan:?}"
+        );
+        assert!(!plan.ordinary_as_simple, "solved by OK's rule, singular");
     }
 }

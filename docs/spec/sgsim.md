@@ -1,9 +1,9 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
-D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–3 of the
-implementation plan are done (`simulation::GaussianSimulation`, with every
-caller on it, and `transform::ScoreTransform`). GSLIB facts are in F-045, read from
+D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–4 of the
+implementation plan are done (`simulation::GaussianSimulation` with simple
+and ordinary kriging, every caller on it, and `transform::ScoreTransform`). GSLIB facts are in F-045, read from
 `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
 ## Purpose
@@ -430,6 +430,35 @@ depend on each other.
 4. **Ordinary kriging** (D-087) and the realization report.
    - Tests: SG13; SG39's counts in the library.
    - Depends on 1.
+   - **Done.** `GaussianKriging::Ordinary`, `GSLIB_ORDINARY_MIN_NEIGHBOURS`
+     (4), and `GaussianRealization::report`, a `GaussianReport` whose
+     `ordinary_as_simple` counts the simulated nodes solved by simple
+     kriging under OK. Notes:
+     - the count includes nodes with no neighbours (drawn from
+       N(0, C(0))), as D-087's rule covers them: under OK it is the number
+       of simulated nodes not solved by OK. A singular OK system under
+       `GaussianSingular::GslibPrior` is not counted: OK's rule applied,
+       and GSLIB's prior replaced it (D-086);
+     - the system is GSLIB's, in covariances, with the unbias row and
+       column scaled to the sill, as `kt3d`'s, which keeps D-055's rank
+       test unit-free and changes no weight; at the unit sill it is
+       GSLIB's matrix exactly. Under `GaussianSingular::GslibPrior` the
+       border is GSLIB's 1s, for `ksol`'s pivot test. The variance is
+       `C(0) − Σ wᵢ Cᵢ₀ − μ`, in GSLIB's order;
+     - tests: OK's plan with 1–3 data equals SK's bit for bit; with 4–6
+       data the weights sum to 1 and the weights and variance equal
+       `kriging::ordinary_kriging_solution`'s (variograms, its own
+       scaling) within `1e-12`, at a sill of 1.5 with a nugget, under both
+       policy sets; the count on a line of nodes whose node search finds
+       every earlier node (position p has p neighbours plus the data), for
+       every path; nothing found under OK; a singular OK system under both
+       policies; the planned and fused loops and 1, 2 and 8 threads give
+       the same report.
+   - Mutation checks: 10 mutations (the threshold either way, the
+     multiplier's term in the variance, the unbias corner, the unbias
+     right-hand side, the fallback flag, nothing found uncounted, the pass
+     not counting, the legacy prior counted, the multiplier kept as a
+     weight) each fail at least one test.
 5. **Locally varying mean** (D-088), both units.
    - Tests: SG14–SG16.
    - ROADMAP §2: data outside the grid for the local mean (legacy clamp).
