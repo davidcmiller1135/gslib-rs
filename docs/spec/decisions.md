@@ -4372,7 +4372,10 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
 - Consequences: a ROADMAP §2 row; SG12's wording; step 10 sets the exact
   mode's variance to 1. Step 6 applies it to external drift with nothing
   found too (D-090's N(0, 1) is the unit-sill case), and SG13's and SG18's
-  wording says so.
+  wording says so. Step 7 does the same for collocated cokriging: its
+  one-equation system's variance is `C(0) − ρ²` (D-091's `1 − ρ²` at the
+  unit sill) and its legacy, GSLIB's draw ignoring the secondary, is
+  N(0, C(0)); SG21's wording says so.
 
 ## D-097: External drift's flat test uses the drift's own span
 - Status: decided (not asked, found while implementing step 6; the owner

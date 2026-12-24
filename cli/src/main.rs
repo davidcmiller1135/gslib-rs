@@ -496,7 +496,7 @@ fn simulate_gaussian(args: &SgsimArgs) -> AppResult {
                 realization: i,
                 source: Box::new(e),
             };
-            let simulated = gaussian_realization(&simulation, &mut open_uniforms(stream))
+            let simulated = gaussian_realization(&simulation, i, &mut open_uniforms(stream))
                 .map_err(in_realization)?;
             // The default policies leave no node unestimated.
             let original_units = simulated

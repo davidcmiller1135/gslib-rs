@@ -67,6 +67,18 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   errors by default; `GaussianPolicies::gslib()` selects GSLIB's
   behaviour for each. `random::open_uniforms` draws the uniforms it takes
   from a realization's stream.
+- `simulation::GaussianKriging::Collocated` (`docs/spec/sgsim.md` step 7,
+  D-091): collocated cokriging with a secondary variable (`Collocated`:
+  one or more grids, the correlation and `varred`). Each grid becomes
+  normal scores by rank; one grid serves every realization, or
+  realization k takes grid k (`Collocated::grid_for`). A node with no
+  neighbours is drawn from the one-equation collocated system.
+  `GaussianPolicies` gains `too_few_grids` and `collocated_nothing_found`,
+  which select GSLIB's reuse of the last grid and its draw ignoring the
+  secondary.
+- **Breaking:** `GaussianSimulation::realization`, `realization_with` and
+  `parallel::gaussian_realization` take the realization's index (from 0),
+  which picks the secondary grid under collocated cokriging.
 - `simulation::GaussianKriging::ExternalDrift` (`docs/spec/sgsim.md`
   step 6, D-089, D-090): kriging with an external drift
   (`ExternalDrift`: the grid's drift and, optionally, the data's). Where
