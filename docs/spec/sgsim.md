@@ -257,7 +257,8 @@ implementation plan.
 - **SG23 (grids per realization).** One grid serves every realization;
   with `nsim` or more, realization k uses grid k, transformed on its own.
   2 to `nsim − 1` whole grids are `Error::InvalidInput` (legacy: the last
-  grid reused); a partial grid, or a missing value, is always
+  grid reused, where GSLIB's reference build stops after one more
+  realization, F-046); a partial grid, or a missing value, is always
   `Error::InvalidInput`. Tests: one test per case, and realization k
   equal for 1 and 4 threads.
 
@@ -693,6 +694,59 @@ depend on each other.
    invariant tests.
    - Tests: SG29, SG36; mutation checks with counts in a finding.
    - Depends on 3–7 (the harness calls the library).
+   - **Done.** The recipe's `sgsim` case (`oracle-case/src/sgsim.rs`)
+     takes the kriging type with its secondary file, column, `colocorr`
+     and `varred`, the weight and the data's secondary columns, the
+     transform with a reference file and columns, the tails and their
+     limits, `sstrat` and `noct`. Every fixture was regenerated and its
+     outputs stayed byte-identical (R3, F-046). Eight new statistical
+     cases, each 16 × 16 nodes with N = 100:
+     - `stats_ok`, with a nugget so that OK's multiplier matters (F-046);
+     - `stats_two_part`;
+     - `stats_local_mean` and `stats_drift`, on `secondary_on_grid`;
+     - `stats_collocated`, with a grid per realization;
+     - `stats_multiple_grid`;
+     - `stats_reference`: declustering weights falling as values rise,
+       a power lower tail and a hyperbolic upper tail;
+     - `stats_spike`: 30% of the data tied.
+
+     Four new data suites back them (`xtask/src/data.rs`, seeds 23–26).
+     `harness/tests/sgsim_stats.rs` compares each case's ensemble means,
+     and those of the two existing cases, with gslib-rs's within 5
+     combined SE, and checks that every datum is reproduced at its node
+     in every realization. The statistics are in the output's units:
+     - the variogram along x and along y at lags 1–6;
+     - the proportions below the deciles (with the transform, the
+       transform distribution's own);
+     - the correlation with the realization's secondary grid;
+     - the proportion at the tied value.
+
+     gslib-rs runs its defaults there, except D-089's, D-091's and
+     D-092's legacy policies. Notes:
+     - the defaults' invariants are three tests:
+       - external drift's variance by exchangeability of the truth and a
+         realization (D-099, replacing D-094's "model's variogram",
+         which cannot test it, F-046);
+       - collocated cokriging with nothing found, against
+         `E[(y − ρs)²] = 1 − ρ²` and slope ρ;
+       - the spike's proportion against the run's weight (SG29).
+
+       GSLIB's rules fail the first two. GSLIB's tie score is at
+       −4.1 SE in the third, so that test checks only the default;
+     - GSLIB's reuse of the last secondary grid lasts one realization
+       under the reference build: the next read aborts the run (F-046).
+       `OnTooFewGrids::ReuseLast` documents this;
+     - mutation check: 16 kernel and transform mutations (F-046). Each of
+       SG36's four is caught: the drift row always dropped, the local
+       mean ignored, the secondary ignored, and OK's variance without
+       its multiplier. So are the secondary value at the node, grid 1
+       for every realization, OK solved as SK, assigned data left
+       uninformed and reference weights ignored, and each default
+       replaced by GSLIB's rule where its invariant separates them.
+       Not caught at N = 100: GSLIB's simple kriging below 4 neighbours
+       (rare here), the multiple grid, the tails and the default's tie
+       score. The exact fixtures (`multiple_grid`, step 10's (A) cases)
+       and the transform's unit tests cover those.
 10. **Exact mode, part 1: the stream** (D-093). ACORN as one stream across
     realizations, a sequential runner, `gslib_gauinv` and `gcum`, every
     legacy policy, and N(`gmean`, 1) with nothing found whatever the sill

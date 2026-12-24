@@ -389,8 +389,11 @@ pub enum OnTooFewGrids {
     /// [`Error::InvalidInput`] naming the first realization without a grid.
     #[default]
     Error,
-    /// GSLIB's: the last grid serves every later realization (`SGSIM.FOR`
-    /// l. 782–811 reads no more and keeps the last).
+    /// The last grid serves every later realization. GSLIB keeps the last
+    /// grid when its read finds no more (`SGSIM.FOR` l. 782–811), but under
+    /// the reference build (gfortran 13.3.0) only for one realization: the
+    /// next read stops the run at l. 790 (F-046). This policy goes on
+    /// reusing the grid where GSLIB would stop.
     ReuseLast,
 }
 
