@@ -596,8 +596,8 @@ mod tests {
         use super::*;
         use crate::search::{DataSearch, OnTooFewData, SearchEllipsoid, TableExtent};
         use crate::simulation::{
-            Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies,
-            GaussianSearch, Grid,
+            Axis, ExternalDrift, GaussianConditioning, GaussianConfig, GaussianKriging,
+            GaussianPolicies, GaussianSearch, Grid,
         };
         use rand::RngExt;
         use rand::distr::Open01;
@@ -657,17 +657,23 @@ mod tests {
         /// SG5, SG38: a planned realization on 70 × 70 nodes (two chunks) is
         /// the sequential one, bit for bit, with 1, 2 and 8 threads, its
         /// report too (SG39); also with GSLIB's unestimated nodes, and under
-        /// ordinary kriging.
+        /// ordinary kriging and an external drift.
         #[test]
         fn gaussian_realizations_are_identical_for_any_thread_count() {
             let legacy = GaussianPolicies {
                 too_few_data: OnTooFewData::Unestimated,
                 ..GaussianPolicies::default()
             };
+            let drift: Vec<Option<f64>> = (0..70_u32)
+                .flat_map(|y| (0..70_u32).map(move |x| (x, y)))
+                .map(|(x, y)| Some((f64::from(x) * 0.37).sin() + (f64::from(y) * 0.21).cos()))
+                .collect();
+            let drift = GaussianKriging::ExternalDrift(ExternalDrift::new(&drift, None).unwrap());
             let cases = [
                 (GaussianPolicies::default(), 0, GaussianKriging::Simple),
                 (legacy, 2, GaussianKriging::Simple),
                 (GaussianPolicies::default(), 0, GaussianKriging::Ordinary),
+                (GaussianPolicies::default(), 0, drift),
             ];
             for (policies, min, kriging) in cases {
                 let (config, data, search) = setup(policies, min, kriging.clone());
@@ -693,13 +699,19 @@ mod tests {
                     );
                     assert_eq!(parallel.report, sequential.report, "{threads} threads");
                 }
-                // Early nodes have fewer than 4 neighbours: the count is not
-                // vacuous.
+                // Early nodes have fewer than 4 neighbours, and some none:
+                // the counts are not vacuous.
                 let counted = sequential.report.ordinary_as_simple;
                 assert_eq!(
                     counted > 0,
                     kriging == GaussianKriging::Ordinary,
                     "{counted}"
+                );
+                let without = sequential.report.without_drift;
+                assert_eq!(
+                    without > 0,
+                    matches!(kriging, GaussianKriging::ExternalDrift(_)),
+                    "{without}"
                 );
             }
         }

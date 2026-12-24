@@ -32,7 +32,9 @@
 //! GSLIB's rule: simple kriging below [`GSLIB_ORDINARY_MIN_NEIGHBOURS`]
 //! neighbours, counted in each realization's [`GaussianReport`] (D-087).
 //! With a locally varying mean ([`GaussianKriging::LocalMean`], D-088) the
-//! residuals from each cell's mean are kriged.
+//! residuals from each cell's mean are kriged. External drift
+//! ([`GaussianKriging::ExternalDrift`], D-089, D-090) adds GSLIB's drift
+//! row, dropped where the neighbours' drift is flat, which is counted too.
 //!
 //! With a transform ([`GaussianConfig::with_transform`], D-092) the data
 //! and a local mean in the data's units are scored by it, the kernel works
@@ -64,7 +66,7 @@ use std::borrow::Cow;
 use std::num::NonZeroUsize;
 use std::ops::Range;
 
-use nalgebra::DVector;
+use nalgebra::{DMatrix, DVector};
 
 use crate::error::{Error, Result, check_lengths};
 use crate::geometry::Point3;
@@ -139,6 +141,100 @@ pub enum GaussianKriging {
     /// singular system under [`GaussianSingular::GslibPrior`], the node is
     /// drawn around `m(x₀)`.
     LocalMean(LocalMean),
+    /// Kriging with an external drift (GSLIB `ktype = 3`): OK's system plus
+    /// a row of the neighbours' drift values, right-hand side the target's
+    /// (`SGSIM.FOR` l. 1424–1454), so the weights sum to 1 and reproduce
+    /// the target's drift. The drift is not transformed.
+    ///
+    /// The variance is the kriging variance of the system solved,
+    /// `C(0) − Σ wᵢ Cᵢ₀ − μ₀ − μ₁·m(x₀)` (D-089); GSLIB omits both
+    /// multipliers ([`DriftVariance::GslibOmitsMultipliers`]).
+    ///
+    /// **GSLIB's rules, kept by default (D-090):** where the neighbours'
+    /// drift values span less than [`GSLIB_FLAT_DRIFT_SPAN`] (always so with
+    /// one neighbour) the drift row is dropped and the node is solved by
+    /// OK, and a node with no neighbours is drawn from N(0, C(0)); each
+    /// realization counts these nodes ([`GaussianReport::without_drift`]).
+    /// D-087's simple kriging below 4 neighbours does not apply, as GSLIB.
+    ExternalDrift(ExternalDrift),
+}
+
+/// Under [`GaussianKriging::ExternalDrift`], neighbours whose drift values
+/// span less than this have their drift row dropped (D-090).
+///
+/// GSLIB's `EPSLON` (`SGSIM.FOR` l. 1453). GSLIB starts the drift's
+/// minimum and maximum at ±999999 (l. 1438–1439), so it would keep the row
+/// for equal drifts beyond them; the span here is the drift's own (D-097).
+pub const GSLIB_FLAT_DRIFT_SPAN: f64 = 1e-20;
+
+/// An external drift (GSLIB `ktype = 3`, D-090): one value per node, and
+/// optionally one per datum.
+///
+/// The data's are GSLIB's secondary column; without them, each searched
+/// datum takes its cell's. Under the two-part search the data are nodes,
+/// with their node's drift.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalDrift {
+    grid: Vec<f64>,
+    data: Option<Vec<f64>>,
+}
+
+impl ExternalDrift {
+    /// The drift at each node (x fastest) and, optionally, at each datum
+    /// (in data order), `None` where a file had none.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] naming the node or row if a value is missing
+    /// or not finite (D-060, D-090; GSLIB would read a missing code as a
+    /// drift, and a datum's `−99` as "take the grid's").
+    pub fn new(grid: &[Option<f64>], data: Option<&[Option<f64>]>) -> Result<Self> {
+        let present = |what: &'static str, unit: &'static str, values: &[Option<f64>]| {
+            values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| match v {
+                    Some(d) if d.is_finite() => Ok(*d),
+                    Some(d) => Err(Error::invalid(
+                        what,
+                        format!("{unit} {} has the value {d}", i + 1),
+                    )),
+                    None => Err(Error::invalid(
+                        what,
+                        format!("{unit} {} has no value", i + 1),
+                    )),
+                })
+                .collect::<Result<Vec<f64>>>()
+        };
+        Ok(Self {
+            grid: present("external drift", "node", grid)?,
+            data: data.map(|d| present("data drift", "row", d)).transpose()?,
+        })
+    }
+
+    /// The drift at each node.
+    #[must_use]
+    pub fn grid(&self) -> &[f64] {
+        &self.grid
+    }
+
+    /// The drift at each datum, if given.
+    #[must_use]
+    pub fn data(&self) -> Option<&[f64]> {
+        self.data.as_deref()
+    }
+}
+
+/// External drift's variance (D-089).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DriftVariance {
+    /// The kriging variance of the system solved:
+    /// `C(0) − Σ wᵢ Cᵢ₀ − μ₀ − μ₁·m(x₀)`, or `− μ₀` alone where the drift
+    /// row was dropped.
+    #[default]
+    Kriging,
+    /// GSLIB's: `C(0) − Σ wᵢ Cᵢ₀`, no multiplier subtracted, with the drift
+    /// row or without (`SGSIM.FOR` l. 1518–1526).
+    GslibOmitsMultipliers,
 }
 
 /// The units of a local-mean grid (D-088).
@@ -281,8 +377,11 @@ pub struct GaussianPolicies {
     pub too_few_data: OnTooFewData,
     /// A searched datum outside the grid, whose local mean is its cell's
     /// (D-088): [`OutsideGrid::ClampToEdge`] takes the nearest edge cell's,
-    /// as GSLIB's `getindx` (`SGSIM.FOR` l. 581–586).
+    /// as GSLIB's `getindx` (`SGSIM.FOR` l. 581–586). The same for a datum
+    /// taking its cell's external drift (l. 594–604).
     pub outside_grid: OutsideGrid,
+    /// External drift's variance (D-089).
+    pub drift_variance: DriftVariance,
 }
 
 impl GaussianPolicies {
@@ -295,6 +394,7 @@ impl GaussianPolicies {
             variance: VarianceReport::Raw,
             too_few_data: OnTooFewData::Unestimated,
             outside_grid: OutsideGrid::ClampToEdge,
+            drift_variance: DriftVariance::GslibOmitsMultipliers,
         }
     }
 }
@@ -412,6 +512,8 @@ struct NodePlan {
     sd: f64,
     /// Under ordinary kriging, solved by simple kriging (D-087).
     ordinary_as_simple: bool,
+    /// Under external drift, solved without the drift row (D-090).
+    without_drift: bool,
 }
 
 /// One realization: a value per node, x fastest.
@@ -433,15 +535,21 @@ pub struct GaussianRealization {
 pub struct GaussianReport {
     /// Under [`GaussianKriging::Ordinary`], the simulated nodes with fewer
     /// than [`GSLIB_ORDINARY_MIN_NEIGHBOURS`] data and nodes, none
-    /// included, which were solved by simple kriging; 0 under simple
-    /// kriging.
+    /// included, which were solved by simple kriging; 0 otherwise.
     pub ordinary_as_simple: usize,
+    /// Under [`GaussianKriging::ExternalDrift`], the simulated nodes solved
+    /// without the drift row: those whose neighbours' drift is flat (by
+    /// OK) and those with no neighbours; 0 otherwise.
+    pub without_drift: usize,
 }
 
 impl GaussianReport {
     const fn count(&mut self, plan: &NodePlan) {
         if plan.ordinary_as_simple {
             self.ordinary_as_simple += 1;
+        }
+        if plan.without_drift {
+            self.without_drift += 1;
         }
     }
 }
@@ -463,7 +571,9 @@ pub struct GaussianSimulation<'a> {
     /// The data in normal scores: scored by the transform, if any.
     data: Cow<'a, [Sample]>,
     /// The local means in normal scores, if any.
-    means: Option<Means>,
+    means: Option<Gridded>,
+    /// The external drift, if any.
+    drift: Option<Gridded>,
     grid: &'a Grid,
     search: Option<(DataSearch, SuperBlock)>,
     node_search: NodeSearch,
@@ -476,12 +586,13 @@ pub struct GaussianSimulation<'a> {
     skipped: Vec<bool>,
 }
 
-/// A local mean in normal scores (D-088).
+/// A gridded variable at the nodes and the searched data: a local mean in
+/// normal scores (D-088) or an external drift (D-090).
 #[derive(Debug)]
-struct Means {
+struct Gridded {
     /// Each node's.
     nodes: Vec<f64>,
-    /// Each datum's, its cell's (searched data only; empty otherwise).
+    /// Each searched datum's (empty without the data search).
     data: Vec<f64>,
 }
 
@@ -506,8 +617,10 @@ impl<'a> GaussianSimulation<'a> {
     /// datum outside the grid with a local mean under
     /// [`OutsideGrid::Error`] (D-088); two data at one node under
     /// [`OnTwoDataAtNode::Error`], or data breaking the two-part search's
-    /// policies; [`Error::LengthMismatch`] for a local mean without one
-    /// value per node; the node search's and the table's errors.
+    /// policies; [`Error::LengthMismatch`] for a local mean or a drift
+    /// without one value per node, or a data drift without one per datum;
+    /// a searched datum outside the grid taking its cell's drift under
+    /// [`OutsideGrid::Error`]; the node search's and the table's errors.
     pub fn new(
         config: &'a GaussianConfig,
         data: &'a [Sample],
@@ -527,7 +640,21 @@ impl<'a> GaussianSimulation<'a> {
                 if searched { &data } else { &[] },
                 config.policies().outside_grid,
             )?),
-            GaussianKriging::Simple | GaussianKriging::Ordinary => None,
+            GaussianKriging::Simple
+            | GaussianKriging::Ordinary
+            | GaussianKriging::ExternalDrift(_) => None,
+        };
+        let drift = match config.kriging() {
+            GaussianKriging::ExternalDrift(drift) => Some(external_drift(
+                drift,
+                grid,
+                &data,
+                searched,
+                config.policies().outside_grid,
+            )?),
+            GaussianKriging::Simple | GaussianKriging::Ordinary | GaussianKriging::LocalMean(_) => {
+                None
+            }
         };
         let model = config.model();
         let node_search = NodeSearch::new(
@@ -577,6 +704,7 @@ impl<'a> GaussianSimulation<'a> {
             config,
             data,
             means,
+            drift,
             grid,
             search: data_search,
             node_search,
@@ -736,17 +864,17 @@ impl<'a> GaussianSimulation<'a> {
             .unwrap_or(0.0)
     }
 
-    /// Each neighbour's local mean; empty without one.
-    fn neighbour_means(&self, neighbours: &[Neighbour]) -> Vec<f64> {
-        let Some(means) = &self.means else {
+    /// Each neighbour's value of a gridded variable; empty without one.
+    fn at_neighbours(gridded: Option<&Gridded>, neighbours: &[Neighbour]) -> Vec<f64> {
+        let Some(values) = gridded else {
             return Vec::new();
         };
         neighbours
             .iter()
             .map(|nb| {
                 match *nb {
-                    Neighbour::Datum(d) => means.data.get(d),
-                    Neighbour::Node(i) => means.nodes.get(i),
+                    Neighbour::Datum(d) => values.data.get(d),
+                    Neighbour::Node(i) => values.nodes.get(i),
                 }
                 .copied()
                 .unwrap_or(0.0)
@@ -789,8 +917,9 @@ impl<'a> GaussianSimulation<'a> {
             .map_err(at_node(node, target))?;
         neighbours.extend(nodes.into_iter().map(Neighbour::Node));
         if neighbours.is_empty() {
-            // Simple kriging with no data (D-086), under OK too (D-087),
-            // around the local mean if any (D-088).
+            // Simple kriging with no data (D-086), under OK (D-087) and
+            // external drift (D-090) too, around the local mean if any
+            // (D-088).
             let c0 = self.config.model().sill();
             return Ok(Planned::Node(NodePlan {
                 neighbours,
@@ -799,6 +928,7 @@ impl<'a> GaussianSimulation<'a> {
                 mean: self.mean_at(node),
                 sd: c0.max(0.0).sqrt(),
                 ordinary_as_simple: matches!(self.config.kriging(), GaussianKriging::Ordinary),
+                without_drift: matches!(self.config.kriging(), GaussianKriging::ExternalDrift(_)),
             }));
         }
         self.krige(node, target, neighbours)
@@ -819,6 +949,23 @@ impl<'a> GaussianSimulation<'a> {
 
     /// The kriging plan of `node` from its neighbours: data first, nearest
     /// first, then nodes in the node search's order (`krige`).
+    /// Which constraint rows a node's system has, given its number of
+    /// neighbours and their drift values: the unbias row under OK with at
+    /// least [`GSLIB_ORDINARY_MIN_NEIGHBOURS`] (D-087) and always under
+    /// external drift; the drift row under external drift where the drift
+    /// values span at least [`GSLIB_FLAT_DRIFT_SPAN`] (D-090).
+    fn constraints(&self, n: usize, drifts: &[f64]) -> (bool, bool) {
+        // The values are finite (`ExternalDrift::new`), so the span is not
+        // NaN; with one value it is 0, so one neighbour is always flat.
+        let span = drifts.iter().fold(f64::NEG_INFINITY, |m, &d| m.max(d))
+            - drifts.iter().fold(f64::INFINITY, |m, &d| m.min(d));
+        match self.config.kriging() {
+            GaussianKriging::Ordinary => (n >= GSLIB_ORDINARY_MIN_NEIGHBOURS, false),
+            GaussianKriging::ExternalDrift(_) => (true, span >= GSLIB_FLAT_DRIFT_SPAN),
+            GaussianKriging::Simple | GaussianKriging::LocalMean(_) => (false, false),
+        }
+    }
+
     fn krige(&self, node: usize, target: Point3, neighbours: Vec<Neighbour>) -> Result<NodePlan> {
         let model = self.config.model();
         let location = |nb: Neighbour| match nb {
@@ -844,34 +991,48 @@ impl<'a> GaussianSimulation<'a> {
         let policies = self.config.policies();
         let legacy = policies.singular == GaussianSingular::GslibPrior;
         let c0 = model.sill();
-        // D-087: OK only with enough neighbours, else SK.
-        let is_ordinary = matches!(self.config.kriging(), GaussianKriging::Ordinary);
-        let ordinary = is_ordinary && neighbours.len() >= GSLIB_ORDINARY_MIN_NEIGHBOURS;
-        let ordinary_as_simple = is_ordinary && !ordinary;
+        let n = neighbours.len();
+        let kriging = self.config.kriging();
+        let drifts = Self::at_neighbours(self.drift.as_ref(), &neighbours);
+        let (unbiased, with_drift) = self.constraints(n, &drifts);
+        let ordinary_as_simple = matches!(kriging, GaussianKriging::Ordinary) && !unbiased;
+        let is_drift = matches!(kriging, GaussianKriging::ExternalDrift(_));
+        let without_drift = is_drift && !with_drift;
         // D-088: the residuals from the local means, if any.
         let mean = self.mean_at(node);
-        let system = if ordinary {
-            "ordinary Gaussian"
-        } else {
-            "simple Gaussian"
+        let system = match (unbiased, with_drift) {
+            (_, true) => "external drift Gaussian",
+            (true, false) => "ordinary Gaussian",
+            (false, false) => "simple Gaussian",
         };
-        if ordinary {
-            // GSLIB's unbias row and column of 1s (l. 1424–1432). Scaled to
-            // the sill here, as `kt3d`'s, which keeps the rank test unit-free
-            // and changes no weight; the legacy policy keeps GSLIB's 1s, for
-            // its pivot test. The variance below is the same either way: the
-            // multiplier's term is `x[n]·rhs[n]`.
-            let border = if legacy || !(c0.is_finite() && c0 > 0.0) {
-                1.0
-            } else {
-                c0
-            };
-            let n = neighbours.len();
+        // GSLIB's constraint rows are scaled here, as `kt3d`'s, which keeps
+        // the rank test unit-free and changes no weight: the unbias row to
+        // the sill, the drift row to the sill over its largest |value|. The
+        // legacy policy keeps GSLIB's unscaled rows, for its pivot test. The
+        // variance is the same either way: each multiplier's term is
+        // `x[k]·rhs[k]`.
+        let border = if legacy || !(c0.is_finite() && c0 > 0.0) {
+            1.0
+        } else {
+            c0
+        };
+        if unbiased {
+            // GSLIB's unbias row and column of 1s (l. 1424–1432).
             matrix = matrix.resize(n + 1, n + 1, border);
             if let Some(corner) = matrix.get_mut((n, n)) {
                 *corner = 0.0;
             }
             rhs.push(border);
+        }
+        if with_drift {
+            let target_drift = self
+                .drift
+                .as_ref()
+                .and_then(|g| g.nodes.get(node))
+                .copied()
+                .unwrap_or(0.0);
+            let scale = if legacy { None } else { Some(border) };
+            matrix = add_drift_row(matrix, &mut rhs, &drifts, target_drift, scale);
         }
         // GSLIB solves one equation as `r/a`, untested (l. 1491).
         if legacy && matrix.nrows() > 1 && gslib_ksol_singular(matrix.clone()) {
@@ -882,30 +1043,39 @@ impl<'a> GaussianSimulation<'a> {
                 mean,
                 sd: 1.0,
                 ordinary_as_simple,
+                without_drift,
             });
         }
         let rank = if legacy { Rank::Report } else { Rank::Enforce };
         let b = DVector::from_column_slice(&rhs);
-        let solved = if ordinary {
+        let solved = if unbiased {
             solve_general(matrix, &b, system, rank)?
         } else {
             solve_spd(matrix, &b, system, rank)?
         };
         // GSLIB's `cstdev = cbb − Σ s(i)·rr(i)`, in neighbour order, then
-        // `− s(na+1)` under OK (l. 1517–1527).
+        // `− s(na+1)` under OK (l. 1517–1527); and here each multiplier
+        // under external drift (D-089), unless GSLIB's variance is asked.
+        let terms = if is_drift && policies.drift_variance == DriftVariance::GslibOmitsMultipliers {
+            n
+        } else {
+            rhs.len()
+        };
         let variance = solved
             .x
             .iter()
             .zip(&rhs)
+            .take(terms)
             .fold(c0, |v, (w, r)| (-w).mul_add(*r, v));
         let weights: Vec<f64> = solved.x.iter().take(neighbours.len()).copied().collect();
         Ok(NodePlan {
-            means: self.neighbour_means(&neighbours),
+            means: Self::at_neighbours(self.means.as_ref(), &neighbours),
             neighbours,
             weights,
             mean,
             sd: standard_deviation(variance, solved.cond, c0, target, system, policies.variance)?,
             ordinary_as_simple,
+            without_drift,
         })
     }
 
@@ -963,6 +1133,37 @@ fn score_data(data: &[Sample], scores: &ScoreTransform) -> Result<Vec<Sample>> {
         .collect()
 }
 
+/// Borders a kriging system with GSLIB's external-drift row and column:
+/// the neighbours' drift values, 0 against the unbias row and on the
+/// diagonal, right-hand side the target's drift (`SGSIM.FOR` l. 1437–1452).
+/// With `scale`, the row is multiplied by `scale / max |drift|`, which
+/// changes no weight; GSLIB's is unscaled.
+fn add_drift_row(
+    matrix: DMatrix<f64>,
+    rhs: &mut Vec<f64>,
+    drifts: &[f64],
+    target: f64,
+    scale: Option<f64>,
+) -> DMatrix<f64> {
+    let largest = drifts.iter().fold(0.0, |m: f64, d| m.max(d.abs()));
+    let factor = match scale {
+        Some(s) if largest.is_finite() && largest > 0.0 => s / largest,
+        Some(_) | None => 1.0,
+    };
+    let last = matrix.nrows();
+    let mut bordered = matrix.resize(last + 1, last + 1, 0.0);
+    for (i, d) in drifts.iter().enumerate() {
+        if let Some(e) = bordered.get_mut((i, last)) {
+            *e = d * factor;
+        }
+        if let Some(e) = bordered.get_mut((last, i)) {
+            *e = d * factor;
+        }
+    }
+    rhs.push(target * factor);
+    bordered
+}
+
 /// A local mean in normal scores (D-088): each node's value, scored in
 /// the data's units with a transform; each searched datum's, its cell's
 /// (`getindx`, `SGSIM.FOR` l. 579–586).
@@ -972,7 +1173,7 @@ fn local_means(
     grid: &Grid,
     searched: &[Sample],
     outside: OutsideGrid,
-) -> Result<Means> {
+) -> Result<Gridded> {
     check_lengths("local means and grid nodes", grid.len(), local.values.len())?;
     let nodes: Vec<f64> = match (local.units, transform) {
         (LocalMeanUnits::Data, Some(t)) => local
@@ -987,8 +1188,49 @@ fn local_means(
             .collect::<Result<_>>()?,
         (LocalMeanUnits::Data, None) | (LocalMeanUnits::NormalScores, _) => local.values.clone(),
     };
-    let data = searched
-        .iter()
+    let data = cell_values(&nodes, grid, searched, outside, "local mean")?;
+    Ok(Gridded { nodes, data })
+}
+
+/// An external drift (D-090): each node's; each searched datum's, its own
+/// where given, else its cell's (`SGSIM.FOR` l. 594–604).
+fn external_drift(
+    drift: &ExternalDrift,
+    grid: &Grid,
+    data: &[Sample],
+    searched: bool,
+    outside: OutsideGrid,
+) -> Result<Gridded> {
+    check_lengths(
+        "external drift and grid nodes",
+        grid.len(),
+        drift.grid.len(),
+    )?;
+    if let Some(own) = &drift.data {
+        check_lengths("data drift and data", data.len(), own.len())?;
+    }
+    let data = match (&drift.data, searched) {
+        (_, false) => Vec::new(),
+        (Some(own), true) => own.clone(),
+        (None, true) => cell_values(&drift.grid, grid, data, outside, "drift")?,
+    };
+    Ok(Gridded {
+        nodes: drift.grid.clone(),
+        data,
+    })
+}
+
+/// Each datum's cell's value of a gridded variable (`getindx`): a datum
+/// outside the grid is an error naming it, or (legacy) takes the nearest
+/// edge cell's.
+fn cell_values(
+    nodes: &[f64],
+    grid: &Grid,
+    data: &[Sample],
+    outside: OutsideGrid,
+    what: &str,
+) -> Result<Vec<f64>> {
+    data.iter()
         .enumerate()
         .map(|(row, d)| {
             let (cell, inside) = grid.clamped_cell(d.location());
@@ -996,7 +1238,7 @@ fn local_means(
                 return Err(Error::invalid(
                     "conditioning data",
                     format!(
-                        "row {} at {:?} is outside the grid, so has no local mean",
+                        "row {} at {:?} is outside the grid, so has no {what}",
                         row + 1,
                         d.location()
                     ),
@@ -1009,8 +1251,7 @@ fn local_means(
                     Error::invalid("conditioning data", format!("row {} has no cell", row + 1))
                 })
         })
-        .collect::<Result<_>>()?;
-    Ok(Means { nodes, data })
+        .collect()
 }
 
 /// GSLIB's data at nodes under the data search (`SGSIM.FOR` l. 856–883,
@@ -1312,7 +1553,8 @@ mod tests {
     #[test]
     fn planned_realizations_equal_the_fused_loop() {
         // SG38 (sequential half): both strategies, a multiple grid, and
-        // GSLIB's policies with unestimated nodes; SK, OK and a local mean.
+        // GSLIB's policies with unestimated nodes; SK, OK, a local mean and
+        // an external drift.
         let grid = square(12);
         let data = scattered(15);
         let cases = [
@@ -1331,10 +1573,12 @@ mod tests {
             .map(|i| Some((f64::from(u32::try_from(i).unwrap()) * 0.37).sin() * 0.5))
             .collect();
         let local = LocalMean::new(&means, LocalMeanUnits::Data).unwrap();
+        let drift = ExternalDrift::new(&means, None).unwrap();
         let krigings = [
             GaussianKriging::Simple,
             GaussianKriging::Ordinary,
             GaussianKriging::LocalMean(local),
+            GaussianKriging::ExternalDrift(drift),
         ];
         for (case, ((policies, conditioning, levels), kriging)) in cases
             .into_iter()
@@ -2315,5 +2559,378 @@ mod tests {
             .with_transform(GaussianTransform::new(reference, Tail::Clamp, Tail::Clamp).unwrap());
         let err = GaussianSimulation::new(&narrow, &data, &grid, &searches).unwrap_err();
         assert!(err.to_string().contains("row 1"), "{err}");
+    }
+
+    // --- external drift (D-089, D-090; SG17-SG19) -----------------------
+
+    fn drift_kriging(grid: &[f64], data: Option<&[f64]>) -> GaussianKriging {
+        let grid: Vec<Option<f64>> = grid.iter().copied().map(Some).collect();
+        let data: Option<Vec<Option<f64>>> = data.map(|d| d.iter().copied().map(Some).collect());
+        GaussianKriging::ExternalDrift(ExternalDrift::new(&grid, data.as_deref()).unwrap())
+    }
+
+    /// The drift at `around_one_node()`'s six data, and at the node.
+    const DATA_DRIFT: [f64; 6] = [0.4, 1.3, -0.2, 0.9, 2.1, 0.7];
+    const NODE_DRIFT: f64 = 0.8;
+
+    /// The plan of `square(1)`'s node under external drift, nearest `max`
+    /// data, the data's drift scaled by `scale`.
+    fn drift_plan(policies: GaussianPolicies, max: usize, scale: f64) -> NodePlan {
+        let grid = square(1);
+        let data = around_one_node();
+        let own: Vec<f64> = DATA_DRIFT.iter().map(|d| d * scale).collect();
+        let cfg = GaussianConfig::new(
+            model(0.2, 1.3, 4.0),
+            drift_kriging(&[NODE_DRIFT * scale], Some(&own)),
+            policies,
+        );
+        let searches = search(data_search(10.0, 0, max), 0.5);
+        let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
+        node_plan(sim.plan_at(&path_of(&sim, &[0.5]), 0).unwrap().0)
+    }
+
+    fn data_rows(plan: &NodePlan) -> Vec<usize> {
+        plan.neighbours
+            .iter()
+            .map(|nb| match nb {
+                Neighbour::Datum(row) => *row,
+                Neighbour::Node(i) => panic!("node {i} in a one-node grid"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn external_drift_variance_matches_a_hand_built_system() {
+        // SG17: 5 neighbours with a varying drift, at a sill of 1.5 with a
+        // nugget, against GSLIB's unscaled system solved by LU here: the
+        // weights, both constraints, and either variance within 1e-12·C(0).
+        let data = around_one_node();
+        let cov = model(0.2, 1.3, 4.0);
+        let c0 = cov.sill();
+        let target = square(1).node(0);
+        let gslib_variance = GaussianPolicies {
+            drift_variance: DriftVariance::GslibOmitsMultipliers,
+            ..GaussianPolicies::default()
+        };
+        for (policies, full) in [
+            (GaussianPolicies::default(), true),
+            (gslib_variance, false),
+            (GaussianPolicies::gslib(), false),
+        ] {
+            let plan = drift_plan(policies, 5, 1.0);
+            assert!(!plan.without_drift && !plan.ordinary_as_simple);
+            let rows = data_rows(&plan);
+            let n = rows.len();
+            assert_eq!(n, 5);
+            let at = |i: usize| data[rows[i]].location();
+            let mut a = DMatrix::<f64>::zeros(n + 2, n + 2);
+            let mut b = DVector::<f64>::zeros(n + 2);
+            for i in 0..n {
+                for j in 0..n {
+                    a[(i, j)] = cov.covariance(at(i), at(j));
+                }
+                a[(i, n)] = 1.0;
+                a[(n, i)] = 1.0;
+                a[(i, n + 1)] = DATA_DRIFT[rows[i]];
+                a[(n + 1, i)] = DATA_DRIFT[rows[i]];
+                b[i] = cov.covariance(at(i), target);
+            }
+            b[n] = 1.0;
+            b[n + 1] = NODE_DRIFT;
+            let x = a.lu().solve(&b).unwrap();
+            let explained: f64 = (0..n).map(|i| x[i] * b[i]).sum();
+            let expected = if full {
+                x[n + 1].mul_add(-NODE_DRIFT, c0 - explained - x[n])
+            } else {
+                c0 - explained
+            };
+            assert!(expected > 0.0, "{expected}");
+            for (i, w) in plan.weights.iter().enumerate() {
+                assert!((w - x[i]).abs() < 1e-12, "weight {i}: {w} vs {}", x[i]);
+            }
+            let sum: f64 = plan.weights.iter().sum();
+            let drift: f64 = plan
+                .weights
+                .iter()
+                .zip(&rows)
+                .map(|(w, &r)| w * DATA_DRIFT[r])
+                .sum();
+            assert!((sum - 1.0).abs() < 1e-12 && (drift - NODE_DRIFT).abs() < 1e-12);
+            let variance = plan.sd * plan.sd;
+            assert!(
+                (variance - expected).abs() < 1e-12 * c0,
+                "{variance} vs {expected}"
+            );
+        }
+        // The drift row's scaling changes no weight: a drift 1000 times
+        // larger gives the same weights.
+        let unit = drift_plan(GaussianPolicies::default(), 5, 1.0);
+        let large = drift_plan(GaussianPolicies::default(), 5, 1000.0);
+        for (w, v) in unit.weights.iter().zip(&large.weights) {
+            assert!((w - v).abs() < 1e-12, "{w} vs {v}");
+        }
+    }
+
+    #[test]
+    fn gslib_tests_the_unscaled_drift_row() {
+        // GSLIB's pivot test is absolute (`|p| < 1e-7`) and its drift row
+        // unscaled, so a small but varying drift is singular under GSLIB's
+        // policies and draws its prior N(0, 1); by default the row is
+        // scaled, so the rank test is free of the drift's units (unscaled, a
+        // drift of 1e-9 would fail it), and the system solved with the
+        // weights of a unit drift.
+        let unit = drift_plan(GaussianPolicies::default(), 5, 1.0);
+        for scale in [1e-4, 1e-9, 1e9] {
+            let scaled = drift_plan(GaussianPolicies::default(), 5, scale);
+            assert_eq!(scaled.weights.len(), 5);
+            for (w, v) in unit.weights.iter().zip(&scaled.weights) {
+                assert!((w - v).abs() < 1e-12, "{scale}: {w} vs {v}");
+            }
+        }
+        let gslib = drift_plan(GaussianPolicies::gslib(), 5, 1e-4);
+        assert!(gslib.weights.is_empty(), "{gslib:?}");
+        assert_eq!(gslib.sd.to_bits(), 1.0_f64.to_bits());
+        assert!(
+            !gslib.without_drift,
+            "the drift row was kept, then singular"
+        );
+        // At a unit drift GSLIB's test passes.
+        assert_eq!(
+            drift_plan(GaussianPolicies::gslib(), 5, 1.0).weights.len(),
+            5
+        );
+    }
+
+    #[test]
+    fn flat_drift_is_solved_by_ordinary_kriging() {
+        // SG18: one neighbour is OK's weight 1; three of equal drift are
+        // OK's weights; two of different drift solve the full system, whose
+        // weights the constraints alone fix.
+        let data = around_one_node();
+        let cov = model(0.2, 1.3, 4.0);
+        let c0 = cov.sill();
+        let target = square(1).node(0);
+        let gslib_variance = GaussianPolicies {
+            drift_variance: DriftVariance::GslibOmitsMultipliers,
+            ..GaussianPolicies::default()
+        };
+        // One neighbour: w = 1, μ₀ = c − C(0), so the variance is 2(C(0) − c);
+        // GSLIB's omits μ₀: C(0) − c.
+        for (policies, factor) in [
+            (GaussianPolicies::default(), 2.0_f64),
+            (gslib_variance, 1.0),
+        ] {
+            let one = drift_plan(policies, 1, 1.0);
+            assert!(one.without_drift);
+            assert!((one.weights[0] - 1.0).abs() < 1e-15, "{:?}", one.weights);
+            let c = cov.covariance(data[data_rows(&one)[0]].location(), target);
+            let variance = one.sd * one.sd;
+            assert!(factor.mul_add(c - c0, variance).abs() < 1e-12, "{variance}");
+        }
+
+        // Three neighbours of equal drift: with no data drift column, each
+        // takes the one cell's (these data lie outside it: the edge cell).
+        let grid = square(1);
+        let edge = GaussianPolicies {
+            outside_grid: OutsideGrid::ClampToEdge,
+            ..GaussianPolicies::default()
+        };
+        let cfg = GaussianConfig::new(cov.clone(), drift_kriging(&[NODE_DRIFT], None), edge);
+        let sim =
+            GaussianSimulation::new(&cfg, &data, &grid, &search(data_search(10.0, 0, 3), 0.5))
+                .unwrap();
+        let three = node_plan(sim.plan_at(&path_of(&sim, &[0.5]), 0).unwrap().0);
+        assert!(three.without_drift && !three.ordinary_as_simple);
+        let nearest: Vec<Sample> = data_rows(&three).iter().map(|&r| data[r]).collect();
+        let ok = ordinary_kriging_solution(&nearest, target, cov.variogram()).unwrap();
+        for (w, r) in three.weights.iter().zip(&ok.weights) {
+            assert!((w - r).abs() < 1e-12, "{w} vs {r}");
+        }
+        assert!(three.sd.mul_add(three.sd, -ok.estimate.variance).abs() < 1e-12);
+
+        // Two of different drift: w₁ d₁ + w₂ d₂ = m₀ and w₁ + w₂ = 1.
+        let two = drift_plan(GaussianPolicies::default(), 2, 1.0);
+        assert!(!two.without_drift);
+        let rows = data_rows(&two);
+        let (d1, d2) = (DATA_DRIFT[rows[0]], DATA_DRIFT[rows[1]]);
+        let w1 = (NODE_DRIFT - d2) / (d1 - d2);
+        assert!((two.weights[0] - w1).abs() < 1e-12 && (two.weights[1] - (1.0 - w1)).abs() < 1e-12);
+    }
+
+    #[test]
+    fn realizations_count_the_nodes_solved_without_the_drift() {
+        // SG18, SG39: on a line whose node search finds every earlier node,
+        // position 0 finds nothing and position 1 one neighbour, so a
+        // varying drift counts 2 whatever the path; a flat drift counts
+        // every node, beyond GSLIB's ±999999 too (whose span starts there,
+        // so it would call equal drifts of 2e6 varying). D-087's rule does
+        // not apply.
+        let grid = line(6, 0.5, 1.0);
+        let varying = [0.1, 0.5, -0.3, 0.8, 0.2, 1.1];
+        for (drift, expected) in [(varying, 2), ([0.4; 6], 6), ([2e6; 6], 6)] {
+            let cfg = GaussianConfig::new(
+                model(0.0, 1.0, 20.0),
+                drift_kriging(&drift, None),
+                GaussianPolicies::default(),
+            );
+            let sim =
+                GaussianSimulation::new(&cfg, &[], &grid, &search(data_search(30.0, 0, 8), 30.0))
+                    .unwrap();
+            for seed in 0..3 {
+                let report = run(&sim, &uniforms(60 + seed, 2 * grid.len()))
+                    .0
+                    .unwrap()
+                    .report;
+                assert_eq!(report.without_drift, expected, "{drift:?}");
+                assert_eq!(report.ordinary_as_simple, 0);
+            }
+        }
+        // Nothing found under external drift is N(0, C(0)), counted.
+        let cfg = GaussianConfig::new(
+            model(0.0, 1.0, 20.0),
+            drift_kriging(&varying, None),
+            GaussianPolicies::default(),
+        );
+        let sim = GaussianSimulation::new(&cfg, &[], &grid, &search(data_search(30.0, 0, 8), 0.5))
+            .unwrap();
+        let us = uniforms(63, 2 * grid.len());
+        let realization = run(&sim, &us).0.unwrap();
+        assert_eq!(realization.report.without_drift, grid.len());
+        for (position, &node) in path_of(&sim, &us).order().iter().enumerate() {
+            let expected = standard_normal_quantile(us[grid.len() + position]).unwrap();
+            assert_eq!(
+                realization.values[node].map(f64::to_bits),
+                Some(expected.to_bits())
+            );
+        }
+        // Simple kriging counts nothing.
+        let sk = config(model(0.0, 1.0, 20.0), GaussianPolicies::default());
+        let simple =
+            GaussianSimulation::new(&sk, &[], &grid, &search(data_search(30.0, 0, 8), 30.0))
+                .unwrap();
+        assert_eq!(run(&simple, &us).0.unwrap().report.without_drift, 0);
+    }
+
+    #[test]
+    fn drift_inputs() {
+        // SG19: a datum's own drift where given, else its cell's; missing
+        // values, wrong counts, a datum outside the grid.
+        let grid = square(4);
+        let cells = varying_mean(&grid);
+        let data = five_data();
+        let searches = search(data_search(10.0, 0, 8), 2.0);
+        let build = |kriging: GaussianKriging, policies: GaussianPolicies, rows: &[Sample]| {
+            let cfg = GaussianConfig::new(model(0.0, 1.0, 4.0), kriging, policies);
+            GaussianSimulation::new(&cfg, rows, &grid, &searches).map(|sim| sim.drift.unwrap().data)
+        };
+        let own = [0.3, -0.1, 0.7, 1.9, 0.0];
+        let given = build(
+            drift_kriging(&cells, Some(&own)),
+            GaussianPolicies::default(),
+            &data,
+        )
+        .unwrap();
+        assert_eq!(given, own);
+        let from_cells = build(
+            drift_kriging(&cells, None),
+            GaussianPolicies::default(),
+            &data,
+        )
+        .unwrap();
+        // Cells of the data at (0.3, 0.9), (1.8, 2.2), (3.1, 0.4), (2.6, 3.3)
+        // and (0.7, 2.9).
+        let expected: Vec<f64> = [0, 1 + 4 * 2, 3, 2 + 4 * 3, 4 * 2]
+            .iter()
+            .map(|&c| cells[c])
+            .collect();
+        assert_eq!(from_cells, expected);
+
+        let mut outside = data.clone();
+        outside.push(sample(5.2, 1.4, 0.3));
+        let err = build(
+            drift_kriging(&cells, None),
+            GaussianPolicies::default(),
+            &outside,
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("row 6"), "{err}");
+        let clamp = GaussianPolicies {
+            outside_grid: OutsideGrid::ClampToEdge,
+            ..GaussianPolicies::default()
+        };
+        let edge = build(drift_kriging(&cells, None), clamp, &outside).unwrap();
+        assert_eq!(
+            edge[5].to_bits(),
+            cells[3 + 4].to_bits(),
+            "the edge cell (3, 1)"
+        );
+        let mut own_outside = own.to_vec();
+        own_outside.push(0.5);
+        assert!(
+            build(
+                drift_kriging(&cells, Some(&own_outside)),
+                GaussianPolicies::default(),
+                &outside
+            )
+            .is_ok(),
+            "a datum with its own drift needs no cell"
+        );
+
+        let missing = ExternalDrift::new(&[Some(0.1), None], None).unwrap_err();
+        assert!(missing.to_string().contains("node 2"), "{missing}");
+        let nan = ExternalDrift::new(&[Some(f64::NAN)], None).unwrap_err();
+        assert!(nan.to_string().contains("node 1"), "{nan}");
+        let row = ExternalDrift::new(&[Some(0.1)], Some(&[Some(0.2), None])).unwrap_err();
+        assert!(row.to_string().contains("row 2"), "{row}");
+        let short_grid = build(
+            drift_kriging(&cells[..15], None),
+            GaussianPolicies::default(),
+            &data,
+        );
+        assert!(matches!(short_grid, Err(Error::LengthMismatch { .. })));
+        let short_data = build(
+            drift_kriging(&cells, Some(&own[..4])),
+            GaussianPolicies::default(),
+            &data,
+        );
+        assert!(matches!(short_data, Err(Error::LengthMismatch { .. })));
+    }
+
+    #[test]
+    fn a_singular_drift_system() {
+        // D-086 under external drift: two data at one location are an error
+        // by default, GSLIB's prior N(0, 1) under its policy.
+        let grid = square(1);
+        let data = [
+            sample(0.0, 1.2, 0.4),
+            sample(0.0, 1.2, -0.3),
+            sample(1.3, 0.1, -1.1),
+            sample(-0.8, -0.4, 0.9),
+        ];
+        let own = [0.2, 0.2, 1.0, -0.5];
+        let searches = search(data_search(10.0, 0, 8), 0.5);
+        let strict = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            drift_kriging(&[0.3], Some(&own)),
+            GaussianPolicies::default(),
+        );
+        let sim = GaussianSimulation::new(&strict, &data, &grid, &searches).unwrap();
+        let err = run(&sim, &[0.5, 0.5]).0.unwrap_err();
+        assert!(
+            matches!(source(&err), Error::SingularSystem { .. }),
+            "{err}"
+        );
+        let legacy = GaussianConfig::new(
+            model(0.0, 1.0, 4.0),
+            drift_kriging(&[0.3], Some(&own)),
+            GaussianPolicies::gslib(),
+        );
+        let gslib = GaussianSimulation::new(&legacy, &data, &grid, &searches).unwrap();
+        let plan = node_plan(gslib.plan_at(&path_of(&gslib, &[0.5]), 0).unwrap().0);
+        assert!(
+            plan.weights.is_empty() && plan.sd.to_bits() == 1.0_f64.to_bits(),
+            "{plan:?}"
+        );
+        assert!(!plan.without_drift, "the drift varied");
     }
 }

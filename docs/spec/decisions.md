@@ -4066,7 +4066,7 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
 - Question: Under external drift GSLIB's variance is `C(0) − Σ wᵢ Cᵢ₀`:
   neither Lagrange term is subtracted (`SGSIM.FOR` l. 1518–1526; only OK
   subtracts its one), so every node is drawn with the wrong conditional
-  variance. When the drift row is dropped (l. 1455) the system is OK's,
+  variance. When the drift row is dropped (l. 1453) the system is OK's,
   but its multiplier is still not subtracted. How is the defect treated?
 - Options: fix, with GSLIB's variance as a legacy policy; fix with no
   legacy policy (as D-081); GSLIB's by default.
@@ -4370,4 +4370,28 @@ Read from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC` for the
   the unit sill `sgsim` expects, the two are bit for bit the same, so
   every fixture and every result with a unit sill is unaffected.
 - Consequences: a ROADMAP §2 row; SG12's wording; step 10 sets the exact
-  mode's variance to 1.
+  mode's variance to 1. Step 6 applies it to external drift with nothing
+  found too (D-090's N(0, 1) is the unit-sill case), and SG13's and SG18's
+  wording says so.
+
+## D-097: External drift's flat test uses the drift's own span
+- Status: decided (not asked, found while implementing step 6; the owner
+  may overturn it)
+- Topic: sgsim.md
+- Question: GSLIB tests the neighbours' drift for flatness with
+  `edmax − edmin < EPSLON`, starting `edmin` at 999999 and `edmax` at
+  −999999 (`SGSIM.FOR` l. 1438–1453). Equal drift values above 999999 (or
+  below −999999) therefore never update one of the two, the span looks
+  large, the drift row is kept, and the system is singular: GSLIB draws
+  its prior. Does gslib-rs reproduce the starting values?
+- Options: the drift's own span (min and max of the values); GSLIB's
+  ±999999 starting values, by default or as a legacy policy.
+- Decision: the drift's own span, in every mode, with no legacy policy.
+- Rationale: `AGENTS.md`, *Do not treat legacy agreement as proof of
+  correctness*: the starting values are sentinels, and D-090's rule (flat
+  neighbours are solved by OK) is meant for every drift. Under the default
+  policies GSLIB's behaviour would be a singular-system error, not a
+  result. Drift values beyond ±999999 are rare; the exact-stream mode
+  (step 10) may add the sentinels if a fixture needs them.
+- Consequences: a ROADMAP §2 row; a test counts equal drifts of 2·10⁶ as
+  flat.

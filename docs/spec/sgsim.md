@@ -1,9 +1,10 @@
 # Spec: sgsim (sequential Gaussian simulation)
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
-D-083 to D-095, finding F-045; D-096 clarifies D-086); steps 1–5 of the
-implementation plan are done (`simulation::GaussianSimulation` with simple
-and ordinary kriging and the locally varying mean, every caller on it, and
+D-083 to D-095, finding F-045; D-096 clarifies D-086, D-097 D-090); steps
+1–6 of the implementation plan are done (`simulation::GaussianSimulation`
+with simple and ordinary kriging, the locally varying mean and external
+drift, every caller on it, and
 `transform::ScoreTransform`, which the kernel takes as a
 `GaussianTransform`). GSLIB facts are in F-045, read from
 `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
@@ -197,7 +198,8 @@ implementation plan.
 - **SG13 (OK).** Under OK, a node with at least 4 data and nodes is drawn
   from N(OK estimate, OK variance), the variance including the Lagrange
   multiplier; one with 1–3 is drawn from N(SK estimate around 0, SK
-  variance), and one with none from N(0, 1). Each realization reports the
+  variance), and one with none from N(0, C(0)) (D-096; N(0, 1) at the
+  unit sill). Each realization reports the
   number of nodes solved by SK. Tests: a node with 3 neighbours gives SK's
   weights, one with 4 OK's (weights summing to 1); the count equals the
   number of such nodes in a small hand-checked case.
@@ -225,8 +227,9 @@ implementation plan.
   hand-built system of 5 neighbours with a varying drift, both policies,
   within `1e-12·C(0)`.
 - **SG18 (flat drift).** Under external drift, a node whose neighbours'
-  drift values span less than `1e-20` is solved by OK, and one with no
-  neighbours is drawn from N(0, 1); with 2 or more neighbours of varying
+  drift values span less than `1e-20` (their own span, D-097) is solved
+  by OK, and one with no neighbours is drawn from N(0, C(0)) (D-096;
+  N(0, 1) at the unit sill); with 2 or more neighbours of varying
   drift, the full system is solved, however few they are. Each realization
   reports the number of nodes solved without the drift row. Tests: one
   neighbour (OK's weight 1), three neighbours of equal drift (OK's
@@ -511,6 +514,62 @@ depend on each other.
    - Tests: SG17–SG19.
    - ROADMAP §2: external drift's variance.
    - Depends on 4 (the OK system and the report).
+   - **Done.** `GaussianKriging::ExternalDrift(ExternalDrift)`: OK's
+     system plus GSLIB's drift row and column (l. 1437–1453), the drift
+     row dropped where the neighbours' drift spans less than
+     `GSLIB_FLAT_DRIFT_SPAN` (`1e-20`, l. 1453). `ExternalDrift::new`
+     takes the grid's drift and, optionally, the data's; a datum without
+     its own takes its cell's, by `getindx` under
+     `GaussianPolicies::outside_grid` (l. 594–604). The variance is
+     D-089's by default, `DriftVariance::GslibOmitsMultipliers` GSLIB's
+     (`GaussianPolicies::drift_variance`). `GaussianReport::without_drift`
+     counts the nodes solved without the drift row: flat neighbours and
+     no neighbours. Notes:
+     - as OK's unbias row, the drift row is scaled here, to
+       `C(0) / max |drift|`, so the rank test does not depend on the
+       drift's units and no weight changes; the legacy policy keeps
+       GSLIB's unscaled row, so a small drift (`1e-4`) fails GSLIB's
+       absolute pivot test (`1e-7`) and draws its prior, as in GSLIB;
+     - GSLIB starts the span's minimum and maximum at ±999999
+       (l. 1438–1439), so equal drifts beyond them keep the drift row and
+       the system is singular; the span here is the drift's own (D-097,
+       not asked);
+     - nothing found draws from N(0, C(0)), as SK with no data (D-096,
+       which this extends to external drift; GSLIB's N(0, 1) at the unit
+       sill, D-090);
+     - GSLIB's `gmean` is 0 under external drift (l. 936–940), so GSLIB's
+       prior for a singular system is N(0, 1) here too, and not counted
+       (the drift row was there);
+     - a drift of the wrong length, or a data drift without one value per
+       datum, is `Error::LengthMismatch`, as step 5's local mean; a
+       missing or non-finite value is `Error::InvalidInput` naming the
+       node or row (GSLIB takes the cell's value for a datum whose column
+       holds −99, l. 597–603: a ROADMAP §2 row);
+     - SG17's and D-089's citation "l. 1455" for the flat test is l. 1453
+       (corrected in D-089);
+     - tests: 5 neighbours against GSLIB's unscaled system solved by LU,
+       under both variances and GSLIB's policies, within `1e-12·C(0)`,
+       the weights summing to 1 and reproducing the target's drift; the
+       weights unchanged by drift units from `1e-9` to `1e9`; GSLIB's
+       prior for a small drift under GSLIB's policies; one neighbour (OK's
+       weight 1, variance `2(C(0) − c)` or GSLIB's `C(0) − c`), three of
+       equal drift (`kriging::ordinary_kriging_solution`), two of
+       different drift (the weights the constraints fix); the count on a
+       line (2 with a varying drift, every node with a flat one, also
+       beyond ±999999), nothing found (N(0, C(0)) bit for bit, counted),
+       0 under SK; SG19's inputs (a datum's own drift, its cell's, an
+       outside datum, GSLIB's edge cell, missing, NaN and short inputs);
+       a singular system (an error, GSLIB's prior under its policies); the
+       planned and fused loops, and 1, 2 and 8 threads, agree under
+       external drift.
+   - Mutation checks: 22 mutations (the drift row never added or never
+     dropped, no unbias row, D-087's rule applied, GSLIB's ±999999 span,
+     the multipliers never or always subtracted or the drift's omitted,
+     the target's drift, the row's scaling in either mode and of the
+     matrix or right-hand side, the count with nothing found and its
+     increment, a datum's own drift and its cell, both length checks,
+     missing and non-finite values, the outside-grid policy) each fail at
+     least one test.
 7. **Collocated cokriging** (D-091), with the secondary's rank transform
    and the grids per realization.
    - Tests: SG20–SG23.

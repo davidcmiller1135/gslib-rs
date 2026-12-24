@@ -67,6 +67,15 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   errors by default; `GaussianPolicies::gslib()` selects GSLIB's
   behaviour for each. `random::open_uniforms` draws the uniforms it takes
   from a realization's stream.
+- `simulation::GaussianKriging::ExternalDrift` (`docs/spec/sgsim.md`
+  step 6, D-089, D-090): kriging with an external drift
+  (`ExternalDrift`: the grid's drift and, optionally, the data's). Where
+  the neighbours' drift is flat the node is solved by ordinary kriging,
+  as GSLIB, and `GaussianReport::without_drift` counts those nodes and
+  those with no neighbours. The variance includes both Lagrange
+  multipliers; `GaussianPolicies::drift_variance` selects GSLIB's, which
+  omits them. `GaussianPolicies` gains that field and `GaussianReport`
+  the count.
 - `simulation::GaussianKriging::LocalMean` (`docs/spec/sgsim.md` step 5,
   D-088): simple kriging of the residuals from a locally varying mean
   (`LocalMean`), given in the data's units (scored with the data, as
