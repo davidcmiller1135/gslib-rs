@@ -632,6 +632,38 @@ fn skewed_on_grid(rng: &mut ChaCha8Rng) -> Rows {
     Rows { names: XYZV, rows }
 }
 
+/// The number of grids in `secondary_by_realization`.
+const SECONDARY_GRIDS: u32 = 100;
+
+/// A secondary grid per realization for `sgsim`'s collocated cokriging on
+/// the 16 x 16 grid: 100 grids one after another, each x fastest, grid k
+/// `soft_on_grid`'s local mean plus its own noise (sd 0.3), to 6 decimals;
+/// no value repeated within a grid; one column, no coordinates. GSLIB's
+/// `sgsim` reads one grid per realization and stops at the second read past
+/// the end of the file (F-046), so 100 realizations need 100 grids.
+fn secondary_by_realization(rng: &mut ChaCha8Rng) -> Rows {
+    let mut rows = Vec::new();
+    for _ in 0..SECONDARY_GRIDS {
+        let mut grid: Vec<f64> = Vec::new();
+        for (x, y) in on_grid_nodes() {
+            // A value already in this grid is drawn again: GSLIB ranks ties
+            // in `sortem`'s order, gslib-rs by their midpoint (D-092).
+            let value = loop {
+                let v = rounded(0.3f64.mul_add(normal(rng), local_mean(x, y)), 6);
+                if !grid.contains(&v) {
+                    break v;
+                }
+            };
+            grid.push(value);
+        }
+        rows.extend(grid.into_iter().map(|v| vec![v]));
+    }
+    Rows {
+        names: &["S"],
+        rows,
+    }
+}
+
 /// The tied value of `spike_on_grid`.
 const SPIKE: f64 = 1.0;
 
@@ -657,7 +689,7 @@ fn spike_on_grid(rng: &mut ChaCha8Rng) -> Rows {
 }
 
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 25] = [
+pub(crate) const SUITES: [Suite; 26] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -832,6 +864,13 @@ pub(crate) const SUITES: [Suite; 25] = [
         note: "40 values at distinct node centres of a 16 x 16 grid, 12 of them (30%) exactly 1.0 and the rest lognormal around it: a spike of tied values inside the distribution for sgsim's transform (SG29).",
         build: spike_on_grid,
         format: Format::Gslib,
+    },
+    Suite {
+        name: "secondary_by_realization",
+        seed: 26,
+        note: "100 gridded secondary variables S on gaussian_on_grid's 16 x 16 grid, one after another (x fastest), each soft_on_grid's local mean plus its own noise (sd 0.3), no ties within a grid, one column: sgsim's collocated secondary, one grid per realization.",
+        build: secondary_by_realization,
+        format: Format::GslibValues,
     },
 ];
 
@@ -1143,6 +1182,16 @@ mod tests {
         let reference = column("skewed_reference", 0);
         assert!(rows.iter().all(|r| reference.contains(&r[3])));
         assert_eq!(distinct(&column("skewed_on_grid", 3)), 25);
+    }
+
+    #[test]
+    fn secondary_grids_are_whole_and_untied() {
+        let values = column("secondary_by_realization", 0);
+        assert_eq!(values.len(), 100 * 256);
+        for grid in values.chunks_exact(256) {
+            assert_eq!(distinct(grid), 256, "no ties within a grid");
+        }
+        assert_ne!(values[..256], values[256..512], "grids differ");
     }
 
     #[test]
