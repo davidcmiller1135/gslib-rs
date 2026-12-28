@@ -1,0 +1,22 @@
+schema = 1
+program = "sgsim"
+description = "Exact stream parity (D-094 A, SG34): a locally varying mean (ktype 2) in the data's units (mean_on_grid), scored by the table of weighted data with tied runs (ties_on_grid); a quarter of the means sit at a tied value, so the tie score decides those nodes' means. Linear tails to zmin 0 and zmax 9, nothing to search: each node is the back-transform of its local mean's score plus gauinv of its ACORN draw, 6 realizations from one stream."
+inputs = ["ties_on_grid.dat", "mean_on_grid.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 6
+seed = 86420
+search_radius = 0.5
+data = "ties_on_grid.dat"
+weight_column = 5
+transform = true
+tail_limits = [0.0, 9.0]
+lower_tail = { option = 1, parameter = 0.0 }
+upper_tail = { option = 1, parameter = 0.0 }
+kriging = "local_mean"
+secondary = { file = "mean_on_grid.dat", column = 1 }
+coordinate_columns = [1, 2, 3]
+variable_column = 4
