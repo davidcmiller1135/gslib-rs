@@ -1,5 +1,5 @@
 //! Sequential Gaussian simulation (GSLIB `sgsim`; `docs/spec/sgsim.md`,
-//! D-083 to D-095) on a [`Grid`], in normal-score units.
+//! D-083 to D-100) on a [`Grid`], in normal-score units.
 //!
 //! # Algorithm (per realization)
 //!
@@ -25,7 +25,8 @@
 //!    order, one per simulated node) and sets `value = Σ wᵢ yᵢ + σ·Φ⁻¹(u)`
 //!    (SG3, SG4). With nothing found the node is drawn from N(0, C(0)): simple
 //!    kriging with no data (D-086, D-096; GSLIB draws N(0, 1), `SGSIM.FOR`
-//!    l. 941–943, the same at the unit sill `sgsim` expects).
+//!    l. 941–943, the same at the unit sill `sgsim` expects, and selected by
+//!    [`NothingFoundVariance::GslibUnit`]).
 //!
 //! Simple kriging is around 0, the normal-score mean (GSLIB's `gmean` for
 //! `ktype = 0`). Ordinary kriging ([`GaussianKriging::Ordinary`]) is
@@ -64,6 +65,17 @@
 //! with `rand::distr::Open01` from the realization's own stream (D-037,
 //! D-084). The stream is consumed in a fixed order: one uniform per node for
 //! the path, then one per simulated node in path order.
+//!
+//! # The exact-stream mode (D-093, D-100)
+//!
+//! GSLIB's own realizations come from one ACORN stream across realizations
+//! ([`GaussianSimulation::gslib_stream`]), GSLIB's arithmetic
+//! ([`NormalArithmetic::Gslib`] for the configuration and its transform:
+//! `gauinv` for the deviates and the table, `gcum` and `backtr` for the
+//! back-transform) and GSLIB's policies ([`GaussianPolicies::gslib`]).
+//! Where nothing is searched, the result equals GSLIB's bit for bit (SG34,
+//! F-047). GSLIB's search orders, needed with neighbours, are steps 11–12
+//! of the plan.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -78,7 +90,7 @@ use crate::kriging::{VarianceReport, checked_variance};
 use crate::linalg::{Rank, gslib_ksol_singular, solve_general, solve_spd, symmetric_matrix};
 use crate::model::CovarianceModel;
 use crate::num::to_f64;
-use crate::random::gslib_path_with;
+use crate::random::{Acorn, gslib_path_with};
 use crate::sample::Sample;
 use crate::search::{
     DataSearch, NodeSearch, OnSharedNode, OnTooFewData, OutsideGrid, SearchEllipsoid, SuperBlock,
@@ -86,7 +98,9 @@ use crate::search::{
 };
 use crate::simulation::sis::l1;
 use crate::simulation::{CovarianceTable, GSLIB_AT_NODE, Grid, PLAN_CHUNK};
-use crate::transform::{BackTransform, ScoreTransform, Tail, standard_normal_quantile};
+use crate::transform::{
+    BackTransform, NormalArithmetic, ScoreTransform, Tail, standard_normal_quantile,
+};
 
 /// How the conditioning data enter (GSLIB `sstrat`).
 #[derive(Debug, Clone, Copy)]
@@ -405,8 +419,20 @@ pub enum CollocatedNothingFound {
     Secondary,
     /// GSLIB's: simple kriging with no data, the secondary ignored
     /// (`SGSIM.FOR` l. 939–943): N(0, C(0)), GSLIB's N(0, 1) at the unit
-    /// sill (D-096).
+    /// sill (D-096), or N(0, 1) under [`NothingFoundVariance::GslibUnit`].
     GslibIgnoresSecondary,
+}
+
+/// The variance a node with no neighbours is drawn with, under every
+/// kriging type, where it is simple kriging with no data (D-096).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NothingFoundVariance {
+    /// The model's sill C(0): simple kriging's variance with no data.
+    #[default]
+    Sill,
+    /// GSLIB's 1, whatever the sill (`SGSIM.FOR` l. 941–943): the same at
+    /// the unit sill `sgsim` expects.
+    GslibUnit,
 }
 
 /// The units of a local-mean grid (D-088).
@@ -559,6 +585,8 @@ pub struct GaussianPolicies {
     pub too_few_grids: OnTooFewGrids,
     /// A node with no neighbours under collocated cokriging (D-091).
     pub collocated_nothing_found: CollocatedNothingFound,
+    /// The variance of a node with no neighbours (D-096).
+    pub nothing_found_variance: NothingFoundVariance,
 }
 
 impl GaussianPolicies {
@@ -574,6 +602,7 @@ impl GaussianPolicies {
             drift_variance: DriftVariance::GslibOmitsMultipliers,
             too_few_grids: OnTooFewGrids::ReuseLast,
             collocated_nothing_found: CollocatedNothingFound::GslibIgnoresSecondary,
+            nothing_found_variance: NothingFoundVariance::GslibUnit,
         }
     }
 }
@@ -586,6 +615,7 @@ pub struct GaussianConfig {
     kriging: GaussianKriging,
     policies: GaussianPolicies,
     transform: Option<GaussianTransform>,
+    arithmetic: NormalArithmetic,
 }
 
 impl GaussianConfig {
@@ -605,6 +635,7 @@ impl GaussianConfig {
             kriging,
             policies,
             transform: None,
+            arithmetic: NormalArithmetic::Exact,
         }
     }
 
@@ -613,6 +644,16 @@ impl GaussianConfig {
     #[must_use]
     pub fn with_transform(mut self, transform: GaussianTransform) -> Self {
         self.transform = Some(transform);
+        self
+    }
+
+    /// The same configuration with the deviates drawn in `arithmetic`
+    /// (D-093): [`NormalArithmetic::Gslib`]'s `gauinv` takes uniforms in
+    /// [0, 1), as GSLIB's `acorni` gives them. A transform must be built in
+    /// the same arithmetic ([`ScoreTransform::with_arithmetic`]).
+    #[must_use]
+    pub const fn with_arithmetic(mut self, arithmetic: NormalArithmetic) -> Self {
+        self.arithmetic = arithmetic;
         self
     }
 
@@ -638,6 +679,12 @@ impl GaussianConfig {
     #[must_use]
     pub const fn transform(&self) -> Option<&GaussianTransform> {
         self.transform.as_ref()
+    }
+
+    /// The arithmetic of the deviates (and of the transform).
+    #[must_use]
+    pub const fn arithmetic(&self) -> NormalArithmetic {
+        self.arithmetic
     }
 }
 
@@ -812,13 +859,16 @@ impl<'a> GaussianSimulation<'a> {
     /// secondary grid without one value per node, or a data drift without
     /// one per datum;
     /// a searched datum outside the grid taking its cell's drift under
-    /// [`OutsideGrid::Error`]; the node search's and the table's errors.
+    /// [`OutsideGrid::Error`]; the node search's and the table's errors;
+    /// [`Error::InvalidInput`] for a transform built in another
+    /// [`NormalArithmetic`] than the configuration's.
     pub fn new(
         config: &'a GaussianConfig,
         data: &'a [Sample],
         grid: &'a Grid,
         search: &GaussianSearch,
     ) -> Result<Self> {
+        check_arithmetic(config)?;
         let data: Cow<'a, [Sample]> = match config.transform() {
             None => Cow::Borrowed(data),
             Some(t) => Cow::Owned(score_data(data, t.scores())?),
@@ -966,6 +1016,32 @@ impl<'a> GaussianSimulation<'a> {
     ) -> Result<GaussianRealization> {
         self.realization_with(realization, uniform, |path, positions| {
             positions.map(|p| self.plan_at(path, p)).collect()
+        })
+    }
+
+    /// GSLIB's run of realizations 0, 1, … in order, from one ACORN stream
+    /// seeded as GSLIB seeds it ([`Acorn::gslib`]): each realization
+    /// continues the stream where the previous one ended (D-093, SG30), so
+    /// realization k depends on every earlier one and they cannot run in
+    /// parallel. Take as many as needed: the iterator does not end by itself.
+    ///
+    /// The stream alone does not make GSLIB's run: the exact-stream mode
+    /// also takes [`NormalArithmetic::Gslib`] for the configuration and its
+    /// transform ([`GaussianConfig::with_arithmetic`],
+    /// [`ScoreTransform::with_arithmetic`]) and GSLIB's policies
+    /// ([`GaussianPolicies::gslib`], [`crate::transform::ScorePolicies::gslib`]).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] unless `0 < seed < 2³⁰` ([`Acorn::new`]).
+    /// Each item is [`GaussianSimulation::realization`]'s result; after an
+    /// error the iterator yields nothing more, as the stream's position is
+    /// then no longer GSLIB's.
+    pub fn gslib_stream(&self, seed: u64) -> Result<GslibRealizations<'_, 'a>> {
+        Ok(GslibRealizations {
+            simulation: self,
+            acorn: Acorn::gslib(seed)?,
+            next: 0,
+            failed: false,
         })
     }
 
@@ -1147,13 +1223,16 @@ impl<'a> GaussianSimulation<'a> {
             // external drift (D-090) and GSLIB's collocated cokriging
             // (D-091) too, around the local mean if any (D-088). Collocated
             // cokriging's own is its one-equation system, below.
-            let c0 = self.config.model().sill();
+            let sd = match self.config.policies().nothing_found_variance {
+                NothingFoundVariance::Sill => self.config.model().sill().max(0.0).sqrt(),
+                NothingFoundVariance::GslibUnit => 1.0,
+            };
             return Ok(Planned::Node(NodePlan {
                 neighbours,
                 weights: Vec::new(),
                 means: Vec::new(),
                 mean: self.mean_at(node),
-                sd: c0.max(0.0).sqrt(),
+                sd,
                 ordinary_as_simple: matches!(self.config.kriging(), GaussianKriging::Ordinary),
                 without_drift: matches!(self.config.kriging(), GaussianKriging::ExternalDrift(_)),
                 secondary: 0.0,
@@ -1360,7 +1439,7 @@ impl<'a> GaussianSimulation<'a> {
         u: f64,
     ) -> Result<f64> {
         let wrap = at_node(node, self.grid.node(node));
-        let deviate = standard_normal_quantile(u).map_err(wrap)?;
+        let deviate = self.config.arithmetic().quantile(u).map_err(wrap)?;
         let mut estimate = 0.0;
         for (k, (&nb, &w)) in plan.neighbours.iter().zip(&plan.weights).enumerate() {
             let y = match nb {
@@ -1380,6 +1459,50 @@ impl<'a> GaussianSimulation<'a> {
         let s = secondary.and_then(|g| g.get(node)).copied().unwrap_or(0.0);
         estimate = plan.secondary.mul_add(s, estimate);
         Ok(plan.sd.mul_add(deviate, estimate + plan.mean))
+    }
+}
+
+/// GSLIB's realizations in order from one ACORN stream
+/// ([`GaussianSimulation::gslib_stream`]).
+#[derive(Debug)]
+pub struct GslibRealizations<'s, 'a> {
+    simulation: &'s GaussianSimulation<'a>,
+    acorn: Acorn,
+    /// The next realization's index.
+    next: usize,
+    /// Whether a realization failed: nothing more is yielded.
+    failed: bool,
+}
+
+impl Iterator for GslibRealizations<'_, '_> {
+    type Item = Result<GaussianRealization>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.failed {
+            return None;
+        }
+        let acorn = &mut self.acorn;
+        let result = self
+            .simulation
+            .realization(self.next, &mut || acorn.next_acorni());
+        self.failed = result.is_err();
+        self.next = self.next.saturating_add(1);
+        Some(result)
+    }
+}
+
+/// A transform in the configuration's arithmetic (D-100): one table and its
+/// back-transform, and the deviates, in GSLIB's or in neither.
+fn check_arithmetic(config: &GaussianConfig) -> Result<()> {
+    match config.transform().map(|t| t.scores().table().arithmetic()) {
+        Some(table) if table != config.arithmetic() => Err(Error::invalid(
+            "transform",
+            format!(
+                "built in {table:?} arithmetic, but the deviates are drawn in {:?}",
+                config.arithmetic()
+            ),
+        )),
+        Some(_) | None => Ok(()),
     }
 }
 
@@ -1607,7 +1730,7 @@ mod tests {
     use crate::kriging::{ordinary_kriging_solution, simple_kriging_solution};
     use crate::model::{Kind, Structure, VariogramModel};
     use crate::simulation::Axis;
-    use crate::transform::{OutsideTable, ScorePolicies};
+    use crate::transform::{OutsideTable, ScorePolicies, gslib_gauinv};
     use rand::distr::Open01;
     use rand::{RngExt, SeedableRng};
     use rand_chacha::ChaCha8Rng;
@@ -3532,5 +3655,121 @@ mod tests {
         let plan = node_plan(gslib.plan_at(&path_of(&gslib, &[0.5]), 0).unwrap().0);
         assert!(plan.weights.is_empty() && plan.secondary.to_bits() == 0.0_f64.to_bits());
         assert_eq!(plan.sd.to_bits(), 1.0_f64.to_bits());
+    }
+
+    /// A simple-kriging configuration in GSLIB's arithmetic and policies,
+    /// with sill `sill`.
+    fn gslib_config(sill: f64, kriging: GaussianKriging) -> GaussianConfig {
+        GaussianConfig::new(model(0.0, sill, 4.0), kriging, GaussianPolicies::gslib())
+            .with_arithmetic(NormalArithmetic::Gslib)
+    }
+
+    #[test]
+    fn the_exact_mode_is_one_acorn_stream() {
+        // SG30 (D-093, D-096): realization 1 starts ACORN from the seed,
+        // realization k continues where k − 1 ended; with nothing found
+        // each node is gauinv(p), N(0, 1) whatever the sill.
+        let grid = square(5);
+        let searches = search(data_search(0.5, 0, 8), 0.5);
+        let cfg = gslib_config(2.5, GaussianKriging::Simple);
+        let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
+        let ours: Vec<Vec<Option<u64>>> = sim
+            .gslib_stream(69069)
+            .unwrap()
+            .take(3)
+            .map(|r| bits(&r.unwrap()))
+            .collect();
+        let mut acorn = Acorn::gslib(69069).unwrap();
+        let expected: Vec<Vec<Option<u64>>> = (0..3)
+            .map(|_| {
+                let path = crate::random::gslib_path(&mut acorn, &grid, None);
+                let mut values = vec![None; grid.len()];
+                for node in path {
+                    values[node] = Some(gslib_gauinv(acorn.next_acorni()).to_bits());
+                }
+                values
+            })
+            .collect();
+        assert_eq!(ours, expected);
+        assert_ne!(ours[0], ours[1], "the stream continues");
+        assert!(sim.gslib_stream(0).is_err(), "ACORN's seed");
+    }
+
+    #[test]
+    fn nothing_found_variance_is_the_sill_or_gslibs_one() {
+        // D-096: N(0, C(0)) by default, N(0, 1) under GSLIB's policy.
+        let grid = square(4);
+        let searches = search(data_search(0.5, 0, 8), 0.5);
+        let us = uniforms(7, 2 * grid.len());
+        for (variance, sd) in [
+            (NothingFoundVariance::Sill, 2.5_f64.sqrt()),
+            (NothingFoundVariance::GslibUnit, 1.0),
+        ] {
+            let policies = GaussianPolicies {
+                nothing_found_variance: variance,
+                ..GaussianPolicies::default()
+            };
+            let cfg = config(model(0.0, 2.5, 4.0), policies);
+            let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
+            let realization = run(&sim, &us).0.unwrap();
+            let path = path_of(&sim, &us);
+            for (position, &node) in path.order().iter().enumerate() {
+                let z = standard_normal_quantile(us[grid.len() + position]).unwrap();
+                assert_eq!(
+                    realization.values[node].map(f64::to_bits),
+                    Some((sd * z).to_bits()),
+                    "{variance:?}, node {node}"
+                );
+            }
+        }
+        // GSLIB's collocated rule with nothing found takes the same 1.
+        let legacy = gslib_config(2.5, collocated(&[&[2.0; 16]], 0.6, 1.0));
+        let sim = GaussianSimulation::new(&legacy, &[], &grid, &searches).unwrap();
+        let plan = node_plan(sim.plan_at(&path_of(&sim, &us), 0).unwrap().0);
+        assert_eq!(plan.sd.to_bits(), 1.0_f64.to_bits());
+    }
+
+    #[test]
+    fn the_stream_stops_after_an_error() {
+        // D-093: after a failed realization the stream's position is no
+        // longer GSLIB's, so nothing more is yielded.
+        let grid = square(3);
+        let searches = search(data_search(0.5, 0, 8), 0.5);
+        let mut cfg = gslib_config(1.0, collocated(&[&SECONDARY, &SECONDARY], 0.6, 1.0));
+        cfg.policies.too_few_grids = OnTooFewGrids::Error;
+        let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
+        let results: Vec<_> = sim.gslib_stream(5).unwrap().take(5).collect();
+        assert_eq!(results.len(), 3, "two grids, then an error, then nothing");
+        assert!(results[0].is_ok() && results[1].is_ok());
+        assert!(matches!(results[2], Err(Error::InvalidInput { .. })));
+    }
+
+    #[test]
+    fn a_transform_in_another_arithmetic_is_an_error() {
+        // D-100: the table, its back-transform and the deviates share one
+        // arithmetic.
+        let grid = square(2);
+        let searches = search(data_search(0.5, 0, 8), 0.5);
+        let values = [0.5, 1.0, 2.0, 4.0];
+        for (table, deviates, ok) in [
+            (NormalArithmetic::Exact, NormalArithmetic::Exact, true),
+            (NormalArithmetic::Gslib, NormalArithmetic::Gslib, true),
+            (NormalArithmetic::Exact, NormalArithmetic::Gslib, false),
+            (NormalArithmetic::Gslib, NormalArithmetic::Exact, false),
+        ] {
+            let scores =
+                ScoreTransform::with_arithmetic(&values, None, ScorePolicies::gslib(), table)
+                    .unwrap();
+            let transform =
+                GaussianTransform::new(scores, Tail::Linear(0.0), Tail::Linear(5.0)).unwrap();
+            let cfg = config(model(0.0, 1.0, 4.0), GaussianPolicies::gslib())
+                .with_transform(transform)
+                .with_arithmetic(deviates);
+            let made = GaussianSimulation::new(&cfg, &[], &grid, &searches);
+            assert_eq!(made.is_ok(), ok, "{table:?} table, {deviates:?} deviates");
+            if let Err(e) = made {
+                assert!(matches!(e, Error::InvalidInput { .. }), "{e}");
+            }
+        }
     }
 }

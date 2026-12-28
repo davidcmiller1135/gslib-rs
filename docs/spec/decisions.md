@@ -4631,3 +4631,148 @@ gfortran 13.3.0, recipe `6fab9f92…` (commit `a1c5cd6`).
     text is left as written and points here;
   - the collocated variance (D-091) and the spike (SG29) keep D-094's
     invariants.
+
+## D-100: The exact mode's arithmetic, and GSLIB's unit variance as a policy
+- Status: decided (not asked, chosen while implementing step 10; the
+  owner may overturn it)
+- Topic: sgsim.md
+- Question: D-093 says what the exact mode switches on: `gslib_gauinv`,
+  `gcum` and every legacy policy. It does not say how the library
+  selects them, and step 10's fixtures need more: `backtr`'s
+  interpolation, the order in which the weights are totalled and
+  GSLIB's N(`gmean`, 1). How are these selected?
+- Options:
+  - the normal functions: a flag on each of the table, the
+    back-transform and the kernel; or one value carried by the table and
+    the configuration;
+  - N(`gmean`, 1): a property of the exact mode only; or a named legacy
+    policy in `GaussianPolicies`, selected by `gslib()`;
+  - the weight total: GSLIB's input order in the exact mode only; or in
+    both arithmetics.
+- Decision:
+  - **`transform::NormalArithmetic { Exact, Gslib }`**, `Exact` by
+    default:
+    - **The table.** `ScoreTransform::with_arithmetic(…, Gslib)` scores
+      rows and runs with `gslib_gauinv` and stores `gslib_gcum` of each
+      score.
+    - **Its back-transform** is `backtr` itself (`BACKTR.FOR`), unfused:
+      `gcum`, then `powint` for the linear and power tails, and `locate`
+      then `powint` in the interior.
+    - **The deviates.** `GaussianConfig::with_arithmetic` draws them with
+      the same `gauinv`. A transform built in the other arithmetic is
+      `Error::InvalidInput` at `GaussianSimulation::new`.
+    - **The domain.** Under `Gslib`, `quantile` takes `0 ≤ p ≤ 1`: ACORN's
+      uniforms are in [0, 1), and `gauinv` gives ∓1e10 within 1e-10 of
+      either end. Anything else, NaN included, is an error.
+  - **`NothingFoundVariance { Sill, GslibUnit }`**, a field of
+    `GaussianPolicies`, `Sill` by default (D-096).
+    `GaussianPolicies::gslib()` selects `GslibUnit`, so `--gslib-compat`
+    also draws N(`gmean`, 1). It applies under every kriging type,
+    including GSLIB's collocated draw that ignores the secondary.
+  - **The weights are totalled in input order in both arithmetics**, as
+    GSLIB's `twt` is (`SGSIM.FOR` l. 386). The default used to total them
+    after sorting; the two orders differ only by rounding.
+  - **`GaussianSimulation::gslib_stream(seed)`** yields realizations 0,
+    1, … from one `Acorn::gslib(seed)`, and stops after a failed
+    realization. It sets neither the arithmetic nor the policies: the
+    caller does (the harness now, `--exact-stream` in step 13).
+- Rationale:
+  - **One value** keeps the table, its back-transform and the deviates in
+    one arithmetic, and a mismatch is an explicit error (`AGENTS.md`,
+    *Explicit failure over silent coercion*).
+  - **GSLIB's 1 replaces the model's variance silently.** `AGENTS.md`
+    makes such behaviour a named policy that the compatibility mode
+    selects, and D-093 makes the exact mode imply `--gslib-compat`.
+  - **The input-order total** is GSLIB's, and no worse numerically.
+  - **An iterator** keeps the realizations sequential, as one stream
+    needs (D-038). After an error the stream's position is no longer
+    GSLIB's, so the iterator ends.
+- Consequences:
+  - ROADMAP §2: the "nothing found with a sill ≠ 1" row has its legacy
+    policy; the normal quantile and CDF rows say where they are used;
+  - `GaussianPolicies` gains a field, so a struct literal must name it
+    or use `..` (CHANGELOG);
+  - the (A) fixtures run through `gslib_stream` with GSLIB's policies,
+    `ScorePolicies::gslib()` and `NormalArithmetic::Gslib` (F-047).
+
+## Finding F-047: sgsim's exact fixtures without neighbours, and their mutation check (2026-12-28)
+From `docs/spec/sgsim.md` step 10 (D-094 A): four new exact fixtures, and
+the harness test `exact_mode_reproduces_gslib` in
+`harness/tests/sgsim.rs`. Reference build: gfortran 13.3.0, recipe
+`e08d1e52…` (commit `854e2fc`).
+
+- **R3.** Two data suites were added: `ties_on_grid` (seed 27) and
+  `mean_on_grid` (seed 28). The recipe therefore changed twice, and every
+  fixture was regenerated each time. The 93 existing fixtures changed
+  only in `provenance.toml`; every output stayed byte-identical.
+- **The cases.** Each has 16 × 16 nodes and a search radius of 0.5,
+  below the node spacing of 1, so nothing is searched:
+  - `exact_ties`: weighted data with tied runs at both ends and inside,
+    their own table, linear tails; 6 realizations;
+  - `exact_reference`: no data, a weighted reference distribution, power
+    tails at both ends; 8 realizations. The sill is 2.5 (nugget 0.5 plus
+    2.0). GSLIB ignores it with nothing found, so under the default's
+    N(0, C(0)) every value would differ;
+  - `exact_hyperbolic`: data scored by a reference with equal weights, a
+    linear lower tail, a hyperbolic upper tail; 10 realizations. Its zmax
+    of 5 is just above the reference's maximum (3.916), so 15 values are
+    clamped to it;
+  - `exact_local_mean`: a local mean in the data's units, scored by the
+    tied table of `exact_ties`; 6 realizations. 73 of the 256 means sit at
+    a tied value.
+- **Result.** The kernel ran with `gslib_stream`, GSLIB's policies,
+  `ScorePolicies::gslib()` and `NormalArithmetic::Gslib`. Every value of
+  the six exact fixtures (these four, `unconditional` and
+  `multiple_grid`), 9000 in all, equals GSLIB's bit for bit. The RN7
+  prediction from the building blocks still matches `unconditional` and
+  `multiple_grid` (1320 values).
+- **A datum's tie score cannot be seen where nothing is searched.** The
+  first `exact_local_mean` used a reference without ties, and neither
+  wrong tie score was caught. A datum's score only decides its own node,
+  and any score inside a run's range back-transforms to the run's value.
+  A local mean in the data's units is scored the same way (`SGSIM.FOR`
+  l. 555–564), and that score is the node's mean (l. 939–943). So
+  `mean_on_grid` puts a quarter of its nodes at the tied values, and the
+  two tie-score mutations then change 285 and 281 values.
+- **A case's own copy of an input is not overwritten.** The generator
+  copies an input from the data suites only when the case lacks it
+  (`xtask/src/generate.rs`), so a fixture keeps the exact bytes it ran
+  with. After `mean_on_grid` changed, the first regeneration of
+  `exact_local_mean` ran on the old copy. `oracle status` compares only
+  the recipe, so it did not flag the copy. The copy was deleted and the
+  case regenerated. Whoever changes a suite must delete the copies in
+  the cases that use it.
+- **Mutation check (SG34).** 22 mutations of the library; each is run
+  against `harness/tests/sgsim.rs`. 21 are caught:
+  - **wrong tails (7):** the exact Φ in the lower tail, then in the upper
+    tail; ω in place of 1/ω in the upper and in the lower power tail; the
+    hyperbolic tail uncapped; the exact Φ for the end scores'
+    probabilities; the whole back-transform in the default arithmetic;
+  - **wrong tie scores (2):** the midpoint score in the exact mode (285
+    values differ); the run's last row instead of `locate`'s (281);
+  - **the arithmetic (5):** the exact Φ⁻¹ everywhere; the exact Φ⁻¹ for
+    the deviates only; the weights totalled after sorting; the sill
+    instead of 1 with nothing found (all 2048 values of
+    `exact_reference`); the local mean dropped;
+  - **skipped or extra uniforms (4):** one skipped between realizations;
+    each realization restarting the stream; one drawn at data nodes; one
+    draw too few for the path;
+  - **wrong paths (3):** the path reversed; the multiple grid ignored; a
+    coarse step of 2 instead of 4. The first and last also fail the RN7
+    prediction.
+
+  One is not caught: the interior's `locate` (`x(j) < x ≤ x(j+1)`)
+  replaced by a partition point (`x(j) ≤ x < x(j+1)`). The two differ
+  only where a score equals a table score exactly and the interpolation
+  from the row below rounds, `v(j) + (v(j+1) − v(j))·1 ≠ v(j+1)`. That
+  never happens in these fixtures. The unit test
+  `gslib_back_transform_is_backtr` catches it, on a table where
+  `0.7 + (2.9 − 0.7) ≠ 2.9`; its first version, without that pair, did
+  not.
+
+  The new unit tests catch ten mutations on their own: the weights
+  totalled after sorting, the default back-transform, the interior's
+  partition point, the table scored with Φ⁻¹, `quantile` taking any p,
+  the sill with nothing found, a skipped uniform, the stream continuing
+  after an error, no arithmetic check, and deviates in the default
+  arithmetic.

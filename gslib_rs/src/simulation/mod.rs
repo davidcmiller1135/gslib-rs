@@ -17,8 +17,8 @@ pub use gaussian::{
     Collocated, CollocatedNothingFound, DriftVariance, ExternalDrift, GSLIB_FLAT_DRIFT_SPAN,
     GSLIB_ORDINARY_MIN_NEIGHBOURS, GaussianConditioning, GaussianConfig, GaussianKriging,
     GaussianPath, GaussianPlan, GaussianPolicies, GaussianRealization, GaussianReport,
-    GaussianSearch, GaussianSimulation, GaussianSingular, GaussianTransform, LocalMean,
-    LocalMeanUnits, OnTooFewGrids, OnTwoDataAtNode,
+    GaussianSearch, GaussianSimulation, GaussianSingular, GaussianTransform, GslibRealizations,
+    LocalMean, LocalMeanUnits, NothingFoundVariance, OnTooFewGrids, OnTwoDataAtNode,
 };
 pub use grid::{Axis, Grid};
 pub use indicator::{
