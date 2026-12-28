@@ -688,8 +688,69 @@ fn spike_on_grid(rng: &mut ChaCha8Rng) -> Rows {
     Rows { names: XYZV, rows }
 }
 
+/// The tied runs of `ties_on_grid`: (value, rows), the lowest, one inside
+/// and the highest.
+const TIED_RUNS: [(f64, usize); 3] = [(0.5, 5), (2.0, 6), (6.0, 4)];
+
+/// 36 distinct node centres of the 16 x 16 grid with values V and weights
+/// W: the tied runs of [`TIED_RUNS`] (the minimum, one inside, the
+/// maximum), the 21 others distinct and strictly between the ends
+/// (`exp(0.5·N(0, 1))`, 4 decimals); W = `1.5/(0.5 + V)` (4 decimals), a
+/// function of V, so a run's rows have equal weights and GSLIB's table does
+/// not depend on the order `sortem` leaves them in.
+fn ties_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let (low, high) = (TIED_RUNS[0].0, TIED_RUNS[2].0);
+    let mut values: Vec<f64> = TIED_RUNS
+        .iter()
+        .flat_map(|&(v, n)| std::iter::repeat_n(v, n))
+        .collect();
+    let tied = values.len();
+    while values.len() < tied + 21 {
+        let v = rounded((0.5 * normal(rng)).exp() * 1.6, 4);
+        if v > low && v < high && !values.contains(&v) {
+            values.push(v);
+        }
+    }
+    // Interleave the runs with the others, so no run is contiguous in the file.
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    for i in (1..order.len()).rev() {
+        order.swap(i, rng.random_range(0..=i));
+    }
+    let nodes = distinct_nodes(rng, values.len());
+    let rows = nodes
+        .into_iter()
+        .zip(order)
+        .map(|((x, y), k)| {
+            let v = values.get(k).copied().unwrap_or(1.0);
+            vec![x, y, 0.5, v, rounded(1.5 / (0.5 + v), 4)]
+        })
+        .collect();
+    Rows { names: XYZVW, rows }
+}
+
+/// A local mean in original units for `sgsim` on the 16 x 16 grid (x
+/// fastest): `1.6 + 1.2·sin(x/4)·cos(y/5)` plus noise (sd 0.1), to 6
+/// decimals and kept in [0.4, 2.8], strictly inside `skewed_reference`'s
+/// range [0.240984, 3.916432], so GSLIB's score of it never meets the
+/// `vrgtr(nd)` defect (`SGSIM.FOR` l. 563); one column.
+fn mean_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let rows = on_grid_nodes()
+        .map(|(x, y)| {
+            let trend = 1.2_f64.mul_add((x / 4.0).sin() * (y / 5.0).cos(), 1.6);
+            vec![rounded(
+                0.1f64.mul_add(normal(rng), trend).clamp(0.4, 2.8),
+                6,
+            )]
+        })
+        .collect();
+    Rows {
+        names: &["M"],
+        rows,
+    }
+}
+
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 26] = [
+pub(crate) const SUITES: [Suite; 28] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -870,6 +931,20 @@ pub(crate) const SUITES: [Suite; 26] = [
         seed: 26,
         note: "100 gridded secondary variables S on gaussian_on_grid's 16 x 16 grid, one after another (x fastest), each soft_on_grid's local mean plus its own noise (sd 0.3), no ties within a grid, one column: sgsim's collocated secondary, one grid per realization.",
         build: secondary_by_realization,
+        format: Format::GslibValues,
+    },
+    Suite {
+        name: "ties_on_grid",
+        seed: 27,
+        note: "36 values V with weights W = 1.5/(0.5 + V) at distinct node centres of a 16 x 16 grid: tied runs at the minimum (5 at 0.5), inside (6 at 2.0) and at the maximum (4 at 6.0), the other 21 distinct between them: sgsim's exact-mode table from weighted, tied data (D-094 A).",
+        build: ties_on_grid,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "mean_on_grid",
+        seed: 28,
+        note: "A local mean M in original units on a 16 x 16 grid (x fastest), a smooth trend plus noise kept in [0.4, 2.8], inside skewed_reference's range, one column: sgsim's exact-mode local mean in the data's units (D-094 A).",
+        build: mean_on_grid,
         format: Format::GslibValues,
     },
 ];
@@ -1192,6 +1267,38 @@ mod tests {
             assert_eq!(distinct(grid), 256, "no ties within a grid");
         }
         assert_ne!(values[..256], values[256..512], "grids differ");
+    }
+
+    #[test]
+    fn ties_are_at_both_ends_and_inside() {
+        let rows = suite("ties_on_grid").rows().rows;
+        assert_eq!(rows.len(), 36);
+        assert!(on_distinct_centres(&rows));
+        let values = column("ties_on_grid", 3);
+        for (v, n) in TIED_RUNS {
+            let run = values.iter().filter(|x| x.to_bits() == v.to_bits());
+            assert_eq!(run.count(), n, "the run at {v}");
+        }
+        assert_eq!(distinct(&values), 24, "the others are distinct");
+        let (low, high) = (TIED_RUNS[0].0, TIED_RUNS[2].0);
+        assert!(values.iter().all(|&v| (low..=high).contains(&v)));
+        let weights = column("ties_on_grid", 4);
+        for (v, w) in values.iter().zip(&weights) {
+            assert_eq!(*w, rounded(1.5 / (0.5 + v), 4), "W is a function of V");
+        }
+    }
+
+    #[test]
+    fn mean_on_grid_is_inside_the_reference() {
+        let means = column("mean_on_grid", 0);
+        assert_eq!(means.len(), 256);
+        let reference = column("skewed_reference", 0);
+        let lo = reference.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = reference.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        assert!(
+            means.iter().all(|&m| m > lo && m < hi),
+            "inside ({lo}, {hi})"
+        );
     }
 
     #[test]
