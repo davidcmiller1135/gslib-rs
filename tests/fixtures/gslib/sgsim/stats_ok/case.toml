@@ -1,0 +1,20 @@
+schema = 1
+program = "sgsim"
+description = "Statistical parity (D-094 C): ordinary kriging (ktype 1) with a nugget of 0.8 and at most 3 data and 3 nodes, so the neighbours are weakly correlated with the node and OK's weights and its Lagrange multiplier differ markedly from simple kriging's (F-046); GSLIB's rule of simple kriging below 4 neighbours is gslib-rs's default (D-087)."
+inputs = ["gaussian_on_grid.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 100
+seed = 2468
+search_radius = 12.0
+data = "gaussian_on_grid.dat"
+kriging = "ordinary"
+coordinate_columns = [1, 2, 3]
+variable_column = 4
+max_data = 3
+max_nodes = 3
+nugget = 0.8
+structures = [{ kind = 1, cc = 0.2, angles = [0.0, 0.0, 0.0], ranges = [8.0, 8.0, 8.0] }]

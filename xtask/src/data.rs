@@ -573,8 +573,123 @@ fn secondary_grid(_: &mut ChaCha8Rng) -> Rows {
     }
 }
 
+/// `n` distinct node centres of `gaussian_on_grid`'s 16 x 16 grid, in the
+/// order drawn.
+fn distinct_nodes(rng: &mut ChaCha8Rng, n: usize) -> Vec<(f64, f64)> {
+    let centre = |k: u32| f64::from(k) + 0.5;
+    let mut nodes: Vec<(f64, f64)> = Vec::new();
+    while nodes.len() < n {
+        let node = (
+            centre(rng.random_range(0..16_u32)),
+            centre(rng.random_range(0..16_u32)),
+        );
+        if !nodes.contains(&node) {
+            nodes.push(node);
+        }
+    }
+    nodes
+}
+
+/// A declustered reference distribution for `sgsim`: 60 values V,
+/// lognormal (`exp(0.7·N(0, 1))`), each with a declustering weight W that
+/// falls as V rises (`1.5/(0.5 + V)`, as when high values are
+/// oversampled); no coordinates.
+fn skewed_reference(rng: &mut ChaCha8Rng) -> Rows {
+    let rows = (0..60)
+        .map(|_| {
+            let v = rounded((0.7 * normal(rng)).exp(), 6);
+            vec![v, rounded(1.5 / (0.5 + v), 6)]
+        })
+        .collect();
+    Rows {
+        names: &["V", "W"],
+        rows,
+    }
+}
+
+/// 25 distinct node centres of the 16 x 16 grid, each with a distinct
+/// value of `skewed_reference` (seed 23): data in original units that lie
+/// in the reference's table.
+fn skewed_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let reference = skewed_reference(&mut ChaCha8Rng::seed_from_u64(23)).rows;
+    let nodes = distinct_nodes(rng, 25);
+    let mut picked: Vec<f64> = Vec::new();
+    while picked.len() < nodes.len() {
+        let v = reference
+            .get(rng.random_range(0..reference.len()))
+            .and_then(|r| r.first())
+            .copied()
+            .unwrap_or(1.0);
+        if !picked.contains(&v) {
+            picked.push(v);
+        }
+    }
+    let rows = nodes
+        .into_iter()
+        .zip(picked)
+        .map(|((x, y), v)| vec![x, y, 0.5, v])
+        .collect();
+    Rows { names: XYZV, rows }
+}
+
+/// The number of grids in `secondary_by_realization`.
+const SECONDARY_GRIDS: u32 = 100;
+
+/// A secondary grid per realization for `sgsim`'s collocated cokriging on
+/// the 16 x 16 grid: 100 grids one after another, each x fastest, grid k
+/// `soft_on_grid`'s local mean plus its own noise (sd 0.3), to 6 decimals;
+/// no value repeated within a grid; one column, no coordinates. GSLIB's
+/// `sgsim` reads one grid per realization and stops at the second read past
+/// the end of the file (F-046), so 100 realizations need 100 grids.
+fn secondary_by_realization(rng: &mut ChaCha8Rng) -> Rows {
+    let mut rows = Vec::new();
+    for _ in 0..SECONDARY_GRIDS {
+        let mut grid: Vec<f64> = Vec::new();
+        for (x, y) in on_grid_nodes() {
+            // A value already in this grid is drawn again: GSLIB ranks ties
+            // in `sortem`'s order, gslib-rs by their midpoint (D-092).
+            let value = loop {
+                let v = rounded(0.3f64.mul_add(normal(rng), local_mean(x, y)), 6);
+                if !grid.contains(&v) {
+                    break v;
+                }
+            };
+            grid.push(value);
+        }
+        rows.extend(grid.into_iter().map(|v| vec![v]));
+    }
+    Rows {
+        names: &["S"],
+        rows,
+    }
+}
+
+/// The tied value of `spike_on_grid`.
+const SPIKE: f64 = 1.0;
+
+/// 40 distinct node centres of the 16 x 16 grid: 12 (30%) at exactly
+/// [`SPIKE`], the others lognormal (`exp(0.5·N(0, 1))`, 4 decimals, never
+/// the spike), so the tied run sits inside the distribution.
+fn spike_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let nodes = distinct_nodes(rng, 40);
+    let rows = nodes
+        .into_iter()
+        .zip(0_u32..)
+        .map(|((x, y), k)| {
+            let mut v = SPIKE;
+            if k % 10 >= 3 {
+                while v.to_bits() == SPIKE.to_bits() {
+                    v = rounded((0.5 * normal(rng)).exp(), 4);
+                }
+            }
+            vec![x, y, 0.5, v]
+        })
+        .collect();
+    Rows { names: XYZV, rows }
+}
+
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 22] = [
+pub(crate) const SUITES: [Suite; 26] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -728,6 +843,34 @@ pub(crate) const SUITES: [Suite; 22] = [
         note: "A bicalib calibration table for secondary_on_grid (secondary thresholds -0.4, 0, 0.4; priors of -0.8, 0, 0.8 per class; B = 0.5, 0.4, 0.5): sisim_gs's calibration file.",
         build: calibration_on_grid,
         format: Format::Calibration,
+    },
+    Suite {
+        name: "skewed_reference",
+        seed: 23,
+        note: "A reference distribution of 60 lognormal values V, each with a declustering weight W = 1.5/(0.5 + V) that falls as V rises, no coordinates: sgsim's reference distribution with weights.",
+        build: skewed_reference,
+        format: Format::GslibValues,
+    },
+    Suite {
+        name: "skewed_on_grid",
+        seed: 24,
+        note: "25 distinct values of skewed_reference at distinct node centres of a 16 x 16 grid (origin 0.5, spacing 1): sgsim's conditioning data in original units, inside the reference's table.",
+        build: skewed_on_grid,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "spike_on_grid",
+        seed: 25,
+        note: "40 values at distinct node centres of a 16 x 16 grid, 12 of them (30%) exactly 1.0 and the rest lognormal around it: a spike of tied values inside the distribution for sgsim's transform (SG29).",
+        build: spike_on_grid,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "secondary_by_realization",
+        seed: 26,
+        note: "100 gridded secondary variables S on gaussian_on_grid's 16 x 16 grid, one after another (x fastest), each soft_on_grid's local mean plus its own noise (sd 0.3), no ties within a grid, one column: sgsim's collocated secondary, one grid per realization.",
+        build: secondary_by_realization,
+        format: Format::GslibValues,
     },
 ];
 
@@ -1004,5 +1147,63 @@ mod tests {
             rows.iter().all(|r| r[3].abs() < 4.0),
             "plausible normal scores"
         );
+    }
+
+    /// Every row sits on a distinct node centre of the 16 x 16 grid.
+    fn on_distinct_centres(rows: &[Vec<f64>]) -> bool {
+        let on_centre = |v: f64| (0.5..16.0).contains(&v) && (v - 0.5).fract() == 0.0;
+        let mut cells: Vec<(u64, u64)> = rows
+            .iter()
+            .map(|r| (r[0].to_bits(), r[1].to_bits()))
+            .collect();
+        cells.sort_unstable();
+        cells.dedup();
+        cells.len() == rows.len()
+            && rows
+                .iter()
+                .all(|r| on_centre(r[0]) && on_centre(r[1]) && r[2].to_bits() == 0.5_f64.to_bits())
+    }
+
+    #[test]
+    fn reference_weights_fall_as_values_rise() {
+        let mut rows = suite("skewed_reference").rows().rows;
+        assert_eq!(rows.len(), 60);
+        assert_eq!(distinct(&column("skewed_reference", 0)), 60, "no ties");
+        rows.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        assert!(rows.iter().all(|r| r[0] > 0.0 && r[1] > 0.0));
+        assert!(rows.windows(2).all(|w| w[1][1] <= w[0][1]), "W falls");
+    }
+
+    #[test]
+    fn skewed_data_are_reference_values_on_nodes() {
+        let rows = suite("skewed_on_grid").rows().rows;
+        assert_eq!(rows.len(), 25);
+        assert!(on_distinct_centres(&rows));
+        let reference = column("skewed_reference", 0);
+        assert!(rows.iter().all(|r| reference.contains(&r[3])));
+        assert_eq!(distinct(&column("skewed_on_grid", 3)), 25);
+    }
+
+    #[test]
+    fn secondary_grids_are_whole_and_untied() {
+        let values = column("secondary_by_realization", 0);
+        assert_eq!(values.len(), 100 * 256);
+        for grid in values.chunks_exact(256) {
+            assert_eq!(distinct(grid), 256, "no ties within a grid");
+        }
+        assert_ne!(values[..256], values[256..512], "grids differ");
+    }
+
+    #[test]
+    fn spike_is_thirty_percent_and_inside() {
+        let rows = suite("spike_on_grid").rows().rows;
+        assert_eq!(rows.len(), 40);
+        assert!(on_distinct_centres(&rows));
+        let values = column("spike_on_grid", 3);
+        let tied = values.iter().filter(|v| v.to_bits() == SPIKE.to_bits());
+        assert_eq!(tied.count(), 12);
+        assert_eq!(distinct(&values), 29, "the others are distinct");
+        let below = values.iter().filter(|&&v| v < SPIKE).count();
+        assert!((5..=23).contains(&below), "{below} below the spike");
     }
 }

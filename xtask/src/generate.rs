@@ -71,9 +71,7 @@ fn prepare(program: &str, parameters: &toml::Table, inputs: &[String]) -> AppRes
         }
         "sgsim" => {
             let p = sgsim::Params::from_table(parameters)?;
-            if let Some(data) = &p.data {
-                require_inputs(&[data], inputs)?;
-            }
+            require_inputs(&p.inputs(), inputs)?;
             Ok(Run {
                 par: p.to_par(),
                 outputs: vec![sgsim::OUTPUT_FILE],
