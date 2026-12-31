@@ -6,6 +6,7 @@ use statrs::function::erf::erfc_inv;
 
 use crate::ccdf::{locate, powint};
 use crate::error::{Error, Result, check_lengths};
+use crate::sort::gslib_sortem;
 
 /// Standard normal quantile Φ⁻¹(p) for 0 < p < 1 (statrs `erfc_inv`,
 /// accurate to ~1e-16 relative).
@@ -62,7 +63,9 @@ pub enum NormalArithmetic {
     /// [`gslib_gcum`] (within 1.5e-8 and 7.5e-8 of the exact functions,
     /// F-007), and the back-transform by `backtr`'s `locate` and `powint`
     /// in their evaluation order, unfused, as the reference build is
-    /// compiled (`BACKTR.FOR`).
+    /// compiled (`BACKTR.FOR`). Rows are sorted by GSLIB's `sortem`
+    /// ([`crate::sort::gslib_sortem`]), so tied rows with unequal weights
+    /// take GSLIB's scores (D-102).
     Gslib,
 }
 
@@ -597,8 +600,10 @@ struct Run {
 /// does (`cp += w/Σw`, midpoint `(cp + old)/2`). A run of tied values so
 /// spans a range of scores that the back-transform maps to the tied value,
 /// which keeps the spike in the simulated histogram. Ties keep their input
-/// order; GSLIB's `sortem` order matters only to the scores of tied rows
-/// with unequal weights, never to a run's range.
+/// order, or under [`NormalArithmetic::Gslib`] the order GSLIB's `sortem`
+/// leaves them in (D-102): it matters only to the scores of tied rows with
+/// unequal weights, never to a run's range. Equal values, `−0` and `+0`
+/// included, form one run.
 ///
 /// [`ScoreTransform::score`] scores any value in the table's range: a run's
 /// value by [`TieScore`], a value between two rows by linear interpolation
@@ -611,6 +616,25 @@ pub struct ScoreTransform {
     table: NormalScoreTable,
     runs: Vec<Run>,
     policies: ScorePolicies,
+}
+
+/// `(value, weight)` rows by value: a stable sort, so tied rows keep their
+/// input order, or under [`NormalArithmetic::Gslib`] GSLIB's `sortem`
+/// (`SGSIM.FOR` l. 408), whose order of tied rows is its own (D-102).
+fn sorted_rows(mut rows: Vec<(f64, f64)>, arithmetic: NormalArithmetic) -> Result<Vec<(f64, f64)>> {
+    match arithmetic {
+        NormalArithmetic::Exact => {
+            rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+            Ok(rows)
+        }
+        NormalArithmetic::Gslib => {
+            let keys: Vec<f64> = rows.iter().map(|r| r.0).collect();
+            Ok(gslib_sortem(&keys)?
+                .into_iter()
+                .filter_map(|i| rows.get(i).copied())
+                .collect())
+        }
+    }
 }
 
 impl ScoreTransform {
@@ -680,10 +704,9 @@ impl ScoreTransform {
                 format!("needs at least 2 rows, has {}", rows.len()),
             ));
         }
-        // The total in input order, as GSLIB's `twt` (l. 386), then a
-        // stable sort: tied rows keep their input order.
+        // The total in input order, as GSLIB's `twt` (l. 386), then sorted.
         let total: f64 = rows.iter().map(|r| r.1).sum();
-        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let rows = sorted_rows(rows, arithmetic)?;
         // Cumulative weight at the top of each row's interval, as GSLIB.
         let mut tops = Vec::with_capacity(rows.len());
         let mut entries = Vec::with_capacity(rows.len());
@@ -711,7 +734,11 @@ impl ScoreTransform {
         }
         let mut runs = Vec::new();
         let mut first = 0;
-        for group in entries.chunk_by(|a, b| a.value.total_cmp(&b.value).is_eq()) {
+        #[expect(
+            clippy::float_cmp,
+            reason = "a run is a set of equal values, -0 and +0 included"
+        )]
+        for group in entries.chunk_by(|a, b| a.value == b.value) {
             let last = first + group.len() - 1;
             let bottom = first
                 .checked_sub(1)
@@ -795,7 +822,11 @@ impl ScoreTransform {
         let entries = &self.table.entries;
         let at = self.runs.partition_point(|r| r.value < value);
         match self.runs.get(at) {
-            Some(run) if run.value.total_cmp(&value).is_eq() => run.midpoint,
+            #[expect(
+                clippy::float_cmp,
+                reason = "a run's value is equal to it, -0 and +0 included"
+            )]
+            Some(run) if run.value == value => run.midpoint,
             Some(run) => match (
                 run.first.checked_sub(1).and_then(|i| entries.get(i)),
                 entries.get(run.first),
@@ -1583,6 +1614,56 @@ mod tests {
             cp += w / input_total;
             let mid = standard_normal_quantile((cp + old) * 0.5).unwrap();
             assert_eq!(score.to_bits(), mid.to_bits());
+        }
+    }
+
+    #[test]
+    fn gslib_arithmetic_orders_tied_rows_by_sortem() {
+        // D-102: sortem leaves keys [2, 1, 2, 1, 2] as rows [1, 3, 4, 0, 2]
+        // (F-048), so the tied rows' unequal weights take GSLIB's scores;
+        // the stable sort keeps their input order instead.
+        let values: [f64; 5] = [2.0, 1.0, 2.0, 1.0, 2.0];
+        let weights = [1.0, 2.0, 3.0, 4.0, 5.0];
+        let scored = |order: [usize; 5], quantile: fn(f64) -> f64| -> Vec<(u64, u64)> {
+            let mut cp = 0.0;
+            order
+                .map(|i| {
+                    let old = cp;
+                    cp += weights[i] / 15.0;
+                    (values[i].to_bits(), quantile((cp + old) * 0.5).to_bits())
+                })
+                .to_vec()
+        };
+        let bits = |t: &ScoreTransform| -> Vec<(u64, u64)> {
+            rows(t)
+                .iter()
+                .map(|r| (r.0.to_bits(), r.1.to_bits()))
+                .collect()
+        };
+        let gslib = ScoreTransform::with_arithmetic(
+            &values,
+            Some(&weights),
+            ScorePolicies::gslib(),
+            NormalArithmetic::Gslib,
+        )
+        .unwrap();
+        assert_eq!(bits(&gslib), scored([1, 3, 4, 0, 2], gslib_gauinv));
+        let exact = ScoreTransform::new(&values, Some(&weights), ScorePolicies::default()).unwrap();
+        assert_eq!(bits(&exact), scored([1, 3, 0, 2, 4], q));
+    }
+
+    #[test]
+    fn signed_zeros_form_one_run() {
+        // Regression (D-102): −0 and +0 are one tied value, so both take
+        // the run's midpoint score Φ⁻¹(1/4), not the first row's Φ⁻¹(1/8).
+        let t =
+            ScoreTransform::new(&[0.0, -0.0, 1.0, 2.0], None, ScorePolicies::default()).unwrap();
+        for zero in [0.0, -0.0] {
+            assert_eq!(
+                t.score(zero).unwrap().to_bits(),
+                q(0.25).to_bits(),
+                "{zero}"
+            );
         }
     }
 

@@ -3,7 +3,7 @@
 use std::f64::consts::PI;
 
 use crate::error::{Error, Result};
-use crate::geometry::{Angles, Anisotropy, COINCIDENT, Point3, Ranges};
+use crate::geometry::{Angles, Anisotropy, COINCIDENT, GslibRotation, Point3, Ranges};
 
 /// The shape of one nested structure, with GSLIB's practical-range scaling.
 /// At the range `a`, the exponential reaches 1 − e⁻³ ≈ 95% of its sill and
@@ -44,6 +44,9 @@ pub struct Structure {
     contribution: f64,
     major: f64,
     anisotropy: Anisotropy,
+    /// As given, for GSLIB's own rotation ([`GslibCova3`]).
+    angles: Angles,
+    ranges: Ranges,
 }
 
 impl Structure {
@@ -73,6 +76,8 @@ impl Structure {
             contribution,
             major: ranges.major,
             anisotropy: Anisotropy::new(angles, ranges)?,
+            angles,
+            ranges,
         })
     }
 
@@ -263,6 +268,100 @@ impl CovarianceModel {
     }
 }
 
+/// GSLIB's `cova3` in GSLIB's own arithmetic (`vendor/gslib-2.0/src/GSLIB/
+/// COVA3.FOR`), for the exact-stream mode's spiral keys (D-102).
+///
+/// [`CovarianceModel::covariance`] is the same covariance in exact
+/// arithmetic, from γ. This one is `cova3`'s: `cmax = c0 + Σ cc`; `cmax`
+/// where structure 1's squared distance is below 10⁻¹⁰; otherwise the sum of
+/// each structure's covariance (the nugget left out), each with its own
+/// [`GslibRotation`], its π literal (`3.14159265`) and Fortran's order.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct GslibCova3 {
+    cmax: f64,
+    structures: Vec<(Kind, f64, f64, GslibRotation)>,
+}
+
+impl GslibCova3 {
+    /// `cova3`'s view of `model`, as `sgsim` sets it up (`SGSIM.FOR`
+    /// l. 238–245, 750–754): `anis = a_minor / max(a, 10⁻²⁰)`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if the model has no structure (GSLIB needs
+    /// `nst ≥ 1`) or a power structure (`sgsim` refuses one).
+    pub(crate) fn new(model: &CovarianceModel) -> Result<Self> {
+        const EPSLON: f64 = 1e-20;
+        let structures = model.variogram().structures();
+        if structures.is_empty() {
+            return Err(Error::invalid(
+                "variogram model",
+                "GSLIB's cova3 needs at least one structure",
+            ));
+        }
+        let mut cmax = model.variogram().nugget();
+        let mut kept = Vec::with_capacity(structures.len());
+        for s in structures {
+            if matches!(s.kind, Kind::Power { .. }) {
+                return Err(Error::invalid(
+                    "variogram model",
+                    "GSLIB's sgsim refuses a power structure",
+                ));
+            }
+            cmax += s.contribution;
+            let a = s.ranges.major.max(EPSLON);
+            let rotation = GslibRotation::new(s.angles, s.ranges.minor / a, s.ranges.vertical / a);
+            kept.push((s.kind, s.contribution, s.ranges.major, rotation));
+        }
+        Ok(Self {
+            cmax,
+            structures: kept,
+        })
+    }
+
+    /// `cova3(x1, y1, z1, x2, y2, z2)`.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "reproduce GSLIB's unfused arithmetic bit for bit"
+    )]
+    pub(crate) fn cova(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
+        const EPSLON: f64 = 1e-10;
+        #[expect(
+            clippy::approx_constant,
+            reason = "cova3's literal, reproduced on purpose for the exact mode"
+        )]
+        const PI: f64 = 3.141_592_65;
+        let Some((_, _, _, first)) = self.structures.first() else {
+            return self.cmax;
+        };
+        let hsqd = first.sqdist(a, b);
+        if hsqd < EPSLON {
+            return self.cmax;
+        }
+        let mut cova = 0.0;
+        for (i, &(kind, cc, aa, rotation)) in self.structures.iter().enumerate() {
+            let hsqd = if i == 0 { hsqd } else { rotation.sqdist(a, b) };
+            let h = hsqd.sqrt();
+            match kind {
+                Kind::Spherical => {
+                    let hr = h / aa;
+                    if hr < 1.0 {
+                        cova += cc * (1.0 - hr * (1.5 - 0.5 * hr * hr));
+                    }
+                }
+                Kind::Exponential => cova += cc * (-(3.0 * h / aa)).exp(),
+                Kind::Gaussian => {
+                    let t = 3.0 * h / aa;
+                    cova += cc * (-(t * t)).exp();
+                }
+                Kind::HoleEffect => cova += cc * (h / aa * PI).cos(),
+                // Refused by `new`.
+                Kind::Power { .. } => {}
+            }
+        }
+        cova
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +372,100 @@ mod tests {
 
     fn at(h: f64) -> Point3 {
         Point3::new(h, 0.0, 0.0)
+    }
+
+    fn bits(v: f64) -> i64 {
+        i64::from_ne_bytes(v.to_bits().to_ne_bytes())
+    }
+
+    fn rotated(kind: Kind, cc: f64, azimuth: f64, a: [f64; 3]) -> Structure {
+        let angles = Angles {
+            azimuth,
+            dip: 0.0,
+            plunge: 0.0,
+        };
+        let ranges = Ranges {
+            major: a[0],
+            minor: a[1],
+            vertical: a[2],
+        };
+        Structure::new(kind, cc, angles, ranges).unwrap()
+    }
+
+    #[test]
+    fn gslib_cova3_is_cova3s_bits() {
+        // F-049: bits from a one-off run of the vendored COVA3.FOR.
+        let model = CovarianceModel::try_from(
+            VariogramModel::new(
+                0.1,
+                vec![
+                    rotated(Kind::Spherical, 1.0, 0.0, [4.0; 3]),
+                    rotated(Kind::Exponential, 0.5, 30.0, [10.0, 5.0, 10.0]),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let cova3 = GslibCova3::new(&model).unwrap();
+        let o = [0.0; 3];
+        assert_eq!(
+            bits(cova3.cova(o, o)),
+            4_609_884_578_576_439_706,
+            "cmax 1.6"
+        );
+        assert_eq!(
+            bits(cova3.cova(o, [3.0, 4.0, 0.0])),
+            4_592_451_487_071_845_131
+        );
+        assert_eq!(
+            bits(cova3.cova(o, [1e-6, 0.0, 0.0])),
+            4_609_884_578_576_439_706,
+            "below 10⁻¹⁰ squared, cmax"
+        );
+        assert_eq!(
+            bits(cova3.cova([1.0, 2.0, 0.0], [-2.0, 5.0, 0.0])),
+            4_586_190_242_029_477_776
+        );
+        let smooth = CovarianceModel::try_from(
+            VariogramModel::new(
+                0.0,
+                vec![
+                    rotated(Kind::Gaussian, 0.7, 0.0, [6.0; 3]),
+                    rotated(Kind::HoleEffect, 0.3, 0.0, [8.0; 3]),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let cova3_smooth = GslibCova3::new(&smooth).unwrap();
+        assert_eq!(
+            bits(cova3_smooth.cova(o, [2.0, 0.0, 0.0])),
+            4_602_132_039_724_546_447
+        );
+        assert_eq!(
+            bits(cova3_smooth.cova(o, [3.0, 4.0, 0.0])),
+            -4_630_532_414_728_418_584
+        );
+    }
+
+    #[test]
+    fn gslib_cova3_is_close_to_the_exact_covariance() {
+        let model = CovarianceModel::try_from(
+            VariogramModel::new(
+                0.2,
+                vec![
+                    rotated(Kind::Spherical, 0.5, 30.0, [9.0, 4.0, 3.0]),
+                    rotated(Kind::Gaussian, 0.3, 300.0, [5.0, 5.0, 2.0]),
+                ],
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let cova3 = GslibCova3::new(&model).unwrap();
+        for h in [[1.0, 2.0, 0.5], [-3.0, 0.5, 1.0], [6.0, -6.0, 0.0]] {
+            let exact = model.covariance(ORIGIN, Point3::new(h[0], h[1], h[2]));
+            assert_abs_diff_eq!(cova3.cova([0.0; 3], h), exact, epsilon = 1e-8);
+        }
     }
 
     fn single(kind: Kind, c: f64, a: f64) -> VariogramModel {

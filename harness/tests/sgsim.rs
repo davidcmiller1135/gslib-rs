@@ -38,7 +38,7 @@ mod sgsim {
         let levels = (p.multiple_grid > 0).then(|| usize::try_from(p.multiple_grid).unwrap());
         (0..p.realizations)
             .map(|_| {
-                let path = gslib_path(&mut acorn, grid, levels);
+                let path = gslib_path(&mut acorn, grid, levels).unwrap();
                 let mut values = vec![f64::NAN; grid.len()];
                 for node in path {
                     values[node] = gslib_gauinv(acorn.next_acorni());

@@ -121,7 +121,7 @@ mod sisim {
         let levels = (p.multiple_grid > 0).then(|| usize::try_from(p.multiple_grid).unwrap());
         let mut out = Vec::new();
         for _ in 0..p.realizations {
-            let path = gslib_path(&mut acorn, g, levels);
+            let path = gslib_path(&mut acorn, g, levels).unwrap();
             let mut values = vec![f64::NAN; g.len()];
             for node in path {
                 values[node] = global_draw(p, tails, acorn.next_acorni());

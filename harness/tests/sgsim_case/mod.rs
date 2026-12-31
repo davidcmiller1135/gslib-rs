@@ -7,7 +7,9 @@ use gslib_rs::geometry::Point3;
 use gslib_rs::io::{GslibData, parse_gslib};
 use gslib_rs::model::CovarianceModel;
 use gslib_rs::sample::Sample;
-use gslib_rs::search::{DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent};
+use gslib_rs::search::{
+    DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, SearchOrder, TableExtent,
+};
 use gslib_rs::simulation::{
     Axis, Collocated, ExternalDrift, GaussianConditioning, GaussianConfig, GaussianKriging,
     GaussianPolicies, GaussianSearch, GaussianTransform, Grid, LocalMean, LocalMeanUnits,
@@ -204,5 +206,6 @@ pub(crate) fn searches(p: &Params) -> GaussianSearch {
         node_octants: None,
         extent: TableExtent::Gslib { max: [71, 71, 1] },
         multiple_grid: (p.multiple_grid > 0).then(|| usize::try_from(p.multiple_grid).unwrap()),
+        order: SearchOrder::Total,
     }
 }

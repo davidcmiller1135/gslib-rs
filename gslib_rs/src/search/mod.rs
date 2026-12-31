@@ -34,11 +34,13 @@
 use std::num::NonZeroUsize;
 
 pub mod nodes;
+pub mod superblock;
 
 pub use nodes::{NodeSearch, OnSharedNode, OutsideGrid, TableExtent, assign_to_nodes};
+pub use superblock::GslibSuperBlock;
 
 use crate::error::{Error, Result};
-use crate::geometry::{Angles, Anisotropy, Point3, Ranges};
+use crate::geometry::{Angles, Anisotropy, GslibRotation, Point3, Ranges};
 use crate::num::{floor_index, to_f64};
 use crate::sample::Sample;
 
@@ -48,7 +50,17 @@ use crate::sample::Sample;
 pub struct SearchEllipsoid {
     radius: f64,
     anisotropy: Anisotropy,
+    /// As given, for GSLIB's own rotation (`SearchEllipsoid::gslib`).
+    angles: Angles,
+    radii: Ranges,
 }
+
+/// No rotation.
+const NO_ANGLES: Angles = Angles {
+    azimuth: 0.0,
+    dip: 0.0,
+    plunge: 0.0,
+};
 
 impl SearchEllipsoid {
     /// An ellipsoid with radii `radii` (`major` is GSLIB's `radius`, `minor`
@@ -61,6 +73,8 @@ impl SearchEllipsoid {
         Ok(Self {
             radius: radii.major,
             anisotropy: Anisotropy::new(angles, radii)?,
+            angles,
+            radii,
         })
     }
 
@@ -78,6 +92,8 @@ impl SearchEllipsoid {
         Ok(Self {
             radius,
             anisotropy: Anisotropy::isotropic(),
+            angles: NO_ANGLES,
+            radii: Ranges::isotropic(radius),
         })
     }
 
@@ -87,6 +103,8 @@ impl SearchEllipsoid {
         Self {
             radius: f64::INFINITY,
             anisotropy: Anisotropy::isotropic(),
+            angles: NO_ANGLES,
+            radii: Ranges::isotropic(f64::INFINITY),
         }
     }
 
@@ -114,6 +132,26 @@ impl SearchEllipsoid {
     #[must_use]
     pub fn admits(&self, squared_distance: f64) -> bool {
         squared_distance <= self.radius * self.radius
+    }
+
+    /// The ellipsoid as GSLIB's `sgsim` sets it up (`SGSIM.FOR` l. 198–200,
+    /// 756): the rotation `setrot(sang1, sang2, sang3, radius1/radius,
+    /// radius2/radius)` in GSLIB's arithmetic, and `radsqd = radius²`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] if the radius is not finite (GSLIB's search
+    /// always has one).
+    pub(crate) fn gslib(&self) -> Result<(GslibRotation, f64)> {
+        let r = self.radii.major;
+        if !r.is_finite() {
+            return Err(Error::invalid(
+                "search radius",
+                "GSLIB's search needs a finite radius",
+            ));
+        }
+        let rotation =
+            GslibRotation::new(self.angles, self.radii.minor / r, self.radii.vertical / r);
+        Ok((rotation, r * r))
     }
 }
 
@@ -564,6 +602,28 @@ fn octant_limited(candidates: &[Candidate], n: NonZeroUsize) -> Vec<usize> {
     rows
 }
 
+/// How a search ranks candidates whose keys are equal or nearly equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchOrder {
+    /// Total orders in exact arithmetic: data by `(q, row)` (D-024), nodes
+    /// by decreasing covariance, then `q`, then offset (D-026).
+    #[default]
+    Total,
+    /// GSLIB's, for the exact-stream mode (D-093, D-102): its candidate
+    /// lists and its arithmetic, sorted by its `sortem`
+    /// ([`NodeSearch::gslib`], [`GslibSuperBlock`]), with at most
+    /// `super_blocks` blocks per axis (`MAXSBX, MAXSBY, MAXSBZ`).
+    Gslib {
+        /// GSLIB's super-block counts: [`GSLIB_SUPER_BLOCKS`] in the stock
+        /// `sgsim`.
+        super_blocks: [usize; 3],
+    },
+}
+
+/// The stock `sgsim`'s super-block counts (`SGSIM.INC` l. 39: `MAXSBX = 21,
+/// MAXSBY = 21, MAXSBZ = 1`).
+pub const GSLIB_SUPER_BLOCKS: [usize; 3] = [21, 21, 1];
+
 /// What a search does when it finds fewer than `min_data` data (S5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnTooFewData {
@@ -687,6 +747,30 @@ impl DataSearch {
     ) -> Result<Vec<usize>> {
         let mut candidates = neighbourhood.candidates(&self.ellipsoid, target);
         candidates.retain(|c| !exclude(c));
+        self.keep(&candidates, target)
+    }
+
+    /// [`DataSearch::select`] with GSLIB's own candidates and their order
+    /// ([`GslibSuperBlock`], `srchsupr`), for the exact-stream mode
+    /// (D-102): the octant rule, the `max_data` cut and the `min_data`
+    /// check are the same.
+    ///
+    /// # Errors
+    /// As [`DataSearch::select`]; [`Error::InvalidInput`] if `block` was
+    /// built for another ellipsoid, or the target is not finite.
+    pub fn select_gslib(&self, block: &GslibSuperBlock, target: Point3) -> Result<Vec<usize>> {
+        if *block.ellipsoid() != self.ellipsoid {
+            return Err(Error::invalid(
+                "search",
+                "the super blocks were built for another ellipsoid",
+            ));
+        }
+        self.keep(&block.candidates(target)?, target)
+    }
+
+    /// The octant rule, the `max_data` cut and the `min_data` check (S3–S5)
+    /// on ordered candidates.
+    fn keep(&self, candidates: &[Candidate], target: Point3) -> Result<Vec<usize>> {
         let kept: Vec<usize> = self.per_octant.map_or_else(
             || {
                 candidates
@@ -696,7 +780,7 @@ impl DataSearch {
                     .collect()
             },
             |n| {
-                let mut rows = octant_limited(&candidates, n);
+                let mut rows = octant_limited(candidates, n);
                 rows.truncate(self.max_data);
                 rows
             },

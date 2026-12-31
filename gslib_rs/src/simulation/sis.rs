@@ -536,8 +536,11 @@ impl<'a> IndicatorSimulation<'a> {
     /// one per drawn node in path order. A node holding a hard datum draws
     /// none, nor does one holding a soft datum under
     /// [`SoftDraw::OncePerRun`] without Markov–Bayes.
-    pub fn path(&self, uniform: &mut impl FnMut() -> f64) -> RealizationPath {
-        let order = gslib_path_with(uniform, self.grid, self.multiple_grid);
+    ///
+    /// # Errors
+    /// As [`gslib_path_with`]: a NaN draw.
+    pub fn path(&self, uniform: &mut impl FnMut() -> f64) -> Result<RealizationPath> {
+        let order = gslib_path_with(uniform, self.grid, self.multiple_grid)?;
         let mut rank = vec![0; order.len()];
         for (position, &node) in order.iter().enumerate() {
             if let Some(r) = rank.get_mut(node) {
@@ -554,11 +557,11 @@ impl<'a> IndicatorSimulation<'a> {
                 }
             })
             .collect();
-        RealizationPath {
+        Ok(RealizationPath {
             order,
             rank,
             uniforms,
-        }
+        })
     }
 
     /// Whether `node` draws a uniform at its turn.
@@ -637,7 +640,7 @@ impl<'a> IndicatorSimulation<'a> {
             return self.fused(uniform);
         }
         self.check_once_per_run()?;
-        let path = self.path(uniform);
+        let path = self.path(uniform)?;
         let (mut values, mut violations) = self.start();
         let len = path.order.len();
         let mut start = 0;
@@ -669,7 +672,7 @@ impl<'a> IndicatorSimulation<'a> {
     /// against, and the loop [`OnEmptyPdf::GslibUnest`] needs.
     pub(crate) fn fused(&self, uniform: &mut impl FnMut() -> f64) -> Result<IndicatorRealization> {
         self.check_once_per_run()?;
-        let order = gslib_path_with(uniform, self.grid, self.multiple_grid);
+        let order = gslib_path_with(uniform, self.grid, self.multiple_grid)?;
         let (mut values, mut violations) = self.start();
         // GSLIB resets a soft node's flag at its turn, whatever is drawn
         // (`tmp(index) = 0`, l. 822).
@@ -2550,7 +2553,8 @@ mod tests {
         let short = sim.realization_with(&mut uniforms(1), |_, _| Vec::new());
         assert!(matches!(short, Err(Error::LengthMismatch { .. })));
         assert!(
-            sim.plan_at(&sim.path(&mut uniforms(1)), 5).is_err(),
+            sim.plan_at(&sim.path(&mut uniforms(1)).unwrap(), 5)
+                .is_err(),
             "outside the path"
         );
     }
