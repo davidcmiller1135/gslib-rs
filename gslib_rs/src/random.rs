@@ -164,8 +164,10 @@ pub fn open_uniforms<R: Rng + ?Sized>(rng: &mut R) -> impl FnMut() -> f64 + '_ {
 /// (every `4·imult`-th node along each axis that has more than one), for
 /// `imult = 1..=n`, exactly as GSLIB does. Nodes are then visited in
 /// increasing order of their keys; equal keys, which need equal 30-bit
-/// draws, go by node index (GSLIB's `sortem` leaves their order
-/// unspecified).
+/// draws, go by node index. GSLIB leaves them in `sortem`'s order
+/// ([`crate::sort::gslib_sortem`]), which is not index order; ties are
+/// rare below about 10⁵ nodes (F-048), and `sgsim`'s plan step 12 adopts
+/// `sortem`'s order.
 #[must_use]
 pub fn gslib_path(acorn: &mut Acorn, grid: &Grid, multiple_grid: Option<usize>) -> Vec<usize> {
     gslib_path_with(&mut || acorn.next_acorni(), grid, multiple_grid)

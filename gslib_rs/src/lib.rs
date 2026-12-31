@@ -48,6 +48,7 @@ pub mod random;
 pub mod sample;
 pub mod search;
 pub mod simulation;
+pub mod sort;
 pub mod transform;
 pub mod variogram;
 

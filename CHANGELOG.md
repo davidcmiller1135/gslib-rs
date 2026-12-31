@@ -108,6 +108,9 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   - `simulation::NothingFoundVariance`: GSLIB's N(`gmean`, 1) for a node
     with nothing found, whatever the sill. `GaussianPolicies::gslib()`
     selects it, and so does `gslib-rs sgsim --gslib-compat`.
+- `sort::gslib_sortem` (`docs/spec/sgsim.md` step 11, D-101): the order
+  in which GSLIB's `sortem` quicksort leaves its keys, equal keys
+  included, for the exact-stream mode. A NaN key is an error.
 - **Breaking:** `GaussianPolicies` gains `nothing_found_variance`; a
   struct literal must name it or use `..`.
 - `ScoreTransform` now totals the weights in input order, as GSLIB does.
