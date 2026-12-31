@@ -1,0 +1,20 @@
+schema = 1
+program = "sgsim"
+description = "Exact stream parity (D-094 A, SG34): no data, the transform's table from a reference distribution with declustering weights (skewed_reference), power tails (lower omega 2.5 to zmin 0, upper omega 1.5 to zmax 30) and nothing to search. The model's sill is 2.5, which GSLIB ignores with nothing found (N(0, 1), l. 939–943; D-096), so the default's N(0, C(0)) would differ. Each node is the back-transform of gauinv of its ACORN draw, 8 realizations from one stream."
+inputs = ["skewed_reference.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 8
+seed = 24680
+search_radius = 0.5
+transform = true
+reference = "skewed_reference.dat"
+reference_columns = [1, 2]
+tail_limits = [0.0, 30.0]
+lower_tail = { option = 2, parameter = 2.5 }
+upper_tail = { option = 2, parameter = 1.5 }
+nugget = 0.5
+structures = [{ kind = 1, cc = 2.0, angles = [0.0, 0.0, 0.0], ranges = [8.0, 8.0, 8.0] }]

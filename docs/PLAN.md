@@ -32,7 +32,7 @@ and findings: `docs/spec/decisions.md`.
 | M2 | Missing values handled correctly | done (F-011) |
 | M3 | Variograms match GSLIB | `gamv` done: directions, every variogram type, several variables, indicators, 17 fixtures (F-027); centred lag moments for types 3, −3, 4 (D-080, F-041). `gam` and `varmap` remain (no spec yet) |
 | M4 | Kriging matches GSLIB | `kt3d` done (`docs/spec/kt3d.md`). Left: the IK-type distribution (with `ik3d`), `cokb3d` (D4), fixed-format output (with the `.par` adapter, D5) |
-| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data, point soft data with Markov–Bayes, gridded secondary data (`sisim_gs`) and prior means (`sisim_lm`) match GSLIB (six exact fixtures bit for bit, nine statistical ones), with a CLI for every form (spec implemented). `sgsim`'s ten statistical fixtures cover every kriging type, the two-part search, the multiple grid and the transform (`docs/spec/sgsim.md` step 9, F-046). Open (specified in `docs/spec/sgsim.md`, steps 10–13): 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
+| M5 | Simulation matches statistically | `sgsim` statistical parity (F-018) and GSLIB's stream (F-017). `sisim`: hard data, point soft data with Markov–Bayes, gridded secondary data (`sisim_gs`) and prior means (`sisim_lm`) match GSLIB (six exact fixtures bit for bit, nine statistical ones), with a CLI for every form (spec implemented). `sgsim`'s ten statistical fixtures cover every kriging type, the two-part search, the multiple grid and the transform (`docs/spec/sgsim.md` step 9, F-046), and its exact mode reproduces GSLIB bit for bit where nothing is searched: six fixtures, with ties, a reference, every tail and a local mean (step 10, F-047). Open (specified in `docs/spec/sgsim.md`, steps 11–13): 3-D fixtures (stock builds are 2-D; need a recorded patch), the optional exact-stream modes |
 | M6 | Drop-in for GSLIB users | not started: `.par` files and a compatibility mode, `declus`, finishing `nscore`/`backtr` |
 | M7 | Every GSLIB program | not started: `ik3d`, `cokb3d`, the rest (`sisim` done) |
 | M8 | Beyond GSLIB | parallel kriging, variograms, realizations, and planned `sisim` realizations (3.7× on 4 cores); optional GPU benchmark and roadmap §5 remain |
@@ -61,9 +61,9 @@ forward direction (D-078).
   one-threshold kernel `simulation::sisim` was removed by the `sgsim`
   plan's step 2 (D-095).
 - **`sgsim` spec** (`docs/spec/sgsim.md`, grill session 2026-12-10 to
-  2026-12-23): decisions D-083 to D-099 and findings F-045 and F-046 cover
+  2026-12-23): decisions D-083 to D-100 and findings F-045 to F-047 cover
   the whole of `SGSIM.FOR` on the covariance table and plan/pass, plus the
-  exact-stream mode, in 13 steps. Steps 1–9 are done: the kernel
+  exact-stream mode, in 13 steps. Steps 1–10 are done: the kernel
   `simulation::GaussianSimulation` (simple and ordinary kriging, with
   GSLIB's simple kriging below 4 neighbours counted in each realization's
   `GaussianReport`, the locally varying mean in either units, external
@@ -85,11 +85,16 @@ forward direction (D-078).
   with GSLIB (`harness/tests/sgsim_stats.rs`), with the defaults that
   depart from GSLIB tested against their invariants (D-099). F-046
   records the mutation counts and a GSLIB crash when a secondary file
-  runs out a second time.
+  runs out a second time. The exact mode's first part (step 10, D-100):
+  `NormalArithmetic::Gslib` gives GSLIB's `gauinv`, `gcum` and `backtr`;
+  `NothingFoundVariance::GslibUnit` gives its N(`gmean`, 1); and
+  `GaussianSimulation::gslib_stream` runs one ACORN stream across
+  realizations. Six exact fixtures without neighbours run through it and
+  equal GSLIB bit for bit (`harness/tests/sgsim.rs`, F-047).
 
-**Suggested next steps:** (A) the `sgsim` plan, step 10 (the exact mode's
-stream and the (A) fixtures; step 11, the `sortem` port, is independent
-of it); (B) the `ik3d` spec, reusing `ccdf` and
+**Suggested next steps:** (A) the `sgsim` plan, step 11 (the `sortem`
+port), then step 12 (GSLIB's search orders and the conditional exact
+fixtures); (B) the `ik3d` spec, reusing `ccdf` and
 `simulation::indicator`; (C) the `.par` adapter and the compatibility mode
 (D5); (D) a fixture with a wide dip tolerance, to confirm F-024.
 

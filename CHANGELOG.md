@@ -95,6 +95,24 @@ command line; earlier work is described in `docs/ROADMAP.md`.
   errors by default; `GaussianPolicies::gslib()` selects GSLIB's
   behaviour for each. `random::open_uniforms` draws the uniforms it takes
   from a realization's stream.
+- `sgsim`'s exact-stream mode, part 1 (`docs/spec/sgsim.md` step 10,
+  D-100):
+  - `transform::NormalArithmetic { Exact, Gslib }`. Under `Gslib`, GSLIB's
+    `gauinv` and `gcum` replace Φ⁻¹ and Φ, and the back-transform is
+    `backtr`'s, unfused;
+  - `ScoreTransform::with_arithmetic` and `NormalScoreTable::arithmetic`;
+  - `GaussianConfig::with_arithmetic` and `arithmetic`. A transform in
+    another arithmetic than the deviates is an error;
+  - `GaussianSimulation::gslib_stream`, which runs realizations in order
+    from one ACORN stream (`GslibRealizations`);
+  - `simulation::NothingFoundVariance`: GSLIB's N(`gmean`, 1) for a node
+    with nothing found, whatever the sill. `GaussianPolicies::gslib()`
+    selects it, and so does `gslib-rs sgsim --gslib-compat`.
+- **Breaking:** `GaussianPolicies` gains `nothing_found_variance`; a
+  struct literal must name it or use `..`.
+- `ScoreTransform` now totals the weights in input order, as GSLIB does.
+  The total used to be taken after sorting; the two differ by rounding
+  only.
 - `simulation::GaussianKriging::Collocated` (`docs/spec/sgsim.md` step 7,
   D-091): collocated cokriging with a secondary variable (`Collocated`:
   one or more grids, the correlation and `varred`). Each grid becomes

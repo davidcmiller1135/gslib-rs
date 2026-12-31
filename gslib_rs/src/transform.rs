@@ -50,6 +50,52 @@ pub fn standard_normal_cdf(y: f64) -> f64 {
     normal_cdf(y)
 }
 
+/// The normal functions, and the back-transform's interpolation, of a
+/// transform and a simulation (`docs/spec/sgsim.md` D-093, D-100).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NormalArithmetic {
+    /// Φ⁻¹ and Φ to about an ulp ([`standard_normal_quantile`],
+    /// [`standard_normal_cdf`]), interpolation with fused multiply-adds.
+    #[default]
+    Exact,
+    /// GSLIB's, for the exact-stream mode: [`gslib_gauinv`] and
+    /// [`gslib_gcum`] (within 1.5e-8 and 7.5e-8 of the exact functions,
+    /// F-007), and the back-transform by `backtr`'s `locate` and `powint`
+    /// in their evaluation order, unfused, as the reference build is
+    /// compiled (`BACKTR.FOR`).
+    Gslib,
+}
+
+impl NormalArithmetic {
+    /// Φ⁻¹(p) in this arithmetic.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] unless `0 < p < 1` under
+    /// [`NormalArithmetic::Exact`], or `0 ≤ p ≤ 1` under
+    /// [`NormalArithmetic::Gslib`], whose [`gslib_gauinv`] gives `∓1e10`
+    /// within `1e-10` of the ends, as GSLIB's `gauinv` (ACORN's uniforms are
+    /// in [0, 1)). NaN is an error in both.
+    pub fn quantile(self, p: f64) -> Result<f64> {
+        match self {
+            Self::Exact => standard_normal_quantile(p),
+            Self::Gslib if (0.0..=1.0).contains(&p) => Ok(gslib_gauinv(p)),
+            Self::Gslib => Err(Error::invalid(
+                "probability",
+                format!("{p} is not in [0, 1]"),
+            )),
+        }
+    }
+
+    /// Φ(y) in this arithmetic.
+    #[must_use]
+    pub fn cdf(self, y: f64) -> f64 {
+        match self {
+            Self::Exact => normal_cdf(y),
+            Self::Gslib => gslib_gcum(y),
+        }
+    }
+}
+
 /// One row of a transformation table.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Entry {
@@ -67,9 +113,14 @@ struct Entry {
 /// the back-transform of any score in the run's range is the tied value.
 /// GSLIB's `backtr` reads such tables too: it rejects only decreasing
 /// values or scores (`BACKTR.FOR` l. 148–155).
+///
+/// A table carries the [`NormalArithmetic`] it was built in, and its
+/// back-transform ([`BackTransform`]) uses the same: only
+/// [`ScoreTransform::with_arithmetic`] builds one in GSLIB's.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NormalScoreTable {
     entries: Vec<Entry>,
+    arithmetic: NormalArithmetic,
 }
 
 impl NormalScoreTable {
@@ -109,12 +160,19 @@ impl NormalScoreTable {
                     cdf: normal_cdf(score),
                 })
                 .collect(),
+            arithmetic: NormalArithmetic::Exact,
         })
     }
 
     /// The `(value, score)` rows, ascending.
     pub fn pairs(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
         self.entries.iter().map(|e| (e.value, e.score))
+    }
+
+    /// The arithmetic the table was built in, and is back-transformed in.
+    #[must_use]
+    pub const fn arithmetic(&self) -> NormalArithmetic {
+        self.arithmetic
     }
 }
 
@@ -184,15 +242,19 @@ pub fn normal_scores(values: &[f64], weights: Option<&[f64]>) -> Result<NormalSc
     scored.sort_by_key(|&(i, _)| i);
     Ok(NormalScores {
         scores: scored.into_iter().map(|(_, s)| s).collect(),
-        table: NormalScoreTable { entries },
+        table: NormalScoreTable {
+            entries,
+            arithmetic: NormalArithmetic::Exact,
+        },
     })
 }
 
 /// How to back-transform scores beyond the ends of the table (GSLIB
 /// `backtr`'s tail options, `BACKTR.FOR`; D-092).
 ///
-/// The probabilities are the exact Φ (F-007); GSLIB uses its `gcum`
-/// approximation ([`gslib_gcum`]). Every value stays within the tail's
+/// The probabilities are the exact Φ (F-007), or GSLIB's `gcum`
+/// approximation ([`gslib_gcum`]) in a table built in
+/// [`NormalArithmetic::Gslib`]. Every value stays within the tail's
 /// bound, as GSLIB clamps its output to `[zmin, zmax]` (`SGSIM.FOR`
 /// l. 1011–1012, `BACKTR.FOR` l. 215–216).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -243,6 +305,8 @@ fn check_tail_omega(what: &'static str, omega: f64) -> Result<()> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct BackTransform {
     table: NormalScoreTable,
+    /// The table's scores, for GSLIB's `locate`.
+    scores: Vec<f64>,
     first: Entry,
     last: Entry,
     lower: Tail,
@@ -326,6 +390,7 @@ impl BackTransform {
             Tail::Clamp | Tail::Linear(_) => {}
         }
         Ok(Self {
+            scores: table.entries.iter().map(|e| e.score).collect(),
             table,
             first,
             last,
@@ -337,6 +402,9 @@ impl BackTransform {
     /// Back-transform one normal score to the original scale.
     #[must_use]
     pub fn apply(&self, score: f64) -> f64 {
+        if self.table.arithmetic == NormalArithmetic::Gslib {
+            return self.apply_gslib(score);
+        }
         let (first, last) = (&self.first, &self.last);
         if score <= first.score {
             return match self.lower {
@@ -391,6 +459,54 @@ impl BackTransform {
                 let frac = (score - lo.score) / (hi.score - lo.score);
                 (hi.value - lo.value).mul_add(frac, lo.value)
             }
+            _ => last.value,
+        }
+    }
+
+    /// `backtr` itself (`BACKTR.FOR`), for [`NormalArithmetic::Gslib`]:
+    /// `gcum` of the score against `gcum` of the end score (the entries'
+    /// `cdf`), `powint` for the linear and power tails, and in the interior
+    /// `locate` and `powint` between rows `j` and `j + 1`, so a score equal
+    /// to row k's interpolates from row k − 1, as GSLIB. The hyperbolic tail
+    /// is capped at its bound, as `sgsim` clamps (`SGSIM.FOR` l. 1011–1012);
+    /// the other tails stay within theirs.
+    fn apply_gslib(&self, score: f64) -> f64 {
+        let (first, last) = (&self.first, &self.last);
+        if score <= first.score {
+            let cdf = gslib_gcum(score);
+            return match self.lower {
+                // `new` rejects a hyperbolic lower tail.
+                Tail::Clamp | Tail::Hyperbolic { .. } => first.value,
+                Tail::Linear(zmin) => powint(0.0, first.cdf, zmin, first.value, cdf, 1.0),
+                Tail::Power { bound, omega } => {
+                    powint(0.0, first.cdf, bound, first.value, cdf, 1.0 / omega)
+                }
+            };
+        }
+        if score >= last.score {
+            let cdf = gslib_gcum(score);
+            return match self.upper {
+                Tail::Clamp => last.value,
+                Tail::Linear(zmax) => powint(last.cdf, 1.0, last.value, zmax, cdf, 1.0),
+                Tail::Power { bound, omega } => {
+                    powint(last.cdf, 1.0, last.value, bound, cdf, 1.0 / omega)
+                }
+                Tail::Hyperbolic { omega, max } => {
+                    let lambda = last.value.powf(omega) * (1.0 - last.cdf);
+                    (lambda / (1.0 - cdf)).powf(1.0 / omega).min(max)
+                }
+            };
+        }
+        // GSLIB's 1-based `j = max(min(nt − 1, j), 1)`, then rows j, j + 1.
+        let entries = &self.table.entries;
+        let j = locate(&self.scores, score)
+            .min(entries.len().saturating_sub(1))
+            .max(1);
+        match (
+            j.checked_sub(1).and_then(|i| entries.get(i)),
+            entries.get(j),
+        ) {
+            (Some(lo), Some(hi)) => powint(lo.score, hi.score, lo.value, hi.value, score, 1.0),
             _ => last.value,
         }
     }
@@ -512,6 +628,23 @@ impl ScoreTransform {
         weights: Option<&[f64]>,
         policies: ScorePolicies,
     ) -> Result<Self> {
+        Self::with_arithmetic(reference, weights, policies, NormalArithmetic::Exact)
+    }
+
+    /// [`ScoreTransform::new`] in `arithmetic`: under
+    /// [`NormalArithmetic::Gslib`] the rows' and runs' scores are
+    /// [`gslib_gauinv`] of their midpoints, and the table's back-transform
+    /// is `backtr`'s ([`BackTransform`]), as the exact-stream mode needs
+    /// (D-093).
+    ///
+    /// # Errors
+    /// As [`ScoreTransform::new`].
+    pub fn with_arithmetic(
+        reference: &[f64],
+        weights: Option<&[f64]>,
+        policies: ScorePolicies,
+        arithmetic: NormalArithmetic,
+    ) -> Result<Self> {
         if let Some(row) = reference.iter().position(|v| !v.is_finite()) {
             return Err(Error::invalid(
                 "reference values",
@@ -547,9 +680,10 @@ impl ScoreTransform {
                 format!("needs at least 2 rows, has {}", rows.len()),
             ));
         }
-        // A stable sort: tied rows keep their input order.
-        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        // The total in input order, as GSLIB's `twt` (l. 386), then a
+        // stable sort: tied rows keep their input order.
         let total: f64 = rows.iter().map(|r| r.1).sum();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
         // Cumulative weight at the top of each row's interval, as GSLIB.
         let mut tops = Vec::with_capacity(rows.len());
         let mut entries = Vec::with_capacity(rows.len());
@@ -558,12 +692,12 @@ impl ScoreTransform {
             let old = cp;
             cp += weight / total;
             let mid = (cp + old) * 0.5;
-            let score = standard_normal_quantile(mid)?;
+            let score = arithmetic.quantile(mid)?;
             tops.push(cp);
             entries.push(Entry {
                 value,
                 score,
-                cdf: normal_cdf(score),
+                cdf: arithmetic.cdf(score),
             });
         }
         if entries.windows(2).any(|w| match w {
@@ -589,13 +723,16 @@ impl ScoreTransform {
                 runs.push(Run {
                     value: e.value,
                     first,
-                    midpoint: standard_normal_quantile((top + bottom) * 0.5)?,
+                    midpoint: arithmetic.quantile((top + bottom) * 0.5)?,
                 });
             }
             first = last + 1;
         }
         Ok(Self {
-            table: NormalScoreTable { entries },
+            table: NormalScoreTable {
+                entries,
+                arithmetic,
+            },
             runs,
             policies,
         })
@@ -1385,6 +1522,168 @@ mod tests {
             for w in levels.windows(2) {
                 prop_assert!(t.score(w[0]).unwrap() < t.score(w[1]).unwrap(), "{:?}", w);
             }
+        }
+    }
+
+    #[test]
+    fn gslib_arithmetic_quantile_takes_the_closed_interval() {
+        // D-100: GSLIB's gauinv at the ends, an error outside [0, 1].
+        let g = NormalArithmetic::Gslib;
+        assert_eq!(g.quantile(0.0).unwrap().to_bits(), (-1.0e10_f64).to_bits());
+        assert_eq!(g.quantile(1.0).unwrap().to_bits(), 1.0e10_f64.to_bits());
+        assert_eq!(
+            g.quantile(0.3).unwrap().to_bits(),
+            gslib_gauinv(0.3).to_bits()
+        );
+        for bad in [f64::NAN, -0.1, 1.5, f64::INFINITY] {
+            assert!(g.quantile(bad).is_err(), "{bad}");
+        }
+        assert!(NormalArithmetic::Exact.quantile(0.0).is_err());
+        assert_eq!(g.cdf(0.7).to_bits(), gslib_gcum(0.7).to_bits());
+    }
+
+    #[test]
+    fn gslib_table_totals_in_input_order_and_scores_with_gauinv() {
+        // D-100: GSLIB's `twt` sums the weights in file order (`SGSIM.FOR`
+        // l. 386), then `cp = cp + w/twt`, `gauinv((cp + oldcp)·0.5)` in
+        // sorted order (l. 420–429). Here the two orders' totals differ.
+        let (values, weights): ([f64; 3], [f64; 3]) = ([3.0, 2.0, 1.0], [0.1, 0.2, 0.3]);
+        let input_total = weights[0] + weights[1] + weights[2];
+        let sorted_total = weights[2] + weights[1] + weights[0];
+        assert_ne!(input_total.to_bits(), sorted_total.to_bits());
+        let expected = |total: f64| {
+            let mut cp = 0.0;
+            [(1.0, 0.3), (2.0, 0.2), (3.0, 0.1)].map(|(v, w): (f64, f64)| {
+                let old = cp;
+                cp += w / total;
+                (v, gslib_gauinv((cp + old) * 0.5))
+            })
+        };
+        let t = ScoreTransform::with_arithmetic(
+            &values,
+            Some(&weights),
+            ScorePolicies::gslib(),
+            NormalArithmetic::Gslib,
+        )
+        .unwrap();
+        assert_eq!(t.table().arithmetic(), NormalArithmetic::Gslib);
+        let bits = |rows: &[(f64, f64)]| -> Vec<(u64, u64)> {
+            rows.iter()
+                .map(|r| (r.0.to_bits(), r.1.to_bits()))
+                .collect()
+        };
+        assert_eq!(bits(&rows(&t)), bits(&expected(input_total)));
+        assert_ne!(bits(&expected(input_total)), bits(&expected(sorted_total)));
+        // The default arithmetic also totals in input order, with Φ⁻¹.
+        let exact = ScoreTransform::new(&values, Some(&weights), ScorePolicies::default()).unwrap();
+        assert_eq!(exact.table().arithmetic(), NormalArithmetic::Exact);
+        let mut cp = 0.0;
+        for ((_, score), w) in rows(&exact).into_iter().zip([0.3, 0.2, 0.1]) {
+            let old = cp;
+            cp += w / input_total;
+            let mid = standard_normal_quantile((cp + old) * 0.5).unwrap();
+            assert_eq!(score.to_bits(), mid.to_bits());
+        }
+    }
+
+    /// GSLIB's `backtr` (`BACKTR.FOR`) written out from the Fortran, with its
+    /// 1-based `vr`, `vrg` as `v(j)`, `g(j)`: the oracle for the back-transform
+    /// in [`NormalArithmetic::Gslib`].
+    fn backtr(vrgs: f64, table: &[(f64, f64)], lower: Tail, upper: Tail) -> f64 {
+        let nt = table.len();
+        let v = |j: usize| table[j - 1].0;
+        let g = |j: usize| table[j - 1].1;
+        if vrgs <= g(1) {
+            let (cdflo, cdfbt) = (gslib_gcum(g(1)), gslib_gcum(vrgs));
+            return match lower {
+                Tail::Linear(zmin) => powint(0.0, cdflo, zmin, v(1), cdfbt, 1.0),
+                Tail::Power { bound, omega } => powint(0.0, cdflo, bound, v(1), cdfbt, 1.0 / omega),
+                Tail::Clamp | Tail::Hyperbolic { .. } => v(1),
+            };
+        }
+        if vrgs >= g(nt) {
+            let (cdfhi, cdfbt) = (gslib_gcum(g(nt)), gslib_gcum(vrgs));
+            return match upper {
+                Tail::Linear(zmax) => powint(cdfhi, 1.0, v(nt), zmax, cdfbt, 1.0),
+                Tail::Power { bound, omega } => {
+                    powint(cdfhi, 1.0, v(nt), bound, cdfbt, 1.0 / omega)
+                }
+                // `sgsim` then clamps to zmax (`SGSIM.FOR` l. 1012).
+                Tail::Hyperbolic { omega, max } => {
+                    let lambda = v(nt).powf(omega) * (1.0 - gslib_gcum(g(nt)));
+                    (lambda / (1.0 - gslib_gcum(vrgs)))
+                        .powf(1.0 / omega)
+                        .min(max)
+                }
+                Tail::Clamp => v(nt),
+            };
+        }
+        let scores: Vec<f64> = table.iter().map(|r| r.1).collect();
+        let j = locate(&scores, vrgs).min(nt - 1).max(1);
+        powint(g(j), g(j + 1), v(j), v(j + 1), vrgs, 1.0)
+    }
+
+    #[test]
+    fn gslib_back_transform_is_backtr() {
+        // D-100: under GSLIB's arithmetic the back-transform is `backtr`
+        // bit for bit, at every row's score (locate's `x(j) < x <= x(j+1)`),
+        // between rows, at and beyond both ends, for each tail. In the
+        // second table `0.7 + (2.9 − 0.7) ≠ 2.9`, so at 2.9's score
+        // interpolating from the row below (GSLIB) and returning the row
+        // differ: the convention is visible.
+        let weighted: (&[f64], &[f64]) = (
+            &[0.4, 0.4, 1.0, 1.7, 1.7, 1.7, 2.5, 3.1, 4.2, 4.2],
+            &[1.0, 0.5, 2.0, 1.0, 1.0, 0.7, 1.2, 0.9, 1.1, 0.6],
+        );
+        let rounding: (&[f64], &[f64]) = (&[0.3, 0.7, 2.9, 3.6], &[1.0; 4]);
+        assert_ne!((0.7_f64 + (2.9 - 0.7)).to_bits(), 2.9_f64.to_bits());
+        let tails = [
+            (Tail::Linear(0.0), Tail::Linear(6.0)),
+            (
+                Tail::Power {
+                    bound: 0.1,
+                    omega: 2.5,
+                },
+                Tail::Power {
+                    bound: 9.0,
+                    omega: 1.5,
+                },
+            ),
+            (
+                Tail::Linear(0.0),
+                Tail::Hyperbolic {
+                    omega: 1.5,
+                    max: 5.0,
+                },
+            ),
+        ];
+        for (values, weights) in [weighted, rounding] {
+            let scores = ScoreTransform::with_arithmetic(
+                values,
+                Some(weights),
+                ScorePolicies::gslib(),
+                NormalArithmetic::Gslib,
+            )
+            .unwrap();
+            let table = rows(&scores);
+            let mut probes: Vec<f64> = table.iter().map(|r| r.1).collect();
+            probes.extend(table.windows(2).map(|w| f64::midpoint(w[0].1, w[1].1)));
+            probes.extend([-9.0, -3.0, -2.2, 2.2, 3.0, 9.0, 40.0]);
+            for (lower, upper) in tails {
+                let bt = BackTransform::new(scores.table().clone(), lower, upper).unwrap();
+                for &y in &probes {
+                    let (ours, gslib) = (bt.apply(y), backtr(y, &table, lower, upper));
+                    assert_eq!(
+                        ours.to_bits(),
+                        gslib.to_bits(),
+                        "{y} with {lower:?}, {upper:?}"
+                    );
+                }
+            }
+            // The hyperbolic tail reaches its cap.
+            let capped =
+                BackTransform::new(scores.table().clone(), tails[2].0, tails[2].1).unwrap();
+            assert_eq!(capped.apply(9.0).to_bits(), 5.0_f64.to_bits());
         }
     }
 }

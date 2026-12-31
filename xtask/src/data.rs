@@ -688,8 +688,88 @@ fn spike_on_grid(rng: &mut ChaCha8Rng) -> Rows {
     Rows { names: XYZV, rows }
 }
 
+/// The tied runs of `ties_on_grid`: (value, rows), the lowest, one inside
+/// and the highest.
+const TIED_RUNS: [(f64, usize); 3] = [(0.5, 5), (2.0, 6), (6.0, 4)];
+
+/// 36 distinct node centres of the 16 x 16 grid with values V and weights
+/// W: the tied runs of [`TIED_RUNS`] (the minimum, one inside, the
+/// maximum), the 21 others distinct and strictly between the ends
+/// (`exp(0.5·N(0, 1))`, 4 decimals); W = `1.5/(0.5 + V)` (4 decimals), a
+/// function of V, so a run's rows have equal weights and GSLIB's table does
+/// not depend on the order `sortem` leaves them in.
+fn ties_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let (low, high) = (TIED_RUNS[0].0, TIED_RUNS[2].0);
+    let mut values: Vec<f64> = TIED_RUNS
+        .iter()
+        .flat_map(|&(v, n)| std::iter::repeat_n(v, n))
+        .collect();
+    let tied = values.len();
+    while values.len() < tied + 21 {
+        let v = rounded((0.5 * normal(rng)).exp() * 1.6, 4);
+        if v > low && v < high && !values.contains(&v) {
+            values.push(v);
+        }
+    }
+    // Interleave the runs with the others, so no run is contiguous in the file.
+    let mut order: Vec<usize> = (0..values.len()).collect();
+    for i in (1..order.len()).rev() {
+        order.swap(i, rng.random_range(0..=i));
+    }
+    let nodes = distinct_nodes(rng, values.len());
+    let rows = nodes
+        .into_iter()
+        .zip(order)
+        .map(|((x, y), k)| {
+            let v = values.get(k).copied().unwrap_or(1.0);
+            vec![x, y, 0.5, v, rounded(1.5 / (0.5 + v), 4)]
+        })
+        .collect();
+    Rows { names: XYZVW, rows }
+}
+
+/// A local mean in original units for `sgsim` on the 16 x 16 grid (x
+/// fastest), in the range of `ties_on_grid`'s table (seed 27): at a quarter
+/// of the nodes one of its tied values (0.5, 2.0 or 6.0), at an eighth one
+/// of its untied values, elsewhere `2.4 + 1.6·sin(x/4)·cos(y/5)` plus noise
+/// (sd 0.2) kept in [0.6, 5.5], to 6 decimals; one column. A local mean at a
+/// tied value makes the tie score visible where nothing is searched (D-092):
+/// its score is the node's mean (`SGSIM.FOR` l. 555–564, 939–943).
+fn mean_on_grid(rng: &mut ChaCha8Rng) -> Rows {
+    let table = ties_on_grid(&mut ChaCha8Rng::seed_from_u64(27)).rows;
+    let tied: Vec<f64> = TIED_RUNS.iter().map(|r| r.0).collect();
+    let untied: Vec<f64> = table
+        .iter()
+        .filter_map(|r| r.get(3).copied())
+        .filter(|v| !tied.contains(v))
+        .collect();
+    let pick = |source: &mut ChaCha8Rng, from: &[f64]| {
+        from.get(source.random_range(0..from.len()))
+            .copied()
+            .unwrap_or(1.0)
+    };
+    let rows = on_grid_nodes()
+        .map(|(x, y)| {
+            let u: f64 = rng.random();
+            let m = if u < 0.25 {
+                pick(rng, &tied)
+            } else if u < 0.375 {
+                pick(rng, &untied)
+            } else {
+                let trend = 1.6_f64.mul_add((x / 4.0).sin() * (y / 5.0).cos(), 2.4);
+                rounded(0.2f64.mul_add(normal(rng), trend).clamp(0.6, 5.5), 6)
+            };
+            vec![m]
+        })
+        .collect();
+    Rows {
+        names: &["M"],
+        rows,
+    }
+}
+
 /// Every suite, in the order the README lists them.
-pub(crate) const SUITES: [Suite; 26] = [
+pub(crate) const SUITES: [Suite; 28] = [
     Suite {
         name: "smooth",
         seed: 1,
@@ -870,6 +950,20 @@ pub(crate) const SUITES: [Suite; 26] = [
         seed: 26,
         note: "100 gridded secondary variables S on gaussian_on_grid's 16 x 16 grid, one after another (x fastest), each soft_on_grid's local mean plus its own noise (sd 0.3), no ties within a grid, one column: sgsim's collocated secondary, one grid per realization.",
         build: secondary_by_realization,
+        format: Format::GslibValues,
+    },
+    Suite {
+        name: "ties_on_grid",
+        seed: 27,
+        note: "36 values V with weights W = 1.5/(0.5 + V) at distinct node centres of a 16 x 16 grid: tied runs at the minimum (5 at 0.5), inside (6 at 2.0) and at the maximum (4 at 6.0), the other 21 distinct between them: sgsim's exact-mode table from weighted, tied data (D-094 A).",
+        build: ties_on_grid,
+        format: Format::Gslib,
+    },
+    Suite {
+        name: "mean_on_grid",
+        seed: 28,
+        note: "A local mean M in original units on a 16 x 16 grid (x fastest) in ties_on_grid's range: a quarter of the nodes at its tied values (0.5, 2.0, 6.0), an eighth at its untied values, the rest a smooth trend plus noise in [0.6, 5.5], one column: sgsim's exact-mode local mean in the data's units, which shows the tie score (D-094 A).",
+        build: mean_on_grid,
         format: Format::GslibValues,
     },
 ];
@@ -1192,6 +1286,49 @@ mod tests {
             assert_eq!(distinct(grid), 256, "no ties within a grid");
         }
         assert_ne!(values[..256], values[256..512], "grids differ");
+    }
+
+    #[test]
+    fn ties_are_at_both_ends_and_inside() {
+        let rows = suite("ties_on_grid").rows().rows;
+        assert_eq!(rows.len(), 36);
+        assert!(on_distinct_centres(&rows));
+        let values = column("ties_on_grid", 3);
+        for (v, n) in TIED_RUNS {
+            let run = values.iter().filter(|x| x.to_bits() == v.to_bits());
+            assert_eq!(run.count(), n, "the run at {v}");
+        }
+        assert_eq!(distinct(&values), 24, "the others are distinct");
+        let (low, high) = (TIED_RUNS[0].0, TIED_RUNS[2].0);
+        assert!(values.iter().all(|&v| (low..=high).contains(&v)));
+        let weights = column("ties_on_grid", 4);
+        for (v, w) in values.iter().zip(&weights) {
+            let expected = rounded(1.5 / (0.5 + v), 4);
+            assert_eq!(w.to_bits(), expected.to_bits(), "W is a function of V");
+        }
+    }
+
+    #[test]
+    fn mean_on_grid_hits_the_tied_values() {
+        let means = column("mean_on_grid", 0);
+        assert_eq!(means.len(), 256);
+        let values = column("ties_on_grid", 3);
+        let (low, high) = (TIED_RUNS[0].0, TIED_RUNS[2].0);
+        assert!(
+            means.iter().all(|&m| (low..=high).contains(&m)),
+            "in the table"
+        );
+        for (v, _) in TIED_RUNS {
+            let at = means.iter().filter(|m| m.to_bits() == v.to_bits()).count();
+            assert!(at >= 10, "{at} nodes at the tied {v}");
+        }
+        let untied = means
+            .iter()
+            .filter(|m| {
+                values.contains(m) && !TIED_RUNS.iter().any(|r| r.0.to_bits() == m.to_bits())
+            })
+            .count();
+        assert!(untied >= 15, "{untied} nodes at an untied value");
     }
 
     #[test]

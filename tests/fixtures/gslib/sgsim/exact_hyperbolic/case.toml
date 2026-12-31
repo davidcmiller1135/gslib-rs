@@ -1,0 +1,21 @@
+schema = 1
+program = "sgsim"
+description = "Exact stream parity (D-094 A, SG34): data (skewed_on_grid) scored by a reference distribution with equal weights (skewed_reference, no weight column), a linear lower tail to zmin 0, a hyperbolic upper tail (omega 1.5) and zmax 5 just above the reference's maximum, so sgsim's clamp to zmax cuts most of the tail; nothing to search. 10 realizations from one stream."
+inputs = ["skewed_on_grid.dat", "skewed_reference.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 10
+seed = 97531
+search_radius = 0.5
+data = "skewed_on_grid.dat"
+transform = true
+reference = "skewed_reference.dat"
+reference_columns = [1, 0]
+tail_limits = [0.0, 5.0]
+lower_tail = { option = 1, parameter = 0.0 }
+upper_tail = { option = 4, parameter = 1.5 }
+coordinate_columns = [1, 2, 3]
+variable_column = 4

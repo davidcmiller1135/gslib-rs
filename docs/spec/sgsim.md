@@ -2,12 +2,15 @@
 
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
 D-083 to D-095, finding F-045; D-096 clarifies D-086, D-097 D-090, D-098
-D-095's command line); steps 1–8 of the implementation plan are done
+D-095's command line, D-099 D-094's test of D-089, D-100 the exact mode's
+API); steps 1–10 of the implementation plan are done
 (`simulation::GaussianSimulation` with simple and ordinary kriging, the
 locally varying mean, external drift and collocated cokriging, every
 caller on it, `transform::ScoreTransform`, which the kernel takes as a
-`GaussianTransform`, and every option on the `sgsim` command line). GSLIB facts are in F-045, read from
-`vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
+`GaussianTransform`, and every option on the `sgsim` command line; the
+statistical fixtures, F-046; the exact mode's stream and arithmetic with
+the fixtures without neighbours, F-047). GSLIB facts are in F-045, read
+from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
 ## Purpose
 
@@ -298,6 +301,7 @@ implementation plan.
   deviates are `gslib_gauinv(u)`. Test: the RN7 fixtures
   (`sgsim/unconditional`, `sgsim/multiple_grid`) run through the kernel
   equal GSLIB's output bit for bit (after the recipe's widened format).
+  The runner is `GaussianSimulation::gslib_stream` (D-100).
 - **SG31 (`sortem`).** The port sorts like `SORTEM.FOR` for every input,
   equal keys included. Tests: property tests (the output is a permutation
   in non-decreasing key order); hand-traced cases from the algorithm with
@@ -754,6 +758,37 @@ depend on each other.
     - Tests: SG30, SG34; the RN7 fixtures through the kernel, bit for
       bit.
     - Depends on 3, 9.
+    - **Done.** The library gains three pieces (D-100, not asked):
+      - **`transform::NormalArithmetic { Exact, Gslib }`.**
+        `ScoreTransform::with_arithmetic` builds a table in GSLIB's
+        arithmetic: rows scored with `gslib_gauinv`, tail probabilities
+        with `gslib_gcum`, and the back-transform is `backtr`'s `locate`
+        and `powint`, unfused. `GaussianConfig::with_arithmetic` draws the
+        deviates with `gauinv`; a transform in the other arithmetic is an
+        error. Both arithmetics now total the weights in input order, as
+        GSLIB.
+      - **`NothingFoundVariance::GslibUnit`**, in
+        `GaussianPolicies::gslib()`: N(`gmean`, 1) with nothing found
+        whatever the sill (D-096).
+      - **`GaussianSimulation::gslib_stream(seed)`**: realizations in
+        order from one ACORN stream, ending after a failure.
+
+      Four (A) fixtures join `unconditional` and `multiple_grid`:
+      `exact_ties`, `exact_reference` (with a sill of 2.5),
+      `exact_hyperbolic` (zmax clamps 15 values) and `exact_local_mean`
+      (a local mean in the data's units, a quarter of it at tied values,
+      so that the tie score is visible). Two data suites back them
+      (`ties_on_grid`, `mean_on_grid`, seeds 27–28). Every existing
+      fixture stayed byte-identical (R3). `harness/tests/sgsim.rs` runs
+      every exact case through the kernel's exact mode, and all 9000
+      values equal GSLIB's bit for bit (SG30, SG34). It keeps the RN7
+      prediction from the building blocks as an independent check.
+      Mutation check: 22 mutations, 21 caught, covering wrong tails
+      (7), wrong tie scores (2), the arithmetic (5), skipped or extra
+      uniforms (4) and wrong paths (3). The one not caught, the
+      interior's `locate` convention, never changes a value in these
+      fixtures; a unit test catches it (F-047). The new unit tests
+      catch ten mutations on their own.
 11. **`sortem` port** (D-093).
     - Tests: SG31's property tests and hand-traced cases with equal keys.
 12. **Exact mode, part 2: GSLIB's orders.** The spiral and data-search

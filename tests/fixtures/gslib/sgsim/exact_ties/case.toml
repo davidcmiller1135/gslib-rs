@@ -1,0 +1,20 @@
+schema = 1
+program = "sgsim"
+description = "Exact stream parity (D-094 A, SG34): weighted data with tied runs at the minimum, inside and at the maximum (ties_on_grid), transformed by their own table, linear tails to zmin 0 and zmax 9, and nothing to search (the radius is below the node spacing). Each node is the back-transform of gauinv of its ACORN draw, each datum the back-transform of its locate score (GSLIB's tie score), 6 realizations from one stream."
+inputs = ["ties_on_grid.dat"]
+
+[parameters]
+grid_counts = [16, 16, 1]
+grid_origin = [0.5, 0.5, 0.5]
+grid_spacing = [1.0, 1.0, 1.0]
+realizations = 6
+seed = 13579
+search_radius = 0.5
+data = "ties_on_grid.dat"
+weight_column = 5
+transform = true
+tail_limits = [0.0, 9.0]
+lower_tail = { option = 1, parameter = 0.0 }
+upper_tail = { option = 1, parameter = 0.0 }
+coordinate_columns = [1, 2, 3]
+variable_column = 4
