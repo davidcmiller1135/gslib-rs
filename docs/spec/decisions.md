@@ -4776,3 +4776,78 @@ the harness test `exact_mode_reproduces_gslib` in
   the sill with nothing found, a skipped uniform, the stream continuing
   after an error, no arithmetic check, and deviates in the default
   arithmetic.
+
+## D-101: The `sortem` port's API
+- Status: decided (not asked, chosen while implementing step 11; the
+  owner may overturn it)
+- Topic: sgsim.md
+- Question: GSLIB's `sortem` sorts a key array in place and permutes up
+  to seven companion arrays with it. What does the port take and give,
+  and where does it live?
+- Options: an in-place sort permuting companions; the order alone (a
+  permutation of indices); in `num`, in `search`, or in a module of its
+  own.
+- Decision: **`sort::gslib_sortem(keys: &[f64]) -> Result<Vec<usize>>`**,
+  in a new module `sort`. It gives the order: `order[p]` is the input
+  index at sorted position `p`, and a companion `b` ends as
+  `order.iter().map(|&i| b[i])`. A NaN key is `Error::InvalidInput`
+  naming its index; infinities sort as numbers, and `−0` and `+0` compare
+  equal, as in Fortran.
+- Rationale:
+  - only the keys decide `sortem`'s moves, so the order carries
+    everything the companions would, and any caller can apply it;
+  - its users will be `search`, `transform`, `simulation` and `random`
+    (step 12), so it belongs to none of them; `num` holds conversions;
+  - GSLIB's comparisons give an arbitrary order for NaN, which would be
+    a silent coercion (`AGENTS.md`, *Explicit failure*).
+- Consequences: step 12 sorts with it wherever GSLIB calls `sortem` on
+  keys that can tie; CHANGELOG lists the function.
+
+## Finding F-048: The `sortem` port against `SORTEM.FOR` (2026-12-31)
+From `docs/spec/sgsim.md` step 11 (D-093, SG31).
+
+- **The port** (`sort::gslib_sortem`) follows `SORTEM.FOR` label by
+  label, with its 1-based positions, its middle pivot and its stack of
+  larger segments.
+- **Hand-traced cases** (SG31), each traced through the Fortran's labels:
+  - two equal keys keep their order; two unequal ones are interchanged
+    (l. 90);
+  - `−0` and `+0` compare equal;
+  - three equal keys end as `[2, 0, 1]` and four as `[2, 3, 0, 1]`: the
+    pivot ends the segment, and the last element starts it;
+  - keys `[2, 1, 2, 1, 2]` end as `[1, 3, 4, 0, 2]`, so neither run keeps
+    input order.
+- **A one-off reference run confirmed them**, and more. The vendored
+  `SORTEM.FOR`, unmodified, was compiled with gfortran 13.3.0 under the
+  reference build's flags (`-fdefault-real-8 -fdefault-double-8
+  -fno-automatic -O0 -ffp-contract=off -ffixed-line-length-none`). A
+  driver called `sortem(1, n, a, 1, b, …)` with `b(i) = i`. It ran 5509
+  inputs: the nine traced cases; 5000 of 0–80 keys drawn from small
+  pools, `−0`, `+0` and `1e10` included; and 500 of up to 300 distinct
+  uniform keys. 4783 inputs had ties. Every order equals the port's. The
+  driver lives only in the session that ran it; the committed tests are
+  the traced cases and the property tests (SG31).
+- **Mutation check.** Six mutations of the port; the traced cases catch
+  five:
+  - the first element as the pivot;
+  - the upward search stopping at equal keys;
+  - the downward search stopping at equal keys;
+  - two equal elements interchanged;
+  - ties broken by index, as a stable sort.
+
+  The sixth, stacking the smaller part instead of the larger, is
+  equivalent. The two parts are disjoint and each is sorted the same way
+  whenever it is reached, so only the stack's depth changes. It also
+  matched the reference run on all 5509 inputs.
+- **The random path's ties need the port too.** `random::gslib_path_with`
+  orders equal keys by node index, where GSLIB uses `sortem`'s order.
+  ACORN's draws take 2³⁰ values, so a grid of n nodes holds about
+  `C(n, 2)/2³⁰` tied pairs of draws. That is 3·10⁻⁵ for 256 nodes, 0.05
+  for 10⁴, 4.7 for 10⁵ and 466 for 10⁶. Beyond about 10⁵ nodes the exact
+  mode's path would therefore differ from GSLIB's. Step 12 now includes
+  the path.
+- **ROADMAP §6.** `sortem` does not keep input order for equal keys. So
+  `ccdf::ReferenceDistribution`'s input order differs from GSLIB's
+  wherever tied tabulated values carry different weights (§6's open
+  `sortem` item, `sisim`). Closing that item belongs to `sisim`'s exact
+  mode.

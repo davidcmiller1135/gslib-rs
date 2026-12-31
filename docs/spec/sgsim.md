@@ -3,13 +3,15 @@
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
 D-083 to D-095, finding F-045; D-096 clarifies D-086, D-097 D-090, D-098
 D-095's command line, D-099 D-094's test of D-089, D-100 the exact mode's
-API); steps 1–10 of the implementation plan are done
+API, D-101 the `sortem` port's); steps 1–11 of the implementation plan are
+done
 (`simulation::GaussianSimulation` with simple and ordinary kriging, the
 locally varying mean, external drift and collocated cokriging, every
 caller on it, `transform::ScoreTransform`, which the kernel takes as a
 `GaussianTransform`, and every option on the `sgsim` command line; the
 statistical fixtures, F-046; the exact mode's stream and arithmetic with
-the fixtures without neighbours, F-047). GSLIB facts are in F-045, read
+the fixtures without neighbours, F-047; the `sortem` port, F-048). GSLIB
+facts are in F-045, read
 from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
 ## Purpose
@@ -791,10 +793,19 @@ depend on each other.
       catch ten mutations on their own.
 11. **`sortem` port** (D-093).
     - Tests: SG31's property tests and hand-traced cases with equal keys.
+    - **Done.** `sort::gslib_sortem` gives the order in which `SORTEM.FOR`
+      leaves its keys (D-101, not asked). It is tested on the traced
+      cases with equal keys (`−0` and `+0` among them) and by property
+      tests: a permutation in non-decreasing key order, and for distinct
+      keys their only order. A one-off reference run of the vendored
+      `SORTEM.FOR` matched it on 5509 inputs, 4783 with ties (F-048).
+      F-048 also finds that the random path's ties need the port, so
+      step 12 includes the path.
 12. **Exact mode, part 2: GSLIB's orders.** The spiral and data-search
     orders by the port, `TableExtent::Gslib`, the transform's and the
-    secondary's tie orders; the (B) fixtures; the solver tolerance measured
-    and justified in a finding, and recorded with the fixtures.
+    secondary's tie orders, and the random path's equal keys (F-048); the
+    (B) fixtures; the solver tolerance measured and justified in a
+    finding, and recorded with the fixtures.
     - Tests: SG32, SG33, SG35.
     - ROADMAP §2: "Node-search order (`sgsim`)" gains its legacy policy.
     - Depends on 10, 11.
