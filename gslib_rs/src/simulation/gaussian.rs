@@ -93,11 +93,12 @@ use crate::num::to_f64;
 use crate::random::{Acorn, gslib_path_with};
 use crate::sample::Sample;
 use crate::search::{
-    DataSearch, NodeSearch, OnSharedNode, OnTooFewData, OutsideGrid, SearchEllipsoid, SuperBlock,
-    TableExtent, assign_to_nodes,
+    DataSearch, GslibSuperBlock, NodeSearch, OnSharedNode, OnTooFewData, OutsideGrid,
+    SearchEllipsoid, SearchOrder, SuperBlock, TableExtent, assign_to_nodes,
 };
 use crate::simulation::sis::l1;
 use crate::simulation::{CovarianceTable, GSLIB_AT_NODE, Grid, PLAN_CHUNK};
+use crate::sort::gslib_sortem;
 use crate::transform::{
     BackTransform, NormalArithmetic, ScoreTransform, Tail, standard_normal_quantile,
 };
@@ -133,6 +134,40 @@ pub struct GaussianSearch {
     pub extent: TableExtent,
     /// The multiple-grid levels (`mults = 1`, `nmult`), or `None`.
     pub multiple_grid: Option<usize>,
+    /// How both searches rank equal and nearly equal candidates: GSLIB's
+    /// order is the exact-stream mode's (D-102).
+    pub order: SearchOrder,
+}
+
+/// The data search's blocks: exact ([`SuperBlock`]) or GSLIB's own.
+#[derive(Debug)]
+enum DataBlocks {
+    Exact(SuperBlock),
+    Gslib(GslibSuperBlock),
+}
+
+impl DataBlocks {
+    /// The blocks `order` searches `data` with.
+    fn new(
+        order: SearchOrder,
+        grid: &Grid,
+        data: &[Sample],
+        ellipsoid: &SearchEllipsoid,
+    ) -> Result<Self> {
+        Ok(match order {
+            SearchOrder::Total => Self::Exact(SuperBlock::new(data)),
+            SearchOrder::Gslib { super_blocks } => {
+                Self::Gslib(GslibSuperBlock::new(grid, data, ellipsoid, super_blocks)?)
+            }
+        })
+    }
+
+    fn select(&self, search: &DataSearch, target: Point3) -> Result<Vec<usize>> {
+        match self {
+            Self::Exact(block) => search.select(block, target),
+            Self::Gslib(block) => search.select_gslib(block, target),
+        }
+    }
 }
 
 /// The kriging that gives each node's conditional distribution.
@@ -273,15 +308,16 @@ pub enum DriftVariance {
 /// Each grid's scores are `Φ⁻¹` of the midpoint of its rank's interval with
 /// equal weights, `Φ⁻¹((r − ½)/N)` at rank `r`, times `varred` (GSLIB's
 /// variance reduction factor, `SGSIM.FOR` l. 609–627); a run of tied values
-/// shares the midpoint of its combined interval (D-092; GSLIB gives them
-/// distinct scores in `sortem`'s order). One grid serves every
-/// realization; with several, realization k takes grid k
-/// ([`Collocated::grid_for`]).
+/// shares the midpoint of its combined interval (D-092). GSLIB's own
+/// scores, distinct ones in `sortem`'s order, are the exact-stream mode's
+/// ([`Collocated::with_arithmetic`]). One grid serves every realization;
+/// with several, realization k takes grid k ([`Collocated::grid_for`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Collocated {
     /// Each grid's normal scores, times `varred`.
     scores: Vec<Vec<f64>>,
     correlation: f64,
+    arithmetic: NormalArithmetic,
 }
 
 impl Collocated {
@@ -293,6 +329,24 @@ impl Collocated {
     /// finite (naming the grid and node; D-060), `ρ` is not in `[−1, 1]`, or
     /// `varred` is not finite and positive (GSLIB checks neither).
     pub fn new(grids: &[Vec<Option<f64>>], correlation: f64, varred: f64) -> Result<Self> {
+        Self::with_arithmetic(grids, correlation, varred, NormalArithmetic::Exact)
+    }
+
+    /// [`Collocated::new`] in `arithmetic`. Under [`NormalArithmetic::Gslib`]
+    /// the scores are GSLIB's (`SGSIM.FOR` l. 609–627, D-102): the values
+    /// sorted by GSLIB's `sortem`, the cumulative probability summed as
+    /// `cp += 1/N`, and the score `gauinv((cp + old)/2)·varred`, so tied
+    /// values get distinct scores in `sortem`'s order, as the exact-stream
+    /// mode needs (D-093).
+    ///
+    /// # Errors
+    /// As [`Collocated::new`].
+    pub fn with_arithmetic(
+        grids: &[Vec<Option<f64>>],
+        correlation: f64,
+        varred: f64,
+        arithmetic: NormalArithmetic,
+    ) -> Result<Self> {
         if grids.is_empty() {
             return Err(Error::invalid("secondary grids", "none given"));
         }
@@ -327,13 +381,23 @@ impl Collocated {
                         )),
                     })
                     .collect::<Result<Vec<f64>>>()?;
-                rank_scores(&values, varred)
+                match arithmetic {
+                    NormalArithmetic::Exact => rank_scores(&values, varred),
+                    NormalArithmetic::Gslib => gslib_rank_scores(&values, varred),
+                }
             })
             .collect::<Result<_>>()?;
         Ok(Self {
             scores,
             correlation,
+            arithmetic,
         })
+    }
+
+    /// The arithmetic of its scores.
+    #[must_use]
+    pub const fn arithmetic(&self) -> NormalArithmetic {
+        self.arithmetic
     }
 
     /// The correlation `ρ`.
@@ -393,6 +457,27 @@ fn rank_scores(values: &[f64], varred: f64) -> Result<Vec<f64>> {
             }
         }
         below += run.len();
+    }
+    Ok(scores)
+}
+
+/// GSLIB's scores by rank (`SGSIM.FOR` l. 615–625): sorted by `sortem`,
+/// `cp += 1/N`, `gauinv((cp + old)/2)·varred`, distinct even for ties.
+#[expect(
+    clippy::manual_midpoint,
+    reason = "reproduce GSLIB's arithmetic bit for bit"
+)]
+fn gslib_rank_scores(values: &[f64], varred: f64) -> Result<Vec<f64>> {
+    let step = 1.0 / to_f64(values.len());
+    let mut scores = vec![0.0; values.len()];
+    let (mut cp, mut old) = (0.0, 0.0);
+    for i in gslib_sortem(values)? {
+        cp += step;
+        let score = NormalArithmetic::Gslib.quantile((cp + old) / 2.0)? * varred;
+        if let Some(slot) = scores.get_mut(i) {
+            *slot = score;
+        }
+        old = cp;
     }
     Ok(scores)
 }
@@ -544,6 +629,8 @@ pub enum OnTwoDataAtNode {
     Error,
     /// GSLIB's behaviour: the node takes the later datum's value (data
     /// order; `SGSIM.FOR` l. 982–994). Both data stay in the data search.
+    /// Under [`SearchOrder::Gslib`] "later" is in `setsupr`'s order, as
+    /// GSLIB has sorted its data by super block by then (D-102).
     KeepLast,
 }
 
@@ -803,7 +890,7 @@ pub struct GaussianSimulation<'a> {
     /// The external drift, if any.
     drift: Option<Gridded>,
     grid: &'a Grid,
-    search: Option<(DataSearch, SuperBlock)>,
+    search: Option<(DataSearch, DataBlocks)>,
     node_search: NodeSearch,
     table: CovarianceTable,
     multiple_grid: Option<usize>,
@@ -860,8 +947,10 @@ impl<'a> GaussianSimulation<'a> {
     /// one per datum;
     /// a searched datum outside the grid taking its cell's drift under
     /// [`OutsideGrid::Error`]; the node search's and the table's errors;
-    /// [`Error::InvalidInput`] for a transform built in another
-    /// [`NormalArithmetic`] than the configuration's.
+    /// under [`SearchOrder::Gslib`], a search ellipsoid without a finite
+    /// radius or a super-block grid with no block along an axis;
+    /// [`Error::InvalidInput`] for a transform or collocated secondary
+    /// scored in another [`NormalArithmetic`] than the configuration's.
     pub fn new(
         config: &'a GaussianConfig,
         data: &'a [Sample],
@@ -906,7 +995,10 @@ impl<'a> GaussianSimulation<'a> {
             }
         }
         let model = config.model();
-        let node_search = NodeSearch::new(
+        let node_search = match search.order {
+            SearchOrder::Total => NodeSearch::new,
+            SearchOrder::Gslib { .. } => NodeSearch::gslib,
+        }(
             grid,
             &search.nodes,
             model,
@@ -915,24 +1007,8 @@ impl<'a> GaussianSimulation<'a> {
             search.extent,
         )?;
         let table = CovarianceTable::covering(grid, std::slice::from_ref(model), &node_search)?;
-        let (fixed, data_search) = match search.conditioning {
-            GaussianConditioning::Search(data_search) => (
-                fix_near_nodes(&data, grid, config.policies().two_data_at_node)?,
-                Some((data_search, SuperBlock::new(&data))),
-            ),
-            GaussianConditioning::AssignToNodes { shared, outside } => (
-                assign_to_nodes(&data, grid, shared, outside)?
-                    .into_iter()
-                    .map(|row| {
-                        row.and_then(|r| data.get(r)).map(|d| FixedNode {
-                            value: d.value(),
-                            informed: true,
-                        })
-                    })
-                    .collect(),
-                None,
-            ),
-        };
+        let (fixed, data_search) =
+            conditioning(search, &data, grid, config.policies().two_data_at_node)?;
         let skipped = match &data_search {
             Some((s, block)) if config.policies().too_few_data == OnTooFewData::Unestimated => {
                 fixed
@@ -941,7 +1017,7 @@ impl<'a> GaussianSimulation<'a> {
                     .map(|(node, f)| {
                         f.is_none()
                             && matches!(
-                                s.select(block, grid.node(node)),
+                                block.select(s, grid.node(node)),
                                 Err(Error::TooFewData { .. })
                             )
                     })
@@ -966,15 +1042,18 @@ impl<'a> GaussianSimulation<'a> {
 
     /// The realization's random path, from the first uniforms of `uniform`
     /// (one per node, SG2).
-    pub fn path(&self, uniform: &mut impl FnMut() -> f64) -> GaussianPath {
-        let order = gslib_path_with(uniform, self.grid, self.multiple_grid);
+    ///
+    /// # Errors
+    /// As [`gslib_path_with`]: a NaN draw.
+    pub fn path(&self, uniform: &mut impl FnMut() -> f64) -> Result<GaussianPath> {
+        let order = gslib_path_with(uniform, self.grid, self.multiple_grid)?;
         let mut rank = vec![0; order.len()];
         for (position, &node) in order.iter().enumerate() {
             if let Some(r) = rank.get_mut(node) {
                 *r = position;
             }
         }
-        GaussianPath { order, rank }
+        Ok(GaussianPath { order, rank })
     }
 
     /// The plan of path position `position` (D-069): which data and nodes
@@ -1065,7 +1144,7 @@ impl<'a> GaussianSimulation<'a> {
         P: FnMut(&GaussianPath, Range<usize>) -> Vec<Result<GaussianPlan>>,
     {
         let secondary = self.secondary(realization)?;
-        let path = self.path(uniform);
+        let path = self.path(uniform)?;
         let mut values = self.start();
         let mut report = GaussianReport::default();
         let len = path.order.len();
@@ -1102,7 +1181,7 @@ impl<'a> GaussianSimulation<'a> {
         uniform: &mut impl FnMut() -> f64,
     ) -> Result<GaussianRealization> {
         let secondary = self.secondary(realization)?;
-        let order = gslib_path_with(uniform, self.grid, self.multiple_grid);
+        let order = gslib_path_with(uniform, self.grid, self.multiple_grid)?;
         let mut values = self.start();
         let mut report = GaussianReport::default();
         let mut informed: Vec<bool> = self
@@ -1201,7 +1280,7 @@ impl<'a> GaussianSimulation<'a> {
                 .config
                 .policies()
                 .too_few_data
-                .resolve(search.select(block, target))
+                .resolve(block.select(search, target))
                 .map_err(at_node(node, target))?;
             let Some(rows) = found else {
                 return Ok(Planned::Unestimated);
@@ -1494,16 +1573,27 @@ impl Iterator for GslibRealizations<'_, '_> {
 /// A transform in the configuration's arithmetic (D-100): one table and its
 /// back-transform, and the deviates, in GSLIB's or in neither.
 fn check_arithmetic(config: &GaussianConfig) -> Result<()> {
-    match config.transform().map(|t| t.scores().table().arithmetic()) {
-        Some(table) if table != config.arithmetic() => Err(Error::invalid(
+    let deviates = config.arithmetic();
+    if let Some(table) = config.transform().map(|t| t.scores().table().arithmetic())
+        && table != deviates
+    {
+        return Err(Error::invalid(
             "transform",
-            format!(
-                "built in {table:?} arithmetic, but the deviates are drawn in {:?}",
-                config.arithmetic()
-            ),
-        )),
-        Some(_) | None => Ok(()),
+            format!("built in {table:?} arithmetic, but the deviates are drawn in {deviates:?}"),
+        ));
     }
+    if let GaussianKriging::Collocated(secondary) = config.kriging()
+        && secondary.arithmetic() != deviates
+    {
+        return Err(Error::invalid(
+            "secondary grids",
+            format!(
+                "scored in {:?} arithmetic, but the deviates are drawn in {deviates:?}",
+                secondary.arithmetic()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The standard deviation of a kriging variance (D-086): a variance below
@@ -1682,13 +1772,53 @@ fn cell_values(
 /// 982–994): each datum within L1 [`GSLIB_AT_NODE`] of its nearest node
 /// (clamped to the grid, `getindx`) fixes that node, which is then not
 /// informed (D-085).
+/// The nodes the data fix, and the data search with its blocks under the
+/// data search (`sstrat = 0`).
+type Conditioning = (Vec<Option<FixedNode>>, Option<(DataSearch, DataBlocks)>);
+
+fn conditioning(
+    search: &GaussianSearch,
+    data: &[Sample],
+    grid: &Grid,
+    two: OnTwoDataAtNode,
+) -> Result<Conditioning> {
+    Ok(match search.conditioning {
+        GaussianConditioning::Search(data_search) => {
+            let blocks = DataBlocks::new(search.order, grid, data, data_search.ellipsoid())?;
+            // GSLIB fixes nodes in its data's order, which `setsupr` has
+            // sorted by block by then (l. 763, 982–994).
+            let order: Vec<usize> = match &blocks {
+                DataBlocks::Exact(_) => (0..data.len()).collect(),
+                DataBlocks::Gslib(b) => b.rows().collect(),
+            };
+            (
+                fix_near_nodes(data, &order, grid, two)?,
+                Some((data_search, blocks)),
+            )
+        }
+        GaussianConditioning::AssignToNodes { shared, outside } => (
+            assign_to_nodes(data, grid, shared, outside)?
+                .into_iter()
+                .map(|row| {
+                    row.and_then(|r| data.get(r)).map(|d| FixedNode {
+                        value: d.value(),
+                        informed: true,
+                    })
+                })
+                .collect(),
+            None,
+        ),
+    })
+}
+
 fn fix_near_nodes(
     data: &[Sample],
+    order: &[usize],
     grid: &Grid,
     two: OnTwoDataAtNode,
 ) -> Result<Vec<Option<FixedNode>>> {
     let mut rows: Vec<Option<usize>> = vec![None; grid.len()];
-    for (row, d) in data.iter().enumerate() {
+    for (row, d) in order.iter().filter_map(|&r| data.get(r).map(|d| (r, d))) {
         let (cell, _) = grid.clamped_cell(d.location());
         let Some(index) = grid.index_of(cell) else {
             continue;
@@ -1729,6 +1859,7 @@ mod tests {
     use super::*;
     use crate::kriging::{ordinary_kriging_solution, simple_kriging_solution};
     use crate::model::{Kind, Structure, VariogramModel};
+    use crate::search::GSLIB_SUPER_BLOCKS;
     use crate::simulation::Axis;
     use crate::transform::{OutsideTable, ScorePolicies, gslib_gauinv};
     use rand::distr::Open01;
@@ -1773,6 +1904,7 @@ mod tests {
             node_octants: None,
             extent: TableExtent::Ellipsoid,
             multiple_grid: None,
+            order: SearchOrder::Total,
         }
     }
 
@@ -1798,7 +1930,7 @@ mod tests {
     /// The path drawn from `values`.
     fn path_of(sim: &GaussianSimulation<'_>, values: &[f64]) -> GaussianPath {
         let mut drawn = 0;
-        sim.path(&mut replay(values, &mut drawn))
+        sim.path(&mut replay(values, &mut drawn)).unwrap()
     }
 
     /// A realization from `values`, and the number of uniforms it drew.
@@ -1861,10 +1993,10 @@ mod tests {
             searches.multiple_grid = levels;
             let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
             let (mut drawn, mut reference) = (0, 0);
-            let path = sim.path(&mut replay(&us, &mut drawn));
+            let path = sim.path(&mut replay(&us, &mut drawn)).unwrap();
             assert_eq!(
                 path.order(),
-                gslib_path_with(&mut replay(&us, &mut reference), &grid, levels),
+                gslib_path_with(&mut replay(&us, &mut reference), &grid, levels).unwrap(),
                 "{levels:?}"
             );
             assert_eq!(drawn, grid.len(), "one uniform per node");
@@ -2098,6 +2230,39 @@ mod tests {
                 && plan.neighbours.contains(&Neighbour::Datum(1)),
             "both data searched"
         );
+    }
+
+    #[test]
+    fn gslibs_later_datum_is_later_in_setsuprs_order() {
+        // Regression (D-102): under the GSLIB order, rows 0 and 2 at one
+        // node, all three data in one super block. setsupr's sortem of three
+        // equal block keys orders the data [2, 0, 1] (F-048), so GSLIB's
+        // later datum is row 0; in input order it is row 2.
+        let grid = square(6);
+        let data = [
+            sample(2.5 + 0.000_03, 2.5, 0.4),
+            sample(0.5, 0.5, 0.1),
+            sample(2.5 - 0.000_02, 2.5 + 0.000_01, 0.9),
+        ];
+        let keep = GaussianPolicies {
+            two_data_at_node: OnTwoDataAtNode::KeepLast,
+            ..GaussianPolicies::default()
+        };
+        let cfg = config(model(0.2, 0.8, 5.0), keep);
+        let node = grid.node_index(Point3::new(2.5, 2.5, 0.5)).unwrap();
+        let held = |order: SearchOrder| {
+            let searches = GaussianSearch {
+                order,
+                ..search(data_search(10.0, 0, 8), 3.0)
+            };
+            let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
+            sim.fixed[node].map(|f| f.value.to_bits())
+        };
+        let one_block = SearchOrder::Gslib {
+            super_blocks: [1, 1, 1],
+        };
+        assert_eq!(held(one_block), Some(0.4_f64.to_bits()));
+        assert_eq!(held(SearchOrder::Total), Some(0.9_f64.to_bits()));
     }
 
     #[test]
@@ -2359,6 +2524,7 @@ mod tests {
                 node_octants: None,
                 extent: TableExtent::Ellipsoid,
                 multiple_grid: None,
+                order: SearchOrder::Total,
             };
             let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
             bits(&run(&sim, &us).0.unwrap())
@@ -3363,15 +3529,29 @@ mod tests {
     // --- collocated cokriging (D-091; SG20-SG23) ------------------------
 
     fn secondary(grids: &[&[f64]], rho: f64, varred: f64) -> Collocated {
+        secondary_in(grids, rho, varred, NormalArithmetic::Exact)
+    }
+
+    fn secondary_in(
+        grids: &[&[f64]],
+        rho: f64,
+        varred: f64,
+        arithmetic: NormalArithmetic,
+    ) -> Collocated {
         let grids: Vec<Vec<Option<f64>>> = grids
             .iter()
             .map(|g| g.iter().copied().map(Some).collect())
             .collect();
-        Collocated::new(&grids, rho, varred).unwrap()
+        Collocated::with_arithmetic(&grids, rho, varred, arithmetic).unwrap()
     }
 
     fn collocated(grids: &[&[f64]], rho: f64, varred: f64) -> GaussianKriging {
         GaussianKriging::Collocated(secondary(grids, rho, varred))
+    }
+
+    /// [`collocated`] scored in GSLIB's arithmetic, for the exact mode.
+    fn gslib_collocated(grids: &[&[f64]], rho: f64, varred: f64) -> GaussianKriging {
+        GaussianKriging::Collocated(secondary_in(grids, rho, varred, NormalArithmetic::Gslib))
     }
 
     /// A secondary grid for `square(3)`: distinct values, out of order.
@@ -3535,6 +3715,107 @@ mod tests {
     }
 
     #[test]
+    fn the_gslib_order_breaks_ties_as_gslib() {
+        // D-102: four data at distance 1 from the centre node, ndmax 2.
+        // GSLIB's super-block search ranks them [2, 3, 0, 1] (F-048), the
+        // total order [0, 1, 2, 3] (D-024).
+        let grid = square(3);
+        let data = [
+            sample(0.5, 1.5, 0.1),
+            sample(1.5, 0.5, 0.2),
+            sample(1.5, 2.5, 0.3),
+            sample(2.5, 1.5, 0.4),
+        ];
+        let us = uniforms(7, 40);
+        let cfg = config(model(0.0, 1.0, 4.0), GaussianPolicies::default());
+        let neighbours = |order: SearchOrder| {
+            let searches = GaussianSearch {
+                order,
+                ..search(data_search(1.0, 0, 2), 0.5)
+            };
+            let sim = GaussianSimulation::new(&cfg, &data, &grid, &searches).unwrap();
+            let path = path_of(&sim, &us);
+            let at = path.order().iter().position(|&n| n == 4).unwrap();
+            node_plan(sim.plan_at(&path, at).unwrap().0).neighbours
+        };
+        let gslib = SearchOrder::Gslib {
+            super_blocks: GSLIB_SUPER_BLOCKS,
+        };
+        assert_eq!(
+            neighbours(gslib),
+            [Neighbour::Datum(2), Neighbour::Datum(3)]
+        );
+        assert_eq!(
+            neighbours(SearchOrder::Total),
+            [Neighbour::Datum(0), Neighbour::Datum(1)]
+        );
+        // The node search too: with the centre node last on the path and
+        // one node kept, GSLIB's spiral takes offset (0, 1) (node 7), the
+        // total order (0, −1) (node 1), as `search::nodes` traces.
+        let mut draws: Vec<f64> = (0..9)
+            .map(|i| 0.1_f64.mul_add(f64::from(i), 0.05))
+            .collect();
+        draws.swap(4, 8);
+        let nearest = |order: SearchOrder| {
+            let searches = GaussianSearch {
+                order,
+                max_nodes: 1,
+                ..search(data_search(0.5, 0, 2), 1.0)
+            };
+            let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
+            let path = path_of(&sim, &draws);
+            assert_eq!(path.order().last(), Some(&4));
+            node_plan(sim.plan_at(&path, 8).unwrap().0).neighbours
+        };
+        assert_eq!(nearest(gslib), [Neighbour::Node(7)]);
+        assert_eq!(nearest(SearchOrder::Total), [Neighbour::Node(1)]);
+        // No super blocks along an axis is an error.
+        let searches = GaussianSearch {
+            order: SearchOrder::Gslib {
+                super_blocks: [21, 0, 1],
+            },
+            ..search(data_search(1.0, 0, 2), 0.5)
+        };
+        assert!(GaussianSimulation::new(&cfg, &data, &grid, &searches).is_err());
+    }
+
+    #[test]
+    #[expect(clippy::manual_midpoint, reason = "GSLIB's arithmetic, written out")]
+    fn gslib_secondary_ranks_follow_sortem() {
+        // D-102: in GSLIB's arithmetic every node takes its own score, ties
+        // too, in sortem's order: [2, 1, 2, 1, 2] sorts as nodes
+        // [1, 3, 4, 0, 2] (F-048), and cp grows by 1/N (`SGSIM.FOR`
+        // l. 615–625).
+        let values = [2.0, 1.0, 2.0, 1.0, 2.0];
+        let grid: Vec<Option<f64>> = values.iter().copied().map(Some).collect();
+        let gslib = Collocated::with_arithmetic(
+            std::slice::from_ref(&grid),
+            0.6,
+            0.8,
+            NormalArithmetic::Gslib,
+        )
+        .unwrap();
+        assert_eq!(gslib.arithmetic(), NormalArithmetic::Gslib);
+        let mut expected = [0.0; 5];
+        let (mut cp, mut old) = (0.0_f64, 0.0_f64);
+        for node in [1, 3, 4, 0, 2] {
+            cp += 1.0 / 5.0;
+            expected[node] = gslib_gauinv((cp + old) / 2.0) * 0.8;
+            old = cp;
+        }
+        let bits = |s: &[f64]| s.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(gslib.scores(0).unwrap()), bits(&expected));
+        // The exact ranks give each run one score instead.
+        let exact = Collocated::new(&[grid], 0.6, 0.8).unwrap();
+        assert_eq!(exact.arithmetic(), NormalArithmetic::Exact);
+        let q = |p: f64| standard_normal_quantile(p).unwrap() * 0.8;
+        assert_eq!(
+            bits(exact.scores(0).unwrap()),
+            bits(&[q(0.7), q(0.2), q(0.7), q(0.2), q(0.7)])
+        );
+    }
+
+    #[test]
     fn secondary_grids_per_realization() {
         // SG23: one grid serves every realization; with several, realization
         // k takes grid k, each ranked on its own; too few grids are an error
@@ -3682,7 +3963,7 @@ mod tests {
         let mut acorn = Acorn::gslib(69069).unwrap();
         let expected: Vec<Vec<Option<u64>>> = (0..3)
             .map(|_| {
-                let path = crate::random::gslib_path(&mut acorn, &grid, None);
+                let path = crate::random::gslib_path(&mut acorn, &grid, None).unwrap();
                 let mut values = vec![None; grid.len()];
                 for node in path {
                     values[node] = Some(gslib_gauinv(acorn.next_acorni()).to_bits());
@@ -3723,7 +4004,7 @@ mod tests {
             }
         }
         // GSLIB's collocated rule with nothing found takes the same 1.
-        let legacy = gslib_config(2.5, collocated(&[&[2.0; 16]], 0.6, 1.0));
+        let legacy = gslib_config(2.5, gslib_collocated(&[&[2.0; 16]], 0.6, 1.0));
         let sim = GaussianSimulation::new(&legacy, &[], &grid, &searches).unwrap();
         let plan = node_plan(sim.plan_at(&path_of(&sim, &us), 0).unwrap().0);
         assert_eq!(plan.sd.to_bits(), 1.0_f64.to_bits());
@@ -3735,7 +4016,7 @@ mod tests {
         // longer GSLIB's, so nothing more is yielded.
         let grid = square(3);
         let searches = search(data_search(0.5, 0, 8), 0.5);
-        let mut cfg = gslib_config(1.0, collocated(&[&SECONDARY, &SECONDARY], 0.6, 1.0));
+        let mut cfg = gslib_config(1.0, gslib_collocated(&[&SECONDARY, &SECONDARY], 0.6, 1.0));
         cfg.policies.too_few_grids = OnTooFewGrids::Error;
         let sim = GaussianSimulation::new(&cfg, &[], &grid, &searches).unwrap();
         let results: Vec<_> = sim.gslib_stream(5).unwrap().take(5).collect();
@@ -3768,6 +4049,25 @@ mod tests {
             let made = GaussianSimulation::new(&cfg, &[], &grid, &searches);
             assert_eq!(made.is_ok(), ok, "{table:?} table, {deviates:?} deviates");
             if let Err(e) = made {
+                assert!(matches!(e, Error::InvalidInput { .. }), "{e}");
+            }
+            // D-102: so do the secondary's scores.
+            let kriging = GaussianKriging::Collocated(secondary_in(
+                &[&[1.0, 2.0, 2.0, 3.0]],
+                0.6,
+                1.0,
+                table,
+            ));
+            let collocated =
+                GaussianConfig::new(model(0.0, 1.0, 4.0), kriging, GaussianPolicies::gslib())
+                    .with_arithmetic(deviates);
+            let built = GaussianSimulation::new(&collocated, &[], &grid, &searches);
+            assert_eq!(
+                built.is_ok(),
+                ok,
+                "{table:?} secondary, {deviates:?} deviates"
+            );
+            if let Err(e) = built {
                 assert!(matches!(e, Error::InvalidInput { .. }), "{e}");
             }
         }

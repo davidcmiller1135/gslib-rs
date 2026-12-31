@@ -25,7 +25,9 @@ use gslib_rs::kriging::{
 use gslib_rs::model::{CovarianceModel, Kind, Structure, VariogramModel};
 use gslib_rs::random::{Seed, open_uniforms};
 use gslib_rs::sample::Sample;
-use gslib_rs::search::{DataSearch, OnTooFewData, SearchEllipsoid, SuperBlock, TableExtent};
+use gslib_rs::search::{
+    DataSearch, OnTooFewData, SearchEllipsoid, SearchOrder, SuperBlock, TableExtent,
+};
 use gslib_rs::simulation::{
     Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies, GaussianSearch,
     GaussianSimulation, Grid,
@@ -197,6 +199,7 @@ fn w4(g2: &Grid) -> Res<()> {
         node_octants: None,
         extent: TableExtent::Gslib { max: [71, 71, 1] },
         multiple_grid: None,
+        order: SearchOrder::Total,
     };
     let config = GaussianConfig::new(cov, GaussianKriging::Simple, GaussianPolicies::default());
     // Setup (node search, covariance table) is timed, as before.

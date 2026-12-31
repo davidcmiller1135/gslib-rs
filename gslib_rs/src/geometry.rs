@@ -258,6 +258,93 @@ impl Rotation2 {
     }
 }
 
+/// GSLIB's `setrot` in GSLIB's own arithmetic (`vendor/gslib-2.0/src/GSLIB/
+/// SETROT.FOR`), for the exact-stream mode's search keys (D-102).
+///
+/// [`Anisotropy`] is the same matrix in exact arithmetic. This one keeps
+/// what changes the last bits: `setrot`'s π literal (`3.141592654`), its
+/// branch on the azimuth, the anisotropy factors as `1 / max(ratio, 10⁻²⁰)`
+/// and every product and sum unfused, in Fortran's order. Keys that tie or
+/// nearly tie in GSLIB then tie, or differ, by the same bits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct GslibRotation {
+    rows: [[f64; 3]; 3],
+}
+
+/// `setrot`'s π literal.
+#[expect(
+    clippy::approx_constant,
+    reason = "GSLIB's literal, reproduced on purpose for the exact mode"
+)]
+const SETROT_PI: f64 = 3.141_592_654;
+
+impl GslibRotation {
+    /// `setrot(ang1, ang2, ang3, anis1, anis2)`: the angles, and the minor
+    /// and vertical ranges as fractions of the major one.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "reproduce GSLIB's unfused arithmetic bit for bit"
+    )]
+    pub(crate) fn new(angles: Angles, anis1: f64, anis2: f64) -> Self {
+        const DEG2RAD: f64 = SETROT_PI / 180.0;
+        const EPSLON: f64 = 1e-20;
+        let Angles {
+            azimuth,
+            dip,
+            plunge,
+        } = angles;
+        let alpha = if (0.0..270.0).contains(&azimuth) {
+            (90.0 - azimuth) * DEG2RAD
+        } else {
+            (450.0 - azimuth) * DEG2RAD
+        };
+        let beta = -dip * DEG2RAD;
+        let theta = plunge * DEG2RAD;
+        let (sin_az, sin_dip, sin_pl) = (alpha.sin(), beta.sin(), theta.sin());
+        let (cos_az, cos_dip, cos_pl) = (alpha.cos(), beta.cos(), theta.cos());
+        let afac1 = 1.0 / anis1.max(EPSLON);
+        let afac2 = 1.0 / anis2.max(EPSLON);
+        Self {
+            rows: [
+                [cos_dip * cos_az, cos_dip * sin_az, -sin_dip],
+                [
+                    afac1 * (-(cos_pl * sin_az) + sin_pl * sin_dip * cos_az),
+                    afac1 * (cos_pl * cos_az + sin_pl * sin_dip * sin_az),
+                    afac1 * (sin_pl * cos_dip),
+                ],
+                [
+                    afac2 * (sin_pl * sin_az + cos_pl * sin_dip * cos_az),
+                    afac2 * (-(sin_pl * cos_az) + cos_pl * sin_dip * sin_az),
+                    afac2 * (cos_pl * cos_dip),
+                ],
+            ],
+        }
+    }
+
+    /// The matrix, row by row (`rotmat(ind, i, j)` is `rows()[i − 1][j − 1]`).
+    #[cfg(test)]
+    pub(crate) const fn rows(&self) -> [[f64; 3]; 3] {
+        self.rows
+    }
+
+    /// GSLIB's `sqdist(x1, y1, z1, x2, y2, z2)` (`SQDIST.FOR`): the squared
+    /// anisotropic distance of `a − b`, unfused, in Fortran's order.
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "reproduce GSLIB's unfused arithmetic bit for bit"
+    )]
+    pub(crate) fn sqdist(&self, a: [f64; 3], b: [f64; 3]) -> f64 {
+        let ([ax, ay, az], [bx, by, bz]) = (a, b);
+        let [dx, dy, dz] = [ax - bx, ay - by, az - bz];
+        let mut sqdist = 0.0;
+        for [r1, r2, r3] in self.rows {
+            let cont = r1 * dx + r2 * dy + r3 * dz;
+            sqdist += cont * cont;
+        }
+        sqdist
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -273,6 +360,107 @@ mod tests {
             minor,
             vertical,
         }
+    }
+
+    fn bits(rows: [[f64; 3]; 3]) -> [[i64; 3]; 3] {
+        rows.map(|r| r.map(|v| i64::from_ne_bytes(v.to_bits().to_ne_bytes())))
+    }
+
+    fn angles(azimuth: f64, dip: f64, plunge: f64) -> Angles {
+        Angles {
+            azimuth,
+            dip,
+            plunge,
+        }
+    }
+
+    #[test]
+    fn gslib_rotation_is_setrots_bits() {
+        // F-049: bits from a one-off run of the vendored SETROT.FOR, built
+        // as the reference is. Azimuth 0 keeps setrot's π literal: cos α is
+        // −2.05·10⁻¹⁰, not 0.
+        let zero = GslibRotation::new(angles(0.0, 0.0, 0.0), 1.0, 1.0);
+        assert_eq!(
+            bits(zero.rows()),
+            [
+                [-4_761_377_450_811_797_913, 4_607_182_418_800_017_408, 0],
+                [-4_616_189_618_054_758_400, -4_761_377_450_811_797_913, 0],
+                [0, 0, 4_607_182_418_800_017_408],
+            ]
+        );
+        let rotated = GslibRotation::new(angles(300.0, -20.0, 15.0), 0.5, 0.25);
+        assert_eq!(
+            bits(rotated.rows()),
+            [
+                [
+                    -4_617_866_779_439_214_303,
+                    4_602_135_618_586_382_566,
+                    -4_623_539_129_775_959_594,
+                ],
+                [
+                    -4_615_652_567_124_995_014,
+                    -4_613_557_213_267_817_112,
+                    4_602_434_196_136_708_515,
+                ],
+                [
+                    -4_619_551_252_401_490_275,
+                    4_609_692_309_330_488_672,
+                    4_615_358_013_712_341_028,
+                ],
+            ]
+        );
+        // Two matrices whose bits fused arithmetic would change.
+        let steep = GslibRotation::new(angles(135.0, 45.0, -30.0), 1.0, 0.1);
+        assert_eq!(
+            bits(steep.rows()),
+            [
+                [
+                    4_602_678_819_170_799_503,
+                    -4_620_693_217_682_128_896,
+                    4_604_544_271_218_455_346,
+                ],
+                [
+                    4_605_942_779_905_999_332,
+                    4_600_199_541_380_357_851,
+                    -4_623_331_365_264_243_071,
+                ],
+                [
+                    -4_618_039_758_822_934_747,
+                    4_620_541_965_330_808_392,
+                    4_618_580_719_109_437_549,
+                ],
+            ]
+        );
+        // sqdist of (3, 4, 0) and of (5, 0, 0) under azimuth 0: both 25.
+        for p in [[3.0, 4.0, 0.0], [5.0, 0.0, 0.0], [0.0, 5.0, 0.0]] {
+            assert_eq!(zero.sqdist([0.0; 3], p).to_bits(), 25.0_f64.to_bits());
+        }
+        // And one that fused arithmetic would change.
+        let d = rotated.sqdist([0.0; 3], [-4.0, 0.0, -1.5]);
+        assert_eq!(d.to_bits(), 4_630_387_132_584_950_636);
+    }
+
+    #[test]
+    fn gslib_rotation_is_close_to_the_exact_one() {
+        // The same matrix up to setrot's π and rounding, in both of its
+        // azimuth branches.
+        for (azimuth, dip, plunge) in [(30.0, -10.0, 5.0), (300.0, 20.0, -15.0), (-45.0, 0.0, 0.0)]
+        {
+            let a = angles(azimuth, dip, plunge);
+            let exact = Anisotropy::new(a, ranges(8.0, 4.0, 2.0)).unwrap();
+            let gslib = GslibRotation::new(a, 0.5, 0.25);
+            for (e, g) in exact
+                .rows
+                .iter()
+                .flatten()
+                .zip(gslib.rows().iter().flatten())
+            {
+                assert_abs_diff_eq!(e, g, epsilon = 1e-8);
+            }
+        }
+        // A ratio of 0 is taken as 10⁻²⁰, as setrot's max(anis, EPSLON).
+        let flat = GslibRotation::new(angles(0.0, 0.0, 0.0), 0.0, 1.0);
+        assert_eq!(flat.rows()[1][0].to_bits(), (-1e20_f64).to_bits());
     }
 
     #[test]

@@ -28,10 +28,11 @@ use std::num::NonZeroUsize;
 
 use crate::error::{Error, Result};
 use crate::geometry::Point3;
-use crate::model::CovarianceModel;
+use crate::model::{CovarianceModel, GslibCova3};
 use crate::num::{floor_index, to_f64};
 use crate::sample::Sample;
 use crate::simulation::Grid;
+use crate::sort::gslib_sortem;
 
 use super::SearchEllipsoid;
 
@@ -154,6 +155,101 @@ impl NodeSearch {
         Ok(Self {
             counts,
             reach: [ex, ey, ez],
+            table,
+            max_nodes,
+            per_octant,
+        })
+    }
+
+    /// [`NodeSearch::new`] with GSLIB's own table (`ctable`, `SGSIM.FOR`
+    /// l. 1111–1140; D-093, D-102), for the exact-stream mode.
+    ///
+    /// Offsets are visited in `ctable`'s loop order (x outermost, z
+    /// innermost) over `±min(cap, n − 1)` cells along each axis, kept if
+    /// `sqdist ≤ radius²`, and sorted by [`gslib_sortem`] on GSLIB's key
+    /// `−(cova3(h) − 10⁻¹⁰·sqdist(h))`, all in GSLIB's arithmetic
+    /// ([`crate::geometry`]'s `GslibRotation`, [`crate::model`]'s
+    /// `GslibCova3`). The zero offset takes part in the sort, and the first
+    /// entry is then dropped, as `srchnd` starts from the second (l. 1228).
+    /// Equal and nearly equal keys so come out in GSLIB's order, where
+    /// [`NodeSearch::new`]'s total order (D-026) differs.
+    ///
+    /// # Errors
+    /// As [`NodeSearch::new`]; [`Error::InvalidInput`] if the ellipsoid has
+    /// no finite radius, or the model has no structure.
+    pub fn gslib(
+        grid: &Grid,
+        ellipsoid: &SearchEllipsoid,
+        model: &CovarianceModel,
+        max_nodes: usize,
+        per_octant: Option<NonZeroUsize>,
+        extent: TableExtent,
+    ) -> Result<Self> {
+        /// `ctable`'s `TINY`.
+        const TINY: f64 = 1e-10;
+        if max_nodes == 0 {
+            return Err(Error::invalid(
+                "node search",
+                "max_nodes must be at least 1",
+            ));
+        }
+        let (rotation, radsqd) = ellipsoid.gslib()?;
+        let cova3 = GslibCova3::new(model)?;
+        let counts = grid.counts();
+        let spacing = grid.spacing();
+        let half = match extent {
+            TableExtent::Ellipsoid => counts.map(|n| n.saturating_sub(1)),
+            TableExtent::Gslib { max } => {
+                let mut half = [0; 3];
+                for ((h, &n), &m) in half.iter_mut().zip(&counts).zip(&max) {
+                    *h = m.saturating_sub(1).div_euclid(2).min(n.saturating_sub(1));
+                }
+                half
+            }
+        };
+        let [hx, hy, hz] = half.map(signed);
+        let [dx, dy, dz] = spacing;
+        let mut table = Vec::new();
+        let mut keys = Vec::new();
+        for i in -hx..=hx {
+            let xx = to_f64_signed(i) * dx;
+            for j in -hy..=hy {
+                let yy = to_f64_signed(j) * dy;
+                for k in -hz..=hz {
+                    let zz = to_f64_signed(k) * dz;
+                    let h = [xx, yy, zz];
+                    let covariance = cova3.cova([0.0; 3], h);
+                    let hsqd = rotation.sqdist([0.0; 3], h);
+                    if hsqd <= radsqd {
+                        #[expect(
+                            clippy::suboptimal_flops,
+                            reason = "ctable's key, unfused, bit for bit"
+                        )]
+                        keys.push(-(covariance - TINY * hsqd));
+                        table.push(Offset {
+                            cells: [i, j, k],
+                            covariance,
+                            squared_distance: hsqd,
+                            linear: table.len(),
+                        });
+                    }
+                }
+            }
+        }
+        let table: Vec<Offset> = gslib_sortem(&keys)?
+            .into_iter()
+            .skip(1)
+            .filter_map(|e| table.get(e).copied())
+            .collect();
+        let mut reach = [0_usize; 3];
+        for o in &table {
+            for (r, c) in reach.iter_mut().zip(o.cells) {
+                *r = (*r).max(usize::try_from(c.unsigned_abs()).unwrap_or(usize::MAX));
+            }
+        }
+        Ok(Self {
+            counts,
+            reach,
             table,
             max_nodes,
             per_octant,
@@ -416,6 +512,84 @@ mod tests {
 
     fn sphere(r: f64) -> SearchEllipsoid {
         SearchEllipsoid::isotropic(r).unwrap()
+    }
+
+    const STOCK: TableExtent = TableExtent::Gslib { max: [71, 71, 1] };
+
+    #[test]
+    fn gslib_table_is_ctables_traced_by_hand() {
+        // SG32 (D-102): on 3 × 3 nodes with radius 1, ctable's loop (x
+        // outermost) keeps (−1,0), (0,−1), (0,0), (0,1), (1,0). Their keys
+        // are k, k, −cmax, k, k: the four neighbours tie exactly, as
+        // GSLIB's rotation gives each sqdist 1 + 4·10⁻²⁰ = 1. sortem leaves
+        // [(0,0), (0,1), (1,0), (0,−1), (−1,0)], traced through its labels,
+        // and srchnd skips the first; a run of the vendored routines gives
+        // the same (F-049).
+        let g = grid([3, 3, 1], [1.0; 3]);
+        let gslib =
+            NodeSearch::gslib(&g, &sphere(1.0), &model(4.0, 4.0, 0.0), 4, None, STOCK).unwrap();
+        assert_eq!(
+            gslib.offsets(),
+            [[0, 1, 0], [1, 0, 0], [0, -1, 0], [-1, 0, 0]]
+        );
+        assert_eq!(gslib.reach(), [1, 1, 0]);
+        // The total order (D-026) breaks the same tie by offset index.
+        let total =
+            NodeSearch::new(&g, &sphere(1.0), &model(4.0, 4.0, 0.0), 4, None, STOCK).unwrap();
+        assert_eq!(
+            total.offsets(),
+            [[0, -1, 0], [-1, 0, 0], [1, 0, 0], [0, 1, 0]]
+        );
+        // So the one node kept around the centre differs.
+        let one = |s: &NodeSearch| {
+            let one = NodeSearch {
+                max_nodes: 1,
+                ..s.clone()
+            };
+            one.select(&g, 4, |_| true).unwrap()
+        };
+        assert_eq!(one(&gslib), [7]);
+        assert_eq!(one(&total), [1]);
+    }
+
+    #[test]
+    fn gslib_table_keeps_the_ellipsoids_offsets_by_gslibs_key() {
+        // D-102: the same offsets as the exact table where nothing lies on
+        // the radius (here 4.5 cells), ranked by −(cova3 − 10⁻¹⁰·sqdist)
+        // non-decreasing, under a rotated anisotropic model.
+        let g = grid([12, 10, 1], [1.0, 1.0, 1.0]);
+        let m = model(8.0, 3.0, 30.0);
+        let gslib = NodeSearch::gslib(&g, &sphere(4.5), &m, 8, None, STOCK).unwrap();
+        let total = NodeSearch::new(&g, &sphere(4.5), &m, 8, None, STOCK).unwrap();
+        let mut kept = gslib.offsets();
+        let mut exact = total.offsets();
+        kept.sort_unstable();
+        exact.sort_unstable();
+        assert_eq!(kept, exact);
+        let cova3 = GslibCova3::new(&m).unwrap();
+        let (rotation, _) = sphere(4.5).gslib().unwrap();
+        let keys: Vec<f64> = gslib
+            .offsets()
+            .iter()
+            .map(|c| {
+                let h = c.map(to_f64_signed);
+                #[expect(clippy::suboptimal_flops, reason = "ctable's key, unfused")]
+                let key = -(cova3.cova([0.0; 3], h) - 1e-10 * rotation.sqdist([0.0; 3], h));
+                key
+            })
+            .collect();
+        assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
+        assert!(!gslib.offsets().contains(&[0, 0, 0]));
+        assert_ne!(gslib.offsets(), total.offsets(), "the ties' orders differ");
+    }
+
+    #[test]
+    fn gslib_table_needs_a_finite_radius_and_nodes() {
+        let g = grid([3, 3, 1], [1.0; 3]);
+        let m = model(4.0, 4.0, 0.0);
+        let unlimited = SearchEllipsoid::unlimited();
+        assert!(NodeSearch::gslib(&g, &unlimited, &m, 4, None, STOCK).is_err());
+        assert!(NodeSearch::gslib(&g, &sphere(1.0), &m, 0, None, STOCK).is_err());
     }
 
     /// The definition of S8, from every pair of grid nodes rather than the

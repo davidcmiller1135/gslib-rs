@@ -163,13 +163,18 @@ pub fn open_uniforms<R: Rng + ?Sized>(rng: &mut R) -> impl FnMut() -> f64 + '_ {
 /// added to the draw of every node on the coarse grid of level `imult`
 /// (every `4·imult`-th node along each axis that has more than one), for
 /// `imult = 1..=n`, exactly as GSLIB does. Nodes are then visited in
-/// increasing order of their keys; equal keys, which need equal 30-bit
-/// draws, go by node index. GSLIB leaves them in `sortem`'s order
-/// ([`crate::sort::gslib_sortem`]), which is not index order; ties are
-/// rare below about 10⁵ nodes (F-048), and `sgsim`'s plan step 12 adopts
-/// `sortem`'s order.
-#[must_use]
-pub fn gslib_path(acorn: &mut Acorn, grid: &Grid, multiple_grid: Option<usize>) -> Vec<usize> {
+/// increasing order of their keys, sorted by GSLIB's `sortem`
+/// ([`crate::sort::gslib_sortem`]), so equal keys, which need equal 30-bit
+/// draws, come out in GSLIB's order: rare below about 10⁵ nodes, but
+/// hundreds of pairs at 10⁶ (F-048).
+///
+/// # Errors
+/// As [`gslib_path_with`] (never, with ACORN's draws).
+pub fn gslib_path(
+    acorn: &mut Acorn,
+    grid: &Grid,
+    multiple_grid: Option<usize>,
+) -> Result<Vec<usize>> {
     gslib_path_with(&mut || acorn.next_acorni(), grid, multiple_grid)
 }
 
@@ -178,13 +183,22 @@ pub fn gslib_path(acorn: &mut Acorn, grid: &Grid, multiple_grid: Option<usize>) 
 /// The same rule then runs on a realization's default stream
 /// (`docs/spec/sisim.md` `SI2a`); with [`Acorn::next_acorni`] it is
 /// [`gslib_path`].
-#[must_use]
+///
+/// # Errors
+/// [`Error::InvalidInput`] if a draw is NaN, naming it (from 1): `sortem`
+/// would leave it anywhere.
 pub fn gslib_path_with(
     uniform: &mut impl FnMut() -> f64,
     grid: &Grid,
     multiple_grid: Option<usize>,
-) -> Vec<usize> {
+) -> Result<Vec<usize>> {
     let mut keys: Vec<f64> = (0..grid.len()).map(|_| uniform()).collect();
+    if let Some(i) = keys.iter().position(|k| k.is_nan()) {
+        return Err(Error::invalid(
+            "path draws",
+            format!("draw {} is NaN", i + 1),
+        ));
+    }
     if let Some(levels) = multiple_grid {
         let [nx, ny, nz] = grid.counts();
         for imult in 1..=levels {
@@ -206,12 +220,7 @@ pub fn gslib_path_with(
             }
         }
     }
-    let mut order: Vec<usize> = (0..grid.len()).collect();
-    order.sort_by(|&a, &b| {
-        let key = |i: usize| keys.get(i).copied().unwrap_or(f64::INFINITY);
-        key(a).total_cmp(&key(b)).then(a.cmp(&b))
-    });
-    order
+    crate::sort::gslib_sortem(&keys)
 }
 
 #[cfg(test)]
@@ -355,7 +364,7 @@ mod tests {
     fn the_path_sorts_nodes_by_their_draws() {
         // RN5: one draw per node in grid order; visit by increasing draw.
         let g = grid(5, 4);
-        let path = gslib_path(&mut Acorn::gslib(69069).unwrap(), &g, None);
+        let path = gslib_path(&mut Acorn::gslib(69069).unwrap(), &g, None).unwrap();
         let mut acorn = Acorn::gslib(69069).unwrap();
         let draws: Vec<f64> = (0..20).map(|_| acorn.next_acorni()).collect();
         assert!(
@@ -368,12 +377,27 @@ mod tests {
     }
 
     #[test]
+    fn equal_draws_leave_the_path_in_sortems_order() {
+        // F-048: sortem of four equal keys gives [3, 4, 1, 2] (1-based),
+        // where a stable sort would keep grid order. A NaN draw is refused.
+        let g = grid(2, 2);
+        assert_eq!(
+            gslib_path_with(&mut || 0.5, &g, None).unwrap(),
+            [2, 3, 0, 1]
+        );
+        let mut draws = [0.1, f64::NAN, 0.3, 0.4].into_iter();
+        let mut next = || draws.next().unwrap_or(0.0);
+        let err = gslib_path_with(&mut next, &g, None).unwrap_err();
+        assert!(err.to_string().contains("draw 2 is NaN"), "{err}");
+    }
+
+    #[test]
     fn the_multiple_grid_delays_coarse_nodes() {
         // 12 x 10: level 1 adds 1 at x in {4, 8, 12}, y in {4, 8} (1-based);
         // level 2 has one coarse node per axis (12/8 = 10/8 = 1), so it adds
         // 2 at (1, 1). All other keys stay in [0, 1).
         let g = grid(12, 10);
-        let path = gslib_path(&mut Acorn::gslib(5).unwrap(), &g, Some(2));
+        let path = gslib_path(&mut Acorn::gslib(5).unwrap(), &g, Some(2)).unwrap();
         let level_one: Vec<usize> = [4, 8, 12]
             .iter()
             .flat_map(|&x| [4, 8].map(|y| (x - 1) + 12 * (y - 1)))
@@ -387,7 +411,7 @@ mod tests {
         got.sort_unstable();
         assert_eq!(got, expected, "the six level-1 nodes come just before it");
         // Without the multiple grid, the same draws give another order.
-        let plain = gslib_path(&mut Acorn::gslib(5).unwrap(), &g, None);
+        let plain = gslib_path(&mut Acorn::gslib(5).unwrap(), &g, None).unwrap();
         assert_ne!(plain, path);
     }
 }

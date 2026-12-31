@@ -111,6 +111,29 @@ command line; earlier work is described in `docs/ROADMAP.md`.
 - `sort::gslib_sortem` (`docs/spec/sgsim.md` step 11, D-101): the order
   in which GSLIB's `sortem` quicksort leaves its keys, equal keys
   included, for the exact-stream mode. A NaN key is an error.
+- `sgsim`'s exact-stream mode, part 2a (`docs/spec/sgsim.md` step 12a,
+  D-102): GSLIB's search orders.
+  - `search::SearchOrder { Total, Gslib { super_blocks } }`, chosen by
+    `GaussianSearch::order`. `Total` is today's behaviour. `Gslib` ranks
+    the spiral (`NodeSearch::gslib`) and the data search
+    (`search::GslibSuperBlock`, `DataSearch::select_gslib`) as GSLIB
+    does, in its arithmetic, `picksup`'s missed blocks included;
+    `search::GSLIB_SUPER_BLOCKS` holds the stock counts.
+  - Under `NormalArithmetic::Gslib`, the transform's tied rows take
+    GSLIB's order. `Collocated::with_arithmetic` scores the secondary as
+    GSLIB does, each node its own score; `GaussianSimulation::new`
+    refuses a secondary in another arithmetic than the deviates.
+  - The random path's equal draws take `sortem`'s order.
+  - Under `SearchOrder::Gslib`, `OnTwoDataAtNode::KeepLast` keeps the
+    later datum in GSLIB's super-block order, as GSLIB does.
+- **Breaking:**
+  - `GaussianSearch` gains `order`; a struct literal must name it.
+  - `random::gslib_path`, `random::gslib_path_with`,
+    `GaussianSimulation::path` and `IndicatorSimulation::path` return
+    `Result`: a NaN draw is an error.
+- **Fixed:** `ScoreTransform` takes `−0` and `+0` as one tied value.
+  Under `TieScore::Midpoint` both used to take the first row's score, not
+  the run's.
 - **Breaking:** `GaussianPolicies` gains `nothing_found_variance`; a
   struct literal must name it or use `..`.
 - `ScoreTransform` now totals the weights in input order, as GSLIB does.

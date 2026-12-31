@@ -18,7 +18,9 @@ mod sgsim {
     use gslib_rs::model::{CovarianceModel, Kind, Structure, VariogramModel};
     use gslib_rs::random::{Seed, open_uniforms};
     use gslib_rs::sample::Sample;
-    use gslib_rs::search::{DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, TableExtent};
+    use gslib_rs::search::{
+        DataSearch, OnSharedNode, OutsideGrid, SearchEllipsoid, SearchOrder, TableExtent,
+    };
     use gslib_rs::simulation::{
         Axis, Collocated, ExternalDrift, GaussianConditioning, GaussianConfig, GaussianKriging,
         GaussianPolicies, GaussianRealization, GaussianSearch, GaussianSimulation,
@@ -158,6 +160,7 @@ mod sgsim {
             node_octants: None,
             extent: TableExtent::Ellipsoid,
             multiple_grid: None,
+            order: SearchOrder::Total,
         }
     }
 

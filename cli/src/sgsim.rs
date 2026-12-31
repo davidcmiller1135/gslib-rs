@@ -43,7 +43,7 @@ use gslib_rs::model::CovarianceModel;
 use gslib_rs::parallel::{gaussian_realization, realizations};
 use gslib_rs::random::open_uniforms;
 use gslib_rs::sample::Sample;
-use gslib_rs::search::{OnSharedNode, OutsideGrid, TableExtent};
+use gslib_rs::search::{OnSharedNode, OutsideGrid, SearchOrder, TableExtent};
 use gslib_rs::simulation::{
     Collocated, ExternalDrift, GSLIB_ORDINARY_MIN_NEIGHBOURS, GaussianConditioning, GaussianConfig,
     GaussianKriging, GaussianPolicies, GaussianReport, GaussianSearch, GaussianSimulation,
@@ -283,6 +283,7 @@ impl SgsimArgs {
             node_octants: self.search.per_octant,
             extent: if compat { GSLIB_TABLE } else { c.extent() },
             multiple_grid: self.multiple_grid.map(NonZeroUsize::get),
+            order: SearchOrder::Total,
         })
     }
 }

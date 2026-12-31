@@ -4851,3 +4851,172 @@ From `docs/spec/sgsim.md` step 11 (D-093, SG31).
   wherever tied tabulated values carry different weights (§6's open
   `sortem` item, `sisim`). Closing that item belongs to `sisim`'s exact
   mode.
+
+## D-102: The exact mode's orders: GSLIB's candidates in GSLIB's arithmetic
+- Status: decided (not asked, chosen while implementing step 12; the
+  owner may overturn it)
+- Topic: sgsim.md
+- Question: D-093 has the exact mode rank the spiral table and the data
+  search as GSLIB does, and sort the transform's table, the secondary's
+  ranks and (F-048) the random path with the `sortem` port. Sorting the
+  library's own keys with the port is not enough: which keys tie, and
+  which candidate lies inside the radius, depend on the keys' last bits.
+  How much of GSLIB is reproduced?
+- Options: sort the library's exact-arithmetic keys with the port, in the
+  library's candidate order; reproduce GSLIB's candidate sequences and
+  compute their keys and memberships in GSLIB's own arithmetic, then sort
+  with the port; break ties by a fixed rule that approximates GSLIB's.
+- Decision: **GSLIB's candidates in GSLIB's arithmetic, sorted by the
+  port**, selected by a new field `GaussianSearch::order: SearchOrder`.
+  `SearchOrder::Total` (the default) keeps D-024 and D-026.
+  `SearchOrder::Gslib { super_blocks }` uses:
+  - **`setrot`, `sqdist` and `cova3` in GSLIB's arithmetic** (crate
+    internal `geometry::GslibRotation`, `model::GslibCova3`). They keep
+    `setrot`'s π (`3.141592654`), its azimuth branch and `1/max(ratio,
+    10⁻²⁰)`, and `cova3`'s π (`3.14159265`) and its `cmax` below 10⁻¹⁰
+    under structure 1's rotation. Every product and sum is unfused, in
+    Fortran's order.
+  - **The spiral** (`NodeSearch::gslib`): `ctable`'s offsets, x outermost
+    and z innermost. Each is kept where `sqdist ≤ radius²`, keyed
+    `−(cova3 − 10⁻¹⁰·sqdist)` and sorted by the port. The first sorted
+    entry is dropped, as `srchnd` starts at 2. `TableExtent` still sets
+    the extent.
+  - **The data search** (`search::GslibSuperBlock`,
+    `DataSearch::select_gslib`): `setsupr`'s blocks (at most
+    `super_blocks` per axis; the stock `GSLIB_SUPER_BLOCKS` are 21, 21
+    and 1) and its data order, sorted by block with the port. Then
+    `picksup`'s block offsets, i outermost, from its corner test, and
+    `srchsupr`'s candidates in that order, kept where `sqdist ≤ radius²`
+    and sorted by `sqdist` with the port. Then `select`'s octant rule and
+    cuts. `picksup`'s misses (F-012, F-015) are therefore reproduced in
+    the exact mode; the default keeps D-025's exact bound.
+  - **The random path, the transform's table and the secondary's ranks**
+    sorted by the port. The path from `gslib_path_with` and from the
+    kernels' `path` methods; the table's rows under
+    `NormalArithmetic::Gslib`; and the secondary's ranks under the new
+    `Collocated::with_arithmetic(…, NormalArithmetic::Gslib)`, with each
+    node's own score: `cp += 1/N`, `gauinv((cp + old)/2)·varred`
+    (`SGSIM.FOR` l. 615–625).
+  - **One arithmetic.** `GaussianSimulation::new` refuses a collocated
+    secondary scored in another `NormalArithmetic` than the
+    configuration's, as it refuses such a transform (D-100).
+  - **Data at nodes in `setsupr`'s order.** Under `sstrat = 0`, GSLIB
+    fixes nodes after `setsupr` has sorted its data arrays by block
+    (l. 763, 853–893, 982–994). So `OnTwoDataAtNode::KeepLast`'s later
+    datum is later in that order under `SearchOrder::Gslib`. That order
+    is not input order even within a block: three equal block keys sort
+    as `[2, 0, 1]`. A regression test covers it.
+- Rationale:
+  - GSLIB's keys for symmetric offsets differ by ulps or tie exactly,
+    depending on its arithmetic. With `setrot`'s π, azimuth 0 gives
+    `cos α = −2.05·10⁻¹⁰`, not 0. Only GSLIB's arithmetic reproduces
+    which keys tie, and so `sortem`'s order (D-093, precedence 3);
+  - a candidate at the radius is kept or dropped on `sqdist`'s last bit:
+    9 of 600 targets in F-049's reference run did so differently in
+    exact arithmetic;
+  - the exact mode is defined as GSLIB's stream (D-038, D-093), so its
+    defects are reproduced there, and stay off by default.
+- Consequences:
+  - **Breaking:**
+    - the new `GaussianSearch` field;
+    - `gslib_path`, `gslib_path_with`, `GaussianSimulation::path` and
+      `IndicatorSimulation::path` return `Result`, as the port refuses a
+      NaN draw;
+  - **Fixed:** in `ScoreTransform`, `−0` and `+0` now form one run of
+    tied values. Before, under `TieScore::Midpoint`, both took the first
+    row's score instead of the run's. A regression test covers it.
+  - Found while reviewing 12a against `SGSIM.FOR`: the data-at-nodes
+    order above, which 12a now reproduces.
+  - SG33 sets aside fixtures with `picksup` misses or ties at a search
+    cut (D-093). The exact mode now reproduces both, so step 12b reports
+    whether its fixtures hold any; amending SG33 is the owner's call.
+  - The mode's bits depend on the platform's `sin`, `cos` and `exp`
+    (F-049). The reference build and the library share glibc's on the
+    reference machine.
+
+## D-103: Step 12 in two parts
+- Status: decided (not asked, chosen while implementing step 12; the
+  owner may overturn it)
+- Topic: sgsim.md
+- Question: step 12 holds the library's orders (D-102) and the (B)
+  fixtures, the tolerance finding and the harness. Is it one PR?
+- Options: one PR; two, the library first.
+- Decision: **two PRs.**
+  - **12a:** the library's orders (D-102), with unit tests pinned to a
+    one-off run of the vendored routines (F-049).
+  - **12b:** the recipe's debug file, the SG32 fixture, the nine (B)
+    fixtures, the tolerance finding and the harness tests SG32, SG33 and
+    SG35.
+- Rationale: 12a alone is about a thousand lines across eight modules
+  (`AGENTS.md`, *Scoped, reviewable edits*). 12b changes the recipe and
+  generates fixtures, which is reviewed apart.
+- Consequences: after 12a the exact mode's orders exist but are checked
+  against `sgsim` fixtures only from 12b. The ROADMAP §2 rows name the
+  legacy policy and say so.
+
+## Finding F-049: The exact mode's ports against the vendored routines (2026-12-31)
+From `docs/spec/sgsim.md` step 12a (D-102).
+
+- **A one-off reference run.** The vendored `SETROT.FOR`, `SQDIST.FOR`,
+  `COVA3.FOR`, `SORTEM.FOR`, `SETSUPR.FOR`, `PICKSUPR.FOR`,
+  `SRCHSUPR.FOR` and `GETINDX.FOR`, unmodified, were compiled with
+  gfortran 13.3.0 under the reference build's flags (`-fdefault-real-8
+  -fdefault-double-8 -fno-automatic -O0 -ffp-contract=off
+  -ffixed-line-length-none`). A driver passed reals as their bits.
+  `ctable`'s loop, key and sort (`SGSIM.FOR` l. 1111–1140), which is not a
+  separate routine, were transcribed into the driver. The inputs were
+  random, seeded, with many lattice points, and compared with the ports:
+
+  | Routine | Cases | Equal |
+  |---|---|---|
+  | `setrot` (both azimuth branches, ratios of 10⁻³⁰ to 2) | 300 matrices, 2700 entries | all, bit for bit |
+  | `sqdist` | 600 | all, bit for bit |
+  | `cova3` (1–3 structures: spherical, exponential, Gaussian, hole effect) | 3000 | all, bit for bit |
+  | `ctable` and `sortem` (spiral orders; isotropic, anisotropic, rotated; capped tables) | 40 tables | all 40 orders |
+  | `setsupr`, `picksup`, `srchsupr` and `sortem` (2-D and 3-D, 10–300 data, 1–21 blocks per axis) | 600 targets | all 600 candidate lists |
+
+  The driver lives only in the session that ran it.
+- **What the run shows:**
+  - The spiral order differs from the total order (D-026) in all 40
+    tables.
+  - The data order differs from the exact search's in 243 of 600
+    targets.
+  - In 9 targets the set itself differs from the exact search's, by one
+    datum at the radius: GSLIB's `sqdist` and the exact distance fall on
+    either side of `radius²`. Each time, GSLIB's set equals the data
+    within the radius by GSLIB's own `sqdist`. So no `picksup` miss
+    occurred in these inputs, but rounding at the radius did.
+- **Committed pins.** The unit tests pin bits from this run and from
+  further runs on chosen inputs:
+  - `setrot` at azimuths 0, 135 and 300, and `sqdist` at a point where
+    fused arithmetic changes the result;
+  - `cova3` with all four kinds;
+  - the 3 × 3 spiral, `[(0,1), (1,0), (0,−1), (−1,0)]`;
+  - four equidistant data around a node: `[2, 3, 0, 1]` with the stock
+    blocks, and `[0, 1, 2, 3]` in one block.
+  The spiral and the data orders were also traced by hand through
+  `sortem`'s labels (F-048).
+- **Mutation check.** 19 mutations; the unit tests catch all 19. They
+  cover:
+  - π, the azimuth branch and fused arithmetic in `setrot` and `sqdist`
+    (4);
+  - π and the 10⁻¹⁰ test in `cova3` (2);
+  - `ctable`'s loop order, its first entry kept, a strict radius and a
+    stable sort (4);
+  - `srchsupr`'s stable sort, `setsupr`'s unsorted data and a strict
+    radius (3);
+  - the path's, the table's and the ranks' stable sorts (3);
+  - the secondary's arithmetic not checked, and the kernel taking the
+    exact data or node search under `SearchOrder::Gslib` (3).
+
+  Four survived at first, and a test was added for each:
+  - fused arithmetic in `setrot` and in `sqdist`, which the first pins
+    happened to round the same: pins where fusing changes the bits;
+  - the data within one block left unsorted: the one-block case;
+  - the kernel taking the exact node search: a kernel test of the node
+    order.
+- **Platform.** The ports call Rust's `sin`, `cos` and `exp`, and the
+  Fortran calls gfortran's. On the reference machine (x86-64 Linux) both
+  are glibc's libm, so the bits agree. Rust does not specify these
+  functions' precision, so on another platform the exact mode's keys may
+  differ in their last bits. That matters only at near-ties.

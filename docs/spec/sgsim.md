@@ -3,14 +3,15 @@
 Status: **specified** (grill session 2026-12-10 to 2026-12-23, decisions
 D-083 to D-095, finding F-045; D-096 clarifies D-086, D-097 D-090, D-098
 D-095's command line, D-099 D-094's test of D-089, D-100 the exact mode's
-API, D-101 the `sortem` port's); steps 1–11 of the implementation plan are
-done
+API, D-101 the `sortem` port's, D-102 the exact mode's orders, D-103 step
+12's split); steps 1–11 and 12a of the implementation plan are done
 (`simulation::GaussianSimulation` with simple and ordinary kriging, the
 locally varying mean, external drift and collocated cokriging, every
 caller on it, `transform::ScoreTransform`, which the kernel takes as a
 `GaussianTransform`, and every option on the `sgsim` command line; the
 statistical fixtures, F-046; the exact mode's stream and arithmetic with
-the fixtures without neighbours, F-047; the `sortem` port, F-048). GSLIB
+the fixtures without neighbours, F-047; the `sortem` port, F-048; the
+exact mode's search orders, F-049). GSLIB
 facts are in F-045, read
 from `vendor/gslib-2.0/src/SGSIM/SGSIM.FOR` and `SGSIM.INC`.
 
@@ -57,7 +58,9 @@ As specified; step 2 removed this code, and `simulation::GaussianSimulation`
   depend on the thread count (precedence 1).
 - The search's divergences stand: exact super-block (D-025), total node
   order (D-026), node-search extent (S10, `TableExtent::Gslib`), the
-  two-part search policies (D-028, F-013).
+  two-part search policies (D-028, F-013). The exact mode's
+  `SearchOrder::Gslib` reproduces GSLIB's super blocks and orders instead
+  (D-102).
 - Kriging variances are not clamped; a clearly negative one is an error
   (D-063).
 - GPU work only with benchmark evidence (D-033).
@@ -805,10 +808,45 @@ depend on each other.
     orders by the port, `TableExtent::Gslib`, the transform's and the
     secondary's tie orders, and the random path's equal keys (F-048); the
     (B) fixtures; the solver tolerance measured and justified in a
-    finding, and recorded with the fixtures.
+    finding, and recorded with the fixtures. In two PRs (D-103, not
+    asked).
     - Tests: SG32, SG33, SG35.
     - ROADMAP §2: "Node-search order (`sgsim`)" gains its legacy policy.
     - Depends on 10, 11.
+
+    **12a. The library's orders.** **Done.** `GaussianSearch::order`
+    selects `SearchOrder::Gslib { super_blocks }`, which takes GSLIB's
+    candidates in GSLIB's arithmetic and sorts them with the port (D-102,
+    not asked):
+    - `setrot`, `sqdist` and `cova3` ported with their π literals,
+      unfused;
+    - `ctable`'s spiral (`NodeSearch::gslib`);
+    - `setsupr`, `picksup` and `srchsupr` (`search::GslibSuperBlock`,
+      `DataSearch::select_gslib`), so `picksup`'s misses are reproduced
+      too;
+    - the random path, the transform's table under
+      `NormalArithmetic::Gslib`, and the secondary's ranks
+      (`Collocated::with_arithmetic`), all sorted by the port.
+
+    The kernel refuses a secondary scored in another arithmetic than the
+    configuration's, and under `KeepLast` fixes data at nodes in
+    `setsupr`'s order, as GSLIB does. The path functions now return `Result`, and `−0` and
+    `+0` form one run in `ScoreTransform` (a fix). A one-off run of the
+    vendored routines matched the ports bit for bit, and every order:
+    - 2700 `setrot` entries and 600 `sqdist` values;
+    - 3000 `cova3` values;
+    - 40 spiral tables;
+    - 600 data-search targets.
+
+    The unit tests pin cases from it. Mutation check: 19 mutations, all
+    caught (F-049). The fixtures and SG32's, SG33's and SG35's harness
+    tests are 12b.
+
+    **12b. The (B) fixtures and the tolerance.** The recipe's debug file,
+    for `ctable`'s order (SG32); the nine (B) fixtures; the solver
+    tolerance's finding; the harness tests SG32, SG33 and SG35, with the
+    exact cases on `SearchOrder::Gslib`; and ROADMAP §2's rows checked
+    against them.
 13. **`--exact-stream` and the docs.** The CLI flag; README; CHANGELOG;
     ROADMAP §1's `sgsim` row; this spec's status set to implemented;
     `rng.md` step 5 marked done.

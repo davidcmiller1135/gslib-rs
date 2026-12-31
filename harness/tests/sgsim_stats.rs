@@ -50,7 +50,7 @@ mod sgsim_stats {
     use gslib_rs::model::CovarianceModel;
     use gslib_rs::random::{Seed, open_uniforms};
     use gslib_rs::sample::Sample;
-    use gslib_rs::search::{DataSearch, SearchEllipsoid, TableExtent};
+    use gslib_rs::search::{DataSearch, SearchEllipsoid, SearchOrder, TableExtent};
     use gslib_rs::simulation::{
         Axis, CollocatedNothingFound, DriftVariance, ExternalDrift, GaussianConditioning,
         GaussianConfig, GaussianKriging, GaussianPolicies, GaussianSearch, GaussianSimulation,
@@ -469,6 +469,7 @@ mod sgsim_stats {
             node_octants: None,
             extent: TableExtent::Ellipsoid,
             multiple_grid: None,
+            order: SearchOrder::Total,
         };
         let differences: Vec<f64> = (0..truths)
             .map(|t| {

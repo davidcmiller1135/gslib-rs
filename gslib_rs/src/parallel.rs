@@ -409,7 +409,7 @@ mod tests {
     fn realizations_are_independent_of_threads_and_batch() {
         // P1, P5: 12 sgsim realizations on a 15 x 15 grid with a datum.
         use crate::random::open_uniforms;
-        use crate::search::TableExtent;
+        use crate::search::{SearchOrder, TableExtent};
         use crate::simulation::{
             Axis, GaussianConditioning, GaussianConfig, GaussianKriging, GaussianPolicies,
             GaussianSearch, Grid,
@@ -431,6 +431,7 @@ mod tests {
             node_octants: None,
             extent: TableExtent::Ellipsoid,
             multiple_grid: None,
+            order: SearchOrder::Total,
         };
         let config =
             GaussianConfig::new(model, GaussianKriging::Simple, GaussianPolicies::default());
@@ -598,7 +599,7 @@ mod tests {
 
     mod gaussian {
         use super::*;
-        use crate::search::{DataSearch, OnTooFewData, SearchEllipsoid, TableExtent};
+        use crate::search::{DataSearch, OnTooFewData, SearchEllipsoid, SearchOrder, TableExtent};
         use crate::simulation::{
             Axis, Collocated, ExternalDrift, GaussianConditioning, GaussianConfig, GaussianKriging,
             GaussianPolicies, GaussianSearch, Grid,
@@ -654,6 +655,7 @@ mod tests {
                 node_octants: None,
                 extent: TableExtent::Ellipsoid,
                 multiple_grid: Some(2),
+                order: SearchOrder::Total,
             };
             (config, data, search)
         }
